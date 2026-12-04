@@ -6,3 +6,13 @@ coverage/
 *.log
 .env*
 !.env.example
+user_settings.json
+tg_session.json
+downloads/
+*.sqlite3
+__pycache__/
+*.pyc
+runtime_*.json
+runtime_*.txt
+downloaded_history.txt
+

@@ -1,726 +1,432 @@
-from __future__ import annotations
-
-import base64
-import ctypes
+import asyncio
 import json
 import os
 import re
 import shutil
-import socket
-import struct
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-import urllib.request
-import webbrowser
-from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+import uvicorn
 
-BASE_DIR = Path(__file__).resolve().parent
-INDEX_HTML_PATH = BASE_DIR / "index.html"
-SETTINGS_FILE = BASE_DIR / "user_settings.json"
-RUNTIME_CONFIG_FILE = BASE_DIR / "runtime_config.json"
-RUNTIME_URLS_FILE = BASE_DIR / "runtime_urls.txt"
-RUNTIME_SKIP_STEMS_FILE = BASE_DIR / "runtime_skip_stems.txt"
-X_BROWSER_PROFILE_DIR = BASE_DIR / "x_browser_profile"
+try:
+    from telethon import TelegramClient, utils as tg_utils
+    from telethon.errors import SessionPasswordNeededError
+    from telethon.sessions import StringSession
+    from telethon.tl import types as tl_types
+    from telethon.tl.functions.messages import GetDialogFiltersRequest
+    TELETHON_AVAILABLE = True
+except Exception:
+    TELETHON_AVAILABLE = False
 
+try:
+    import socks as pysocks  # type: ignore
+except Exception:
+    pysocks = None
+
+APP_DIR = Path(__file__).resolve().parent
+INDEX_HTML_PATH = APP_DIR / "index.html"
+SETTINGS_PATH = APP_DIR / "user_settings.json"
+TG_SESSION_PATH = APP_DIR / "tg_session.json"
+HISTORY_TXT_PATH = APP_DIR / "downloaded_history.txt"
+HISTORY_HEADER = "# 全局下载去重台账 | 格式: 文件名 | 平台:ID | 来源链接 | 时间"
+MEDIA_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif",
+    ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ts", ".flv", ".wmv",
+}
 DEFAULT_SIZES = ["orig", "4096x4096", "large", "medium"]
-FILE_LINE_RE = re.compile(r"^[^\[\]#\s].+\.[a-zA-Z0-9]{2,5}$")
-IGNORED_SCAN_EXTS = {
-    ".txt",
-    ".json",
-    ".sqlite3",
-    ".sqlite",
-    ".db",
-    ".part",
-    ".tmp",
-    ".crdownload",
-    ".aria2",
-    ".log",
+PORT = int(os.environ.get("PORT", "8765"))
+_history_lock = threading.Lock()
+
+app = FastAPI(title="X & Telegram 媒体下载控制台")
+
+
+def now_hms() -> str:
+    return datetime.now().strftime("%H:%M:%S")
+
+
+def load_user_settings() -> Dict[str, str]:
+    if SETTINGS_PATH.exists():
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "auth_token": str(data.get("auth_token") or "").strip(),
+                    "proxy": str(data.get("proxy") or "").strip(),
+                }
+        except Exception:
+            pass
+    return {"auth_token": "", "proxy": ""}
+
+
+def save_user_settings(settings: Dict[str, str]) -> None:
+    SETTINGS_PATH.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _strip_ext_lower(filename: str) -> str:
+    return Path(filename.strip()).stem.lower()
+
+
+def _extract_x_pair_or_id(filename: str, platform_id: str) -> Tuple[Optional[str], Optional[str]]:
+    m_pair = re.search(r"(?:^|[^0-9])(\d{15,20})_(\d{1,3})(?:[^0-9]|$)", filename or "")
+    if m_pair:
+        return f"{m_pair.group(1)}_{m_pair.group(2)}", None
+    if platform_id.startswith("x:"):
+        raw = platform_id[2:].strip()
+        if re.match(r"^\d{15,20}_\d{1,3}$", raw):
+            return raw, None
+        if re.match(r"^\d{15,20}$", raw):
+            return None, raw
+    m_tid = re.search(r"(?:^|[^0-9])(\d{15,20})(?:[^0-9]|$)", filename or "")
+    if m_tid:
+        return None, m_tid.group(1)
+    return None, None
+
+
+def load_history_index() -> Dict[str, Any]:
+    entries: List[Dict[str, Any]] = []
+    stems: set = set()
+    x_pair_keys: set = set()
+    x_tweet_ids: set = set()
+    tg_keys: set = set()
+    urls: set = set()
+
+    with _history_lock:
+        if not HISTORY_TXT_PATH.exists():
+            return {
+                "total": 0,
+                "path": str(HISTORY_TXT_PATH),
+                "entries": entries,
+                "stems": stems,
+                "x_pair_keys": x_pair_keys,
+                "x_tweet_ids": x_tweet_ids,
+                "tg_keys": tg_keys,
+                "urls": urls,
+            }
+        try:
+            raw_text = HISTORY_TXT_PATH.read_text(encoding="utf-8")
+        except Exception:
+            raw_text = ""
+
+    for idx, raw_line in enumerate(raw_text.splitlines()):
+        trimmed = raw_line.strip()
+        if not trimmed or trimmed.startswith("#"):
+            continue
+        parts = [p.strip() for p in (trimmed.split(" | ") if " | " in trimmed else trimmed.split("\t"))]
+        fname = parts[0] if len(parts) > 0 else ""
+        pid = parts[1] if len(parts) > 1 else ""
+        url = parts[2] if len(parts) > 2 else ""
+        ts = parts[3] if len(parts) > 3 else ""
+        if not fname and not pid and not url:
+            continue
+        entries.append({
+            "lineIndex": idx,
+            "filename": fname,
+            "platformId": pid,
+            "url": url,
+            "timestamp": ts,
+            "raw": trimmed,
+        })
+        if fname:
+            stem = _strip_ext_lower(fname)
+            if stem:
+                stems.add(stem)
+        if url:
+            urls.add(url)
+        if pid.startswith("tg:"):
+            tg_key = pid[3:].strip()
+            if tg_key:
+                tg_keys.add(tg_key)
+        else:
+            pair, tid = _extract_x_pair_or_id(fname, pid)
+            if pair:
+                x_pair_keys.add(pair)
+            elif tid:
+                x_tweet_ids.add(tid)
+
+    return {
+        "total": len(entries),
+        "path": str(HISTORY_TXT_PATH),
+        "entries": entries,
+        "stems": stems,
+        "x_pair_keys": x_pair_keys,
+        "x_tweet_ids": x_tweet_ids,
+        "tg_keys": tg_keys,
+        "urls": urls,
+    }
+
+
+def scan_folder_media_index(folder: Path) -> Dict[str, Any]:
+    stems: set = set()
+    x_pair_keys: set = set()
+    x_tweet_ids: set = set()
+    count = 0
+    if not folder.exists():
+        return {"count": 0, "stems": stems, "x_pair_keys": x_pair_keys, "x_tweet_ids": x_tweet_ids}
+    try:
+        for p in folder.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in MEDIA_EXTENSIONS:
+                continue
+            count += 1
+            stem = p.stem.lower()
+            if stem:
+                stems.add(stem)
+            pair, tid = _extract_x_pair_or_id(p.name, "")
+            if pair:
+                x_pair_keys.add(pair)
+            elif tid:
+                x_tweet_ids.add(tid)
+    except Exception:
+        pass
+    return {"count": count, "stems": stems, "x_pair_keys": x_pair_keys, "x_tweet_ids": x_tweet_ids}
+
+
+def append_history_entry(filename: str, platform_id: str, url: str = "", timestamp: str = "") -> bool:
+    fname = re.sub(r"[\r\n|]+", "_", (filename or "")).strip()
+    pid = re.sub(r"[\r\n|]+", "_", (platform_id or "")).strip()
+    clean_url = re.sub(r"[\r\n|]+", " ", (url or "")).strip()
+    ts = (timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")).strip()
+    if not fname and not pid:
+        return False
+
+    stem = _strip_ext_lower(fname) if fname else ""
+    with _history_lock:
+        existing_stems: set = set()
+        existing_tg: set = set()
+        if HISTORY_TXT_PATH.exists():
+            try:
+                for raw_line in HISTORY_TXT_PATH.read_text(encoding="utf-8").splitlines():
+                    tr = raw_line.strip()
+                    if not tr or tr.startswith("#"):
+                        continue
+                    parts = [p.strip() for p in (tr.split(" | ") if " | " in tr else tr.split("\t"))]
+                    if parts and parts[0]:
+                        existing_stems.add(_strip_ext_lower(parts[0]))
+                    if len(parts) > 1 and parts[1].startswith("tg:"):
+                        existing_tg.add(parts[1][3:].strip())
+            except Exception:
+                pass
+        if pid.startswith("tg:") and pid[3:] in existing_tg:
+            return False
+        if stem and stem in existing_stems:
+            return False
+        needs_header = (not HISTORY_TXT_PATH.exists()) or HISTORY_TXT_PATH.stat().st_size == 0
+        line = f"{fname} | {pid} | {clean_url} | {ts}\n"
+        with HISTORY_TXT_PATH.open("a", encoding="utf-8") as fp:
+            if needs_header:
+                fp.write(f"{HISTORY_HEADER}\n")
+            fp.write(line)
+    return True
+
+
+def record_x_download_line(line: str) -> bool:
+    stripped = (line or "").strip()
+    if not stripped or stripped.startswith("#") or stripped.startswith("["):
+        return False
+    clean_path = re.sub(r"\s+\(来源:\s*https?://[^)]+\)\s*$", "", stripped, flags=re.I).strip()
+    ext = Path(clean_path).suffix.lower()
+    if ext not in MEDIA_EXTENSIONS:
+        return False
+    fname = Path(clean_path).name
+    m_tid = re.search(r"(\d{15,20})", fname)
+    m_url = re.search(r"https?://(?:x|twitter)\.com/[^\s)]+", stripped, flags=re.I)
+    pid = f"x:{m_tid.group(1)}" if m_tid else f"x:{_strip_ext_lower(fname)}"
+    url = m_url.group(0) if m_url else (f"https://x.com/i/web/status/{m_tid.group(1)}" if m_tid else "")
+    return append_history_entry(fname, pid, url)
+
+
+def delete_history_entry(line_index: Optional[int] = None, raw: Optional[str] = None, clear_all: bool = False) -> Dict[str, int]:
+    with _history_lock:
+        if clear_all:
+            HISTORY_TXT_PATH.write_text(f"{HISTORY_HEADER}\n", encoding="utf-8")
+            return {"removed": 1, "total": 0}
+        if not HISTORY_TXT_PATH.exists():
+            return {"removed": 0, "total": 0}
+        lines = HISTORY_TXT_PATH.read_text(encoding="utf-8").splitlines()
+        removed = 0
+        next_lines: List[str] = []
+        for idx, line in enumerate(lines):
+            tr = line.strip()
+            if not tr:
+                continue
+            if tr.startswith("#"):
+                next_lines.append(tr)
+                continue
+            if removed == 0 and ((line_index is not None and idx == line_index) or (raw and tr == raw.strip())):
+                removed += 1
+                continue
+            next_lines.append(tr)
+        HISTORY_TXT_PATH.write_text("\n".join(next_lines) + "\n", encoding="utf-8")
+    return {"removed": removed, "total": load_history_index()["total"]}
+
+
+user_settings: Dict[str, str] = load_user_settings()
+last_output_dir: Path = (APP_DIR / "downloads").resolve()
+
+x_browser_state: Dict[str, Any] = {
+    "mode": "split_windows",
+    "token_synced": False,
+    "last_sync_at": "",
+    "last_x_url": "https://x.com",
 }
 
 
-class SettingsPayload(BaseModel):
-    auth_token: str = ""
-    proxy: str = ""
+def normalize_proxy_url(raw_proxy: str) -> str:
+    val = (raw_proxy or "").strip()
+    if not val:
+        return ""
+    if val.startswith("-"):
+        raise ValueError("代理地址格式无效")
+    normalized = val if "://" in val else f"http://{val}"
+    parsed = urlparse(normalized)
+    if parsed.scheme.lower() not in {"http", "https", "socks5", "socks4"} or not parsed.hostname:
+        raise ValueError("代理仅支持 http / https / socks4 / socks5 协议，示例：http://127.0.0.1:7890")
+    return normalized
 
 
-class OpenFolderPayload(BaseModel):
-    path: str = "./downloads"
-
-
-class XBrowserLaunchPayload(BaseModel):
-    mode: Literal["split_windows", "dual_tabs"] = "split_windows"
-    x_url: str = "https://x.com"
-    console_url: str = "http://127.0.0.1:8765"
-
-
-class XBrowserNavigatePayload(BaseModel):
-    url: str = "https://x.com"
-
-
-class ExtensionTokenPayload(BaseModel):
-    auth_token: str = ""
-
-
-class RunTaskPayload(BaseModel):
-    mode: Literal["search", "links"] = "search"
-    # Search mode fields
-    keyword: str = ""
-    author: str = ""
-    lang: str = ""
-    langs: list[str] = Field(default_factory=list)
-    media_filter: str = ""
-    exclude_replies: bool = True
-    exclude_retweets: bool = True
-    # Links mode fields
-    urls: list[str] = Field(default_factory=list)
-    batch_mode: bool = False
-    links_keyword: str = ""
-    links_langs: list[str] = Field(default_factory=list)
-    links_media_filter: str = ""
-    links_exclude_replies: bool = False
-    links_exclude_retweets: bool = False
-    # Step 2 core options
-    output_dir: str = "./downloads"
-    folder_mode: Literal["flat", "author"] = "flat"
-    caption_mode: Literal["none", "txt", "json"] = "txt"
-    use_archive: bool = True
-    skip_existing_by_name: bool = True
-    # Advanced group 1: X content scope
-    retweets: Literal["false", "true", "original"] = "false"
-    replies: Literal["false", "true", "self"] = "false"
-    quoted: bool = False
-    conversations: bool = False
-    pinned: bool = False
-    filter_ads: bool = True
-    videos: bool = True
-    include: str = "default"
-    size_preset: str = "orig,4096x4096,large,medium"
-    # Advanced group 2: Media filter
-    media_type_filter: Literal["all", "images", "videos"] = "all"
-    custom_filter: str = ""
-    filesize_min: str = ""
-    filesize_max: str = ""
-    range_limit: str = ""
-    # Advanced group 3: Naming, archive & rate limit
-    filename_template: str = "{tweet_id}_{num}.{extension}"
-    sync_mtime: bool = True
-    abort_after: int = 0
-    no_skip: bool = False
-    windows_filenames: bool = True
-    sleep_request: str = "1.0"
-    sleep: str = ""
-    rate_limit: str = ""
-    ratelimit_strategy: Literal["wait", "abort"] = "wait"
-    # Execution mode
-    simulate: bool = False
-
-
-def load_settings(settings_path: Path | None = None) -> dict[str, str]:
-    target_path = settings_path or SETTINGS_FILE
-    if not target_path.exists():
-        return {"auth_token": "", "proxy": ""}
+def parse_telethon_proxy(proxy_url: str):
+    if not proxy_url or pysocks is None:
+        return None
     try:
-        data = json.loads(target_path.read_text(encoding="utf-8"))
-        return {
-            "auth_token": str(data.get("auth_token", "")).strip(),
-            "proxy": str(data.get("proxy", "")).strip(),
-        }
+        parsed = urlparse(normalize_proxy_url(proxy_url))
+        scheme = parsed.scheme.lower()
+        ptype = pysocks.HTTP
+        if scheme == "socks5":
+            ptype = pysocks.SOCKS5
+        elif scheme == "socks4":
+            ptype = pysocks.SOCKS4
+        host = parsed.hostname
+        port = parsed.port or (1080 if "socks" in scheme else 8080)
+        if not host:
+            return None
+        if parsed.username:
+            return (ptype, host, port, True, parsed.username, parsed.password or "")
+        return (ptype, host, port)
     except Exception:
-        return {"auth_token": "", "proxy": ""}
+        return None
 
 
-def save_settings(auth_token: str, proxy: str, settings_path: Path | None = None) -> dict[str, str]:
-    target_path = settings_path or SETTINGS_FILE
-    cleaned = {
-        "auth_token": auth_token.strip(),
-        "proxy": normalize_proxy_url(proxy),
-    }
-    target_path.write_text(
-        json.dumps(cleaned, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    return cleaned
-
-
-def normalize_proxy_url(proxy: str) -> str:
-    value = proxy.strip()
-    if not value:
-        return ""
-    if "://" not in value:
-        return f"http://{value}"
-    return value
-
-
-def parse_windows_proxy_server(proxy_enable: int, proxy_server: str) -> str:
-    if not proxy_enable or not proxy_server:
-        return ""
-    raw = proxy_server.strip()
-    if not raw:
-        return ""
-    # Windows ProxyServer may look like "127.0.0.1:7890" or "http=127.0.0.1:7890;https=127.0.0.1:7890"
-    if "=" in raw:
-        entries = [part.strip() for part in raw.split(";") if part.strip()]
-        mapping: dict[str, str] = {}
-        for entry in entries:
-            if "=" in entry:
-                proto, addr = entry.split("=", 1)
-                mapping[proto.strip().lower()] = addr.strip()
-        if "http" in mapping:
-            return normalize_proxy_url(mapping["http"])
-        if "https" in mapping:
-            return normalize_proxy_url(mapping["https"])
-        if "socks" in mapping:
-            addr = mapping["socks"]
-            return addr if "://" in addr else f"socks5://{addr}"
-        first_val = next(iter(mapping.values()), "")
-        return normalize_proxy_url(first_val)
-    return normalize_proxy_url(raw)
-
-
-def read_windows_system_proxy() -> dict[str, Any]:
-    if sys.platform != "win32":
-        return {"enabled": False, "proxy": "", "detail": "当前非 Windows 系统，无法读取注册表代理"}
-    try:
-        import urllib.request
-        import winreg
-
-        candidate_keys = [
-            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-            r"Software\Microsoft\CurrentVersion\Internet Settings",
-        ]
-
-        proxy_enable = 0
-        proxy_server = ""
-        auto_config_url = ""
-
-        for key_path in candidate_keys:
-            try:
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
-                    try:
-                        proxy_enable, _ = winreg.QueryValueEx(key, "ProxyEnable")
-                    except FileNotFoundError:
-                        proxy_enable = 0
-                    try:
-                        proxy_server, _ = winreg.QueryValueEx(key, "ProxyServer")
-                    except FileNotFoundError:
-                        proxy_server = ""
-                    try:
-                        auto_config_url, _ = winreg.QueryValueEx(key, "AutoConfigURL")
-                    except FileNotFoundError:
-                        auto_config_url = ""
-                break
-            except FileNotFoundError:
-                continue
-
-        parsed = parse_windows_proxy_server(int(proxy_enable), str(proxy_server))
-        if int(proxy_enable) == 1 and parsed:
-            return {"enabled": True, "proxy": parsed, "detail": f"已读取 Windows 系统代理: {parsed}"}
-
-        env_proxies = urllib.request.getproxies()
-        fallback_proxy = env_proxies.get("https") or env_proxies.get("http") or ""
-        if fallback_proxy:
-            normalized = normalize_proxy_url(fallback_proxy)
-            return {"enabled": True, "proxy": normalized, "detail": f"已读取系统/环境代理: {normalized}"}
-
-        if auto_config_url:
-            return {
-                "enabled": False,
-                "proxy": "",
-                "detail": "检测到系统当前使用 PAC 自动代理脚本，请手动填写本地代理端口（如 http://127.0.0.1:7890）",
-            }
-        return {
-            "enabled": False,
-            "proxy": "",
-            "detail": "Windows 系统代理当前未开启，请先打开代理软件或手动填写（如 http://127.0.0.1:7890）",
-        }
-    except Exception as exc:
-        return {"enabled": False, "proxy": "", "detail": f"读取系统代理失败: {exc}"}
-
-
-def find_gallery_dl(base_dir: Path = BASE_DIR) -> str | None:
-    local_candidates = [
-        base_dir / "gallery-dl.exe",
-        base_dir / "gallery-dl",
-    ]
-    for candidate in local_candidates:
-        if candidate.is_file():
-            return str(candidate)
-    for cmd in ("gallery-dl.exe", "gallery-dl"):
-        found = shutil.which(cmd)
-        if found:
-            return found
-    return None
-
-
-def resolve_output_dir(output_dir: str, base_dir: Path = BASE_DIR) -> Path:
-    raw = (output_dir or "./downloads").strip() or "./downloads"
-    path = Path(raw)
-    if not path.is_absolute():
-        path = (base_dir / path).resolve()
-    return path
-
-
-def build_search_url(payload: RunTaskPayload) -> str:
-    parts: list[str] = []
-    if payload.keyword.strip():
-        parts.append(payload.keyword.strip())
-    if payload.author.strip():
-        author_clean = payload.author.strip().lstrip("@")
-        if author_clean:
-            parts.append(f"from:{author_clean}")
-    lang_clauses = [item.strip() for item in (payload.langs or []) if item and item.strip()]
-    if lang_clauses:
-        if len(lang_clauses) == 1:
-            parts.append(lang_clauses[0])
-        else:
-            parts.append("(" + " OR ".join(lang_clauses) + ")")
-    elif payload.lang.strip():
-        parts.append(payload.lang.strip())
-    if payload.media_filter.strip():
-        parts.append(payload.media_filter.strip())
-    if payload.exclude_replies:
-        parts.append("-filter:replies")
-    if payload.exclude_retweets:
-        parts.append("-filter:nativeretweets")
-
-    query = " ".join(parts).strip()
-    if not query:
-        raise ValueError("请至少填写一个搜索关键词、标签或作者用户名")
-    return f"https://x.com/search?q={quote(query)}&f=live"
-
-
-def resolve_target_urls(payload: RunTaskPayload) -> list[str]:
-    if payload.mode == "search":
-        return [build_search_url(payload)]
-
-    cleaned = [u.strip() for u in payload.urls if u and u.strip()]
+def validate_x_url(raw_url: str) -> str:
+    cleaned = (raw_url or "").strip()
     if not cleaned:
-        raise ValueError("请至少粘贴一条 X / Twitter 链接")
+        return "https://x.com"
+    if cleaned.startswith("-"):
+        raise ValueError("链接格式无效")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("仅支持 http:// 或 https:// 链接")
     return cleaned
 
 
-def _parse_tri_state(value: str) -> bool | str:
-    if value == "true":
-        return True
-    if value == "false":
-        return False
-    return value
+def resolve_local_output_dir(raw_dir: Optional[str]) -> Tuple[Path, str]:
+    cleaned = (raw_dir or "./downloads").strip() or "./downloads"
+    if "\x00" in cleaned:
+        raise ValueError("保存目录路径包含非法字符")
+    p = Path(cleaned)
+    resolved = p.resolve() if p.is_absolute() else (APP_DIR / p).resolve()
+    return resolved, cleaned
 
 
-def build_twitter_config(payload: RunTaskPayload, settings: dict[str, str]) -> dict[str, Any]:
-    sizes = [s.strip() for s in payload.size_preset.split(",") if s.strip()]
-    if not sizes:
-        sizes = list(DEFAULT_SIZES)
-
-    if payload.mode == "links":
-        retweets_val: bool | str = (
-            False
-            if payload.links_exclude_retweets
-            else (_parse_tri_state(payload.retweets) if payload.retweets in ("true", "original") else True)
-        )
-        replies_val: bool | str = (
-            False
-            if payload.links_exclude_replies
-            else (_parse_tri_state(payload.replies) if payload.replies in ("true", "self") else True)
-        )
-    else:
-        retweets_val = _parse_tri_state(payload.retweets)
-        replies_val = _parse_tri_state(payload.replies)
-
-    twitter_cfg: dict[str, Any] = {
-        "retweets": retweets_val,
-        "replies": replies_val,
-        "quoted": bool(payload.quoted),
-        "conversations": bool(payload.conversations),
-        "pinned": bool(payload.pinned),
-        "ads": not bool(payload.filter_ads),
-        "videos": bool(payload.videos),
-        "size": sizes,
-        "ratelimit": payload.ratelimit_strategy,
-        "filename": payload.filename_template.strip() or "{tweet_id}_{num}.{extension}",
-    }
-
-    if payload.include and payload.include != "default":
-        twitter_cfg["include"] = payload.include
-
-    auth_token = settings.get("auth_token", "").strip()
-    if auth_token:
-        twitter_cfg["cookies"] = {"auth_token": auth_token}
-
-    postprocessors: list[dict[str, Any]] = []
-    if payload.caption_mode == "txt":
-        postprocessors.append(
-            {
-                "name": "metadata",
-                "event": "post",
-                "mode": "custom",
-                "filename": "{tweet_id}.txt",
-                "content-format": (
-                    "作者: @{author[name]}\n"
-                    "时间: {date}\n"
-                    "链接: https://x.com/{author[name]}/status/{tweet_id}\n\n"
-                    "{content}"
-                ),
-            }
-        )
-    if payload.sync_mtime:
-        postprocessors.append({"name": "mtime", "event": "post"})
-
-    if postprocessors:
-        twitter_cfg["postprocessors"] = postprocessors
-
-    return {"extractor": {"twitter": twitter_cfg}}
+def find_gallery_dl_binary() -> Optional[str]:
+    candidates = [
+        APP_DIR / "gallery-dl.exe",
+        APP_DIR / "gallery-dl",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    which_exe = shutil.which("gallery-dl.exe") or shutil.which("gallery-dl")
+    return which_exe
 
 
-def _tokenize_keyword_query(raw: str) -> list[str]:
-    tokens: list[str] = []
-    i = 0
-    n = len(raw)
-    while i < n:
-        ch = raw[i]
-        if ch.isspace():
-            i += 1
-            continue
-        if ch in ("(", ")"):
-            tokens.append(ch)
-            i += 1
-            continue
-        if ch == '"':
-            end = raw.find('"', i + 1)
-            if end == -1:
-                tokens.append(raw[i:].strip('"'))
-                break
-            tokens.append(raw[i : end + 1])
-            i = end + 1
-            continue
-        start = i
-        while i < n and not raw[i].isspace() and raw[i] not in ("(", ")"):
-            if raw[i] == '"':
-                end = raw.find('"', i + 1)
-                if end == -1:
-                    i = n
-                    break
-                i = end + 1
-            else:
-                i += 1
-        tokens.append(raw[start:i])
-    return [t for t in tokens if t]
-
-
-def _term_to_filter_expr(term: str) -> str:
-    negated = False
-    cleaned = term.strip()
-    if cleaned.startswith("-") and len(cleaned) > 1:
-        negated = True
-        cleaned = cleaned[1:].strip()
-
-    if len(cleaned) >= 2 and cleaned.startswith('"') and cleaned.endswith('"'):
-        cleaned = cleaned[1:-1]
-
-    lower = cleaned.lower()
-    if not lower:
-        return ""
-
-    if lower.startswith("min_faves:") and lower.split(":", 1)[1].isdigit():
-        num = int(lower.split(":", 1)[1])
-        return f"(locals().get('favorite_count') or 0) >= {num}"
-    if lower.startswith("min_retweets:") and lower.split(":", 1)[1].isdigit():
-        num = int(lower.split(":", 1)[1])
-        return f"(locals().get('retweet_count') or 0) >= {num}"
-
-    op = "not in" if negated else "in"
-    return f"({repr(lower)} {op} (locals().get('content') or '').lower())"
-
-
-def build_keyword_filter_expression(raw_keyword: str) -> str:
-    raw = (raw_keyword or "").strip()
-    if not raw:
-        return ""
-    tokens = _tokenize_keyword_query(raw)
-    if not tokens:
-        return ""
-
-    pos = 0
-
-    def parse_or() -> str:
-        nonlocal pos
-        parts = [parse_and()]
-        while pos < len(tokens) and tokens[pos] == "OR":
-            pos += 1
-            rhs = parse_and()
-            if rhs:
-                parts.append(rhs)
-        valid = [p for p in parts if p]
-        if not valid:
-            return ""
-        if len(valid) == 1:
-            return valid[0]
-        return "(" + " or ".join(valid) + ")"
-
-    def parse_and() -> str:
-        nonlocal pos
-        parts: list[str] = []
-        while pos < len(tokens) and tokens[pos] not in (")", "OR"):
-            atom = parse_atom()
-            if atom:
-                parts.append(atom)
-        if not parts:
-            return ""
-        if len(parts) == 1:
-            return parts[0]
-        return "(" + " and ".join(parts) + ")"
-
-    def parse_atom() -> str:
-        nonlocal pos
-        if pos >= len(tokens):
-            return ""
-        tok = tokens[pos]
-        if tok == "(":
-            pos += 1
-            inner = parse_or()
-            if pos < len(tokens) and tokens[pos] == ")":
-                pos += 1
-            return inner
-        if tok == ")":
-            pos += 1
-            return ""
-        pos += 1
-        return _term_to_filter_expr(tok)
-
-    return parse_or()
-
-
-def build_links_filter_clauses(payload: RunTaskPayload) -> list[str]:
-    if payload.mode != "links":
-        return []
-    clauses: list[str] = []
-
-    kw_expr = build_keyword_filter_expression(payload.links_keyword)
-    if kw_expr:
-        clauses.append(kw_expr)
-
-    lang_codes: list[str] = []
-    for item in payload.links_langs or []:
-        code = (item or "").strip().lower()
-        if code.startswith("lang:"):
-            code = code[5:].strip()
-        if code and code not in lang_codes:
-            lang_codes.append(code)
-    if len(lang_codes) == 1:
-        clauses.append(f"locals().get('lang') == {repr(lang_codes[0])}")
-    elif len(lang_codes) > 1:
-        clauses.append(f"locals().get('lang') in {repr(tuple(lang_codes))}")
-
-    media_f = (payload.links_media_filter or "").strip()
-    if media_f == "filter:images":
-        clauses.append("locals().get('extension', '') in ('jpg','jpeg','png','webp','gif')")
-    elif media_f == "filter:videos":
-        clauses.append("locals().get('extension', '') in ('mp4','m4v','mov')")
-
-    if payload.links_exclude_replies:
-        clauses.append("not locals().get('reply_id')")
-    if payload.links_exclude_retweets:
-        clauses.append("not locals().get('retweet_id')")
-
-    return clauses
-
-
-def build_filter_expression(
-    media_type_filter: str,
-    custom_filter: str,
-    extra_clauses: list[str] | None = None,
-) -> str:
-    clauses: list[str] = []
-    if media_type_filter == "images":
-        clauses.append("extension in ('jpg','jpeg','png','webp')")
-    elif media_type_filter == "videos":
-        clauses.append("extension == 'mp4'")
-
-    for extra in extra_clauses or []:
-        cleaned = (extra or "").strip()
-        if cleaned:
-            clauses.append(cleaned)
-
-    custom = custom_filter.strip()
-    if custom:
-        clauses.append(custom)
-
-    if len(clauses) > 1:
-        return " and ".join(f"({c})" for c in clauses)
-    if len(clauses) == 1:
-        return clauses[0]
-    return ""
-
-
-def scan_existing_file_stems(output_dir: Path) -> list[str]:
-    if not output_dir.exists():
-        return []
-    stems: set[str] = set()
-    try:
-        for entry in output_dir.rglob("*"):
-            if not entry.is_file():
+def find_desktop_browser() -> Tuple[Optional[str], str]:
+    if sys.platform != "win32":
+        for cmd, label in [("google-chrome", "Chrome"), ("chromium", "Chromium"), ("microsoft-edge", "Edge")]:
+            found = shutil.which(cmd)
+            if found:
+                return found, label
+        return None, ""
+    program_files = [
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("LocalAppData", ""),
+    ]
+    checks = [
+        ("Google Chrome", [r"Google\Chrome\Application\chrome.exe"]),
+        ("Microsoft Edge", [r"Microsoft\Edge\Application\msedge.exe"]),
+    ]
+    for label, rels in checks:
+        for base in program_files:
+            if not base:
                 continue
-            if entry.suffix.lower() in IGNORED_SCAN_EXTS:
-                continue
-            stem = entry.stem.strip().lower()
-            if stem:
-                stems.add(stem)
-    except OSError:
-        return []
-    return sorted(stems)
+            for rel in rels:
+                cand = Path(base) / rel
+                if cand.is_file():
+                    return str(cand), label
+    return None, ""
 
 
-def derive_stem_template(filename_template: str) -> str:
-    tpl = (filename_template or "{tweet_id}_{num}.{extension}").strip()
-    if tpl.endswith(".{extension}"):
-        return tpl[: -len(".{extension}")]
-    if tpl.endswith("{extension}"):
-        return tpl[: -len("{extension}")].rstrip(".")
-    cleaned = re.sub(r"\.?\{extension(?::[^}]*)?\}", "", tpl).strip(".")
-    return cleaned or "{tweet_id}_{num}"
+def read_windows_system_proxy() -> Dict[str, Any]:
+    if sys.platform == "win32":
+        try:
+            import winreg  # type: ignore
+
+            key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+                enabled_val, _ = winreg.QueryValueEx(key, "ProxyEnable")
+                server_val = ""
+                try:
+                    server_val, _ = winreg.QueryValueEx(key, "ProxyServer")
+                except FileNotFoundError:
+                    server_val = ""
+            if int(enabled_val) == 1 and str(server_val).strip():
+                raw = str(server_val).strip()
+                if "=" in raw and ";" in raw:
+                    parts = dict(item.split("=", 1) for item in raw.split(";") if "=" in item)
+                    raw = parts.get("https") or parts.get("http") or next(iter(parts.values()), "")
+                norm = normalize_proxy_url(raw)
+                return {"enabled": True, "proxy": norm, "detail": f"已读取 Windows 系统代理: {norm}"}
+            return {"enabled": False, "proxy": "", "detail": "Windows 系统代理当前未开启"}
+        except Exception as exc:
+            return {"enabled": False, "proxy": "", "detail": f"读取系统代理失败: {exc}"}
+
+    for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            try:
+                norm = normalize_proxy_url(env_val)
+                return {"enabled": True, "proxy": norm, "detail": f"已读取环境变量代理: {norm}"}
+            except Exception:
+                pass
+    return {"enabled": False, "proxy": "", "detail": "未检测到开启的系统代理，请手动填写（如 http://127.0.0.1:7890）"}
 
 
-def build_stem_expr(filename_template: str, windows_filenames: bool = True) -> str:
-    stem_tpl = derive_stem_template(filename_template)
-    if stem_tpl == "{tweet_id}_{num}":
-        raw_expr = "(f\"{locals().get('tweet_id')}_{locals().get('num') or 1}\" if locals().get('tweet_id') else '')"
-    elif stem_tpl == "{author[name]}_{tweet_id}_{num}":
-        raw_expr = (
-            "(f\"{(locals().get('author') or {}).get('name', '')}_"
-            "{locals().get('tweet_id')}_{locals().get('num') or 1}\" "
-            "if locals().get('tweet_id') else '')"
-        )
-    elif stem_tpl == "{date:%Y%m%d}_{author[name]}_{tweet_id}_{num}":
-        raw_expr = (
-            "(f\"{locals().get('date').strftime('%Y%m%d') if hasattr(locals().get('date'), 'strftime') else ''}_"
-            "{(locals().get('author') or {}).get('name', '')}_"
-            "{locals().get('tweet_id')}_{locals().get('num') or 1}\" "
-            "if locals().get('tweet_id') else '')"
-        )
-    else:
-        req_keys = sorted(set(re.findall(r"\{([a-zA-Z_][a-zA-Z0-9_]*)", stem_tpl)))
-        req_tuple = repr(tuple(req_keys))
-        raw_expr = (
-            f"({repr(stem_tpl)}.format_map(locals()) "
-            f"if all(k in locals() for k in {req_tuple}) else '')"
-        )
-
-    if windows_filenames:
-        return f"(__import__('re').sub(r'[<>:\"/\\\\|?*]', '_', {raw_expr}).lower() if {raw_expr} else '')"
-    return f"({raw_expr}.lower() if {raw_expr} else '')"
+def sanitize_filename_part(raw: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw or "unknown")
+    cleaned = re.sub(r"\.{2,}", "_", cleaned).strip()
+    return cleaned or "unknown"
 
 
-def build_skip_by_name_filter_clause(
-    stems_file: Path,
-    filename_template: str,
-    windows_filenames: bool = True,
-    cache_key: str = "",
-) -> str:
-    stem_expr = build_stem_expr(filename_template, windows_filenames=windows_filenames)
-    stems_path_repr = repr(str(stems_file))
-    key_repr = repr(cache_key or str(stems_file))
-    cache_expr = (
-        "(getattr(__import__('builtins'), '_gdl_skip_stems_cache', None) "
-        f"if getattr(__import__('builtins'), '_gdl_skip_stems_key', None) == {key_repr} "
-        "else ("
-        f"setattr(__import__('builtins'), '_gdl_skip_stems_key', {key_repr}), "
-        "setattr(__import__('builtins'), '_gdl_skip_stems_cache', "
-        f"frozenset((lambda _f: (_f.read().splitlines(), _f.close())[0])(open({stems_path_repr}, encoding='utf-8'))))"
-        ") and getattr(__import__('builtins'), '_gdl_skip_stems_cache'))"
-    )
-    return f"({stem_expr} not in {cache_expr})"
+def safe_simple_token(val: Optional[str], pattern: str) -> str:
+    cleaned = (val or "").strip()
+    if not cleaned or cleaned.startswith("-") or not re.match(pattern, cleaned):
+        return ""
+    return cleaned
 
 
-def build_cli_args(
-    exe_path: str,
-    payload: RunTaskPayload,
-    settings: dict[str, str],
-    config_path: Path,
-    urls: list[str],
-    output_dir: Path,
-    urls_path: Path | None = None,
-    extra_filter_clauses: list[str] | None = None,
-) -> list[str]:
-    args: list[str] = [exe_path, "-c", str(config_path)]
-
-    if payload.folder_mode == "flat":
-        args.extend(["-D", str(output_dir)])
-    else:
-        args.extend(["-d", str(output_dir)])
-
-    proxy = settings.get("proxy", "").strip()
-    if proxy:
-        args.extend(["--proxy", normalize_proxy_url(proxy)])
-
-    if payload.use_archive:
-        args.extend(["--download-archive", str(output_dir / "archive.sqlite3")])
-
-    if payload.abort_after > 0:
-        args.extend(["-A", str(payload.abort_after)])
-
-    if payload.no_skip:
-        args.append("--no-skip")
-
-    if payload.windows_filenames:
-        args.append("--windows-filenames")
-
-    extra_clauses = build_links_filter_clauses(payload)
-    if extra_filter_clauses:
-        extra_clauses.extend(extra_filter_clauses)
-    filter_expr = build_filter_expression(
-        payload.media_type_filter,
-        payload.custom_filter,
-        extra_clauses=extra_clauses,
-    )
-    if filter_expr:
-        args.extend(["--filter", filter_expr])
-
-    if payload.filesize_min.strip():
-        args.extend(["--filesize-min", payload.filesize_min.strip()])
-
-    if payload.filesize_max.strip():
-        args.extend(["--filesize-max", payload.filesize_max.strip()])
-
-    if payload.range_limit.strip():
-        args.extend(["--range", payload.range_limit.strip()])
-
-    if payload.sleep_request.strip():
-        args.extend(["--sleep-request", payload.sleep_request.strip()])
-
-    if payload.sleep.strip():
-        args.extend(["--sleep", payload.sleep.strip()])
-
-    if payload.rate_limit.strip():
-        args.extend(["-r", payload.rate_limit.strip()])
-
-    if payload.caption_mode == "json":
-        args.append("--write-metadata")
-
-    if payload.simulate:
-        args.append("-s")
-
-    if urls_path is not None and (payload.batch_mode or len(urls) > 1):
-        args.extend(["-i", str(urls_path)])
-    else:
-        args.extend(urls)
-
-    return args
-
-
-def classify_log_line(line: str, simulate: bool = False) -> tuple[str, str]:
+def classify_log_line(line: str, simulate: bool) -> Tuple[str, str]:
     stripped = line.strip()
     if not stripped:
-        return "info", ""
-
+        return "info", "none"
     lower = stripped.lower()
     if (
         "[error]" in lower
@@ -731,1045 +437,1754 @@ def classify_log_line(line: str, simulate: bool = False) -> tuple[str, str]:
         or "could not authenticate" in lower
         or stripped.startswith("[错误]")
     ):
-        return "error", "error"
-
-    if "[warning]" in lower or "ratelimit" in lower or "rate limit" in lower or "waiting" in lower and "minute" in lower:
+        return "error", "errors"
+    if "[warning]" in lower or "ratelimit" in lower or "rate limit" in lower or ("waiting" in lower and "minute" in lower):
         return "warn", "none"
-
     if stripped.startswith("# "):
         if simulate:
-            return "simulate", "downloaded" if ("http" in lower or "." in stripped) else "none"
+            delta = "downloaded" if ("http" in lower or "." in stripped) else "none"
+            return "simulate", delta
         return "skip", "skipped"
-
-    if FILE_LINE_RE.match(stripped) or (
-        not stripped.startswith("[")
-        and not stripped.startswith("=")
-        and ("\\" in stripped or "/" in stripped)
-        and "." in stripped.split("/")[-1].split("\\")[-1]
-    ):
+    if re.match(r"^[^\[\]#\s].+\.[a-zA-Z0-9]{2,5}$", stripped):
         return "success", "downloaded"
-
     return "info", "none"
 
 
-class TaskManager:
+class LocalTaskManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self.process: subprocess.Popen[str] | None = None
         self.status: str = "idle"
         self.task_type: str = "idle"
-        self.logs: list[dict[str, str]] = []
-        self.stats: dict[str, int] = {"downloaded": 0, "skipped": 0, "errors": 0}
-        self.exit_code: int | None = None
+        self.platform: str = "x"
+        self.logs: List[Dict[str, str]] = []
+        self.stats: Dict[str, int] = {"downloaded": 0, "skipped": 0, "errors": 0}
+        self.exit_code: Optional[int] = None
+        self.artifacts: List[Dict[str, Any]] = []
+        self.proc: Optional[subprocess.Popen] = None
+        self.async_task: Optional[asyncio.Task] = None
+        self.stop_event: Optional[threading.Event] = None
 
-    def _append_log(self, text: str, level: str = "info", stat_delta: str = "none") -> None:
-        timestamp = time.strftime("%H:%M:%S")
+    def is_running(self) -> bool:
         with self._lock:
-            self.logs.append({"ts": timestamp, "level": level, "text": text})
+            return self.status == "running"
+
+    def append_log(self, text: str, level: str = "info", stat_delta: str = "none") -> None:
+        with self._lock:
+            self.logs.append({"ts": now_hms(), "level": level, "text": text})
             if len(self.logs) > 5000:
                 self.logs = self.logs[-4000:]
             if stat_delta in self.stats:
                 self.stats[stat_delta] += 1
 
-    def is_running(self) -> bool:
+    def add_artifact(self, item: Dict[str, Any]) -> None:
         with self._lock:
-            return self.status == "running" and self.process is not None and self.process.poll() is None
+            if not any(a["relPath"] == item["relPath"] for a in self.artifacts):
+                self.artifacts.append(item)
+                if len(self.artifacts) > 500:
+                    self.artifacts = self.artifacts[-500:]
 
-    def start_process(
-        self,
-        cmd: list[str],
-        task_type: str,
-        simulate: bool = False,
-        display_cmd: str = "",
-        pre_logs: list[str] | None = None,
-    ) -> None:
+    def reset(self, task_type: str, platform: str) -> None:
         with self._lock:
-            if self.status == "running" and self.process is not None and self.process.poll() is None:
-                raise RuntimeError("当前已有任务正在运行，请先停止或等待其完成")
-
             self.status = "running"
             self.task_type = task_type
+            self.platform = platform
             self.logs = []
             self.stats = {"downloaded": 0, "skipped": 0, "errors": 0}
             self.exit_code = None
+            self.artifacts = []
+            self.proc = None
+            self.async_task = None
+            self.stop_event = threading.Event()
 
-        if display_cmd:
-            self._append_log(f"执行命令: {display_cmd}", "cmd")
-        for msg in pre_logs or []:
-            if msg:
-                self._append_log(msg, "info")
+    def _kill_process_tree(self, proc: Optional[subprocess.Popen]) -> None:
+        if not proc:
+            return
+        pid = getattr(proc, "pid", None)
+        if sys.platform == "win32" and pid:
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    timeout=5,
+                )
+            except Exception:
+                pass
+        elif pid:
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except Exception:
+                pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            if proc.stdout:
+                proc.stdout.close()
+        except Exception:
+            pass
+
+    def start_subprocess(
+        self,
+        cmd: List[str],
+        task_type: str,
+        simulate: bool,
+        display_cmd: str,
+        tmp_dir: Optional[Path] = None,
+        pre_logs: Optional[List[str]] = None,
+        on_downloaded_line=None,
+    ) -> None:
+        if self.is_running():
+            raise HTTPException(status_code=409, detail="已有任务正在运行，请先停止当前任务。")
+        self.reset(task_type, "x")
+        self.append_log(f"执行命令: {display_cmd}", "cmd")
+        for pmsg in pre_logs or []:
+            if pmsg:
+                self.append_log(pmsg, "info")
 
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
 
-        creationflags = 0
+        popen_kwargs: Dict[str, Any] = {}
         if sys.platform == "win32":
-            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
+            popen_kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
+        else:
+            popen_kwargs["start_new_session"] = True
 
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(BASE_DIR),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=env,
-            creationflags=creationflags,
-        )
-
-        with self._lock:
-            self.process = proc
-
-        def _reader() -> None:
+        def worker():
             try:
-                assert proc.stdout is not None
-                for raw_line in proc.stdout:
-                    line = raw_line.rstrip("\r\n")
-                    if not line:
-                        continue
-                    level, stat_delta = classify_log_line(line, simulate=simulate)
-                    self._append_log(line, level=level, stat_delta=stat_delta)
-            except Exception as exc:
-                self._append_log(f"[读取输出异常] {exc}", level="error", stat_delta="errors")
-            finally:
-                rc = proc.wait()
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(APP_DIR),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    **popen_kwargs,
+                )
+                stopped_early = False
+                with self._lock:
+                    if self.status == "stopped":
+                        stopped_early = True
+                    else:
+                        self.proc = proc
+                if stopped_early:
+                    self._kill_process_tree(proc)
+                    return
+                if proc.stdout:
+                    for raw_line in proc.stdout:
+                        with self._lock:
+                            if self.status == "stopped":
+                                break
+                        line = raw_line.rstrip("\r\n")
+                        if not line:
+                            continue
+                        lvl, delta = classify_log_line(line, simulate)
+                        self.append_log(line, lvl, delta)
+                        if not simulate and lvl == "success" and delta == "downloaded" and on_downloaded_line:
+                            try:
+                                on_downloaded_line(line)
+                            except Exception:
+                                pass
+                code = proc.wait()
                 with self._lock:
                     was_stopped = self.status == "stopped"
-                    self.exit_code = rc
-                    self.process = None
+                    self.proc = None
+                    self.exit_code = code
                     if not was_stopped:
-                        self.status = "completed" if rc == 0 else "error"
+                        self.status = "completed" if code == 0 else "error"
                 if was_stopped:
-                    self._append_log("任务已由用户手动停止。", level="warn")
-                elif rc == 0:
-                    self._append_log("任务执行完毕 (退出码 0)。", level="success")
+                    self.append_log("任务已由用户手动停止（已强制结束后台下载进程树）。", "warn")
+                elif code == 0:
+                    self.append_log("任务执行完毕 (退出码 0)。", "success")
                 else:
-                    self._append_log(f"任务结束，退出码: {rc}", level="error", stat_delta="errors")
+                    self.append_log(f"任务结束，退出码: {code}", "error", "errors")
+            except Exception as exc:
+                with self._lock:
+                    was_stopped = self.status == "stopped"
+                    self.proc = None
+                    if not was_stopped:
+                        self.exit_code = 1
+                        self.status = "error"
+                if not was_stopped:
+                    self.append_log(f"进程启动异常: {exc}", "error", "errors")
+            finally:
+                if tmp_dir and tmp_dir.exists():
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
 
-        thread = threading.Thread(target=_reader, daemon=True)
-        thread.start()
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
+    def start_async(self, task_type: str, platform: str, header_cmd: str, coro_factory) -> None:
+        if self.is_running():
+            raise HTTPException(status_code=409, detail="已有任务正在运行，请先停止当前任务。")
+        self.reset(task_type, platform)
+        self.append_log(header_cmd, "cmd")
+        stop_ev = self.stop_event
+
+        async def runner():
+            try:
+                await coro_factory(stop_ev)
+                with self._lock:
+                    if (stop_ev and stop_ev.is_set()) or self.status == "stopped":
+                        self.status = "stopped"
+                        self.exit_code = 130
+                    else:
+                        self.status = "completed"
+                        self.exit_code = 0
+                        self.logs.append({"ts": now_hms(), "level": "success", "text": "任务执行完毕 (退出码 0)。"})
+            except asyncio.CancelledError:
+                with self._lock:
+                    self.status = "stopped"
+                    self.exit_code = 130
+            except Exception as exc:
+                with self._lock:
+                    if (stop_ev and stop_ev.is_set()) or self.status == "stopped":
+                        self.status = "stopped"
+                        self.exit_code = 130
+                    else:
+                        self.status = "error"
+                        self.exit_code = 1
+                        self.logs.append({"ts": now_hms(), "level": "error", "text": f"[错误] {exc}"})
+                        self.stats["errors"] += 1
+
+        self.async_task = asyncio.create_task(runner())
 
     def stop(self) -> bool:
         with self._lock:
-            proc = self.process
-            if proc is None or proc.poll() is not None:
+            if self.status != "running":
                 return False
             self.status = "stopped"
-
-        try:
-            if sys.platform == "win32":
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
-            else:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+            self.exit_code = 130
+            if self.stop_event:
+                self.stop_event.set()
+            proc = self.proc
+            atask = self.async_task
+            self.proc = None
+        if proc:
+            self._kill_process_tree(proc)
+        if atask and not atask.done():
+            atask.cancel()
+        if not proc:
+            self.append_log("任务已由用户手动停止。", "warn")
         return True
 
-    def get_status(self, offset: int = 0) -> dict[str, Any]:
+    def get_status(self, offset: int = 0) -> Dict[str, Any]:
         with self._lock:
             safe_offset = max(0, min(offset, len(self.logs)))
             return {
                 "status": self.status,
                 "task_type": self.task_type,
+                "platform": self.platform,
                 "stats": dict(self.stats),
                 "logs": self.logs[safe_offset:],
                 "next_offset": len(self.logs),
                 "exit_code": self.exit_code,
+                "artifacts": list(self.artifacts),
             }
 
 
-def _query_windows_app_path(exe_name: str) -> str | None:
-    if sys.platform != "win32":
-        return None
-    try:
-        import winreg
-
-        subkey = rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
-        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-            try:
-                with winreg.OpenKey(hive, subkey) as key:
-                    val, _ = winreg.QueryValueEx(key, "")
-                    candidate = str(val).strip().strip('"')
-                    if candidate and Path(candidate).is_file():
-                        return candidate
-            except OSError:
-                continue
-    except Exception:
-        pass
-    return None
+task_manager = LocalTaskManager()
 
 
-def find_google_chrome() -> str | None:
-    if sys.platform == "win32":
-        env_dirs = [
-            os.environ.get("ProgramFiles", r"C:\Program Files"),
-            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-            os.environ.get("LocalAppData", ""),
-        ]
-        for root in env_dirs:
-            if not root:
-                continue
-            exe = Path(root) / r"Google\Chrome\Application\chrome.exe"
-            if exe.is_file():
-                return str(exe)
-        reg_hit = _query_windows_app_path("chrome.exe")
-        if reg_hit:
-            return reg_hit
-        found = shutil.which("chrome.exe")
-        if found:
-            return found
-        return None
-
-    for cmd in ("google-chrome", "chromium"):
-        found = shutil.which(cmd)
-        if found:
-            return found
-    return None
-
-
-def find_chromium_browser() -> dict[str, str] | None:
-    chrome_path = find_google_chrome()
-    if chrome_path:
-        return {"name": "Google Chrome", "path": chrome_path}
-
-    if sys.platform == "win32":
-        env_dirs = [
-            os.environ.get("ProgramFiles", r"C:\Program Files"),
-            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-            os.environ.get("LocalAppData", ""),
-        ]
-        for root in env_dirs:
-            if not root:
-                continue
-            exe = Path(root) / r"Microsoft\Edge\Application\msedge.exe"
-            if exe.is_file():
-                return {"name": "Microsoft Edge", "path": str(exe)}
-        reg_edge = _query_windows_app_path("msedge.exe")
-        if reg_edge:
-            return {"name": "Microsoft Edge", "path": reg_edge}
-        found = shutil.which("msedge.exe")
-        if found:
-            return {"name": "Microsoft Edge", "path": found}
-        return None
-
-    found = shutil.which("microsoft-edge")
-    if found:
-        return {"name": "Microsoft Edge", "path": found}
-    return None
+# ---------------- X / gallery-dl Helpers ----------------
+def build_search_url(payload: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    kw = str(payload.get("keyword") or "").strip()
+    if kw:
+        parts.append(kw)
+    author = str(payload.get("author") or "").strip().lstrip("@")
+    if author:
+        parts.append(f"from:{author}")
+    langs = [str(x).strip() for x in (payload.get("langs") or []) if str(x).strip()]
+    if len(langs) == 1:
+        parts.append(langs[0])
+    elif len(langs) > 1:
+        parts.append(f"({' OR '.join(langs)})")
+    elif str(payload.get("lang") or "").strip():
+        parts.append(str(payload["lang"]).strip())
+    if str(payload.get("media_filter") or "").strip():
+        parts.append(str(payload["media_filter"]).strip())
+    if payload.get("exclude_replies", True):
+        parts.append("-filter:replies")
+    if payload.get("exclude_retweets", True):
+        parts.append("-filter:nativeretweets")
+    query = " ".join(parts).strip()
+    if not query:
+        raise ValueError("请至少填写一个搜索关键词、标签或作者用户名")
+    raw_tab = str(payload.get("search_tab") or "live").strip().lower()
+    search_tab = raw_tab if raw_tab in {"top", "live", "media", "list"} else "live"
+    return f"https://x.com/search?q={quote(query)}&f={search_tab}"
 
 
-def open_in_regular_chrome(url: str, new_window: bool = False) -> bool:
-    chrome_path = find_google_chrome()
-    if chrome_path:
-        try:
-            creationflags = 0
-            if sys.platform == "win32":
-                creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-            cmd = [chrome_path]
-            if new_window:
-                cmd.append("--new-window")
-            cmd.append(url)
-            subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                creationflags=creationflags,
-            )
-            return True
-        except Exception:
-            pass
-    return bool(webbrowser.open(url))
+def resolve_target_urls(payload: Dict[str, Any]) -> List[str]:
+    if (payload.get("mode") or "search") == "search":
+        return [build_search_url(payload)]
+    raw_urls = [str(u).strip() for u in (payload.get("urls") or []) if str(u).strip()]
+    if not raw_urls:
+        raise ValueError("请至少粘贴一条 X / Twitter 链接")
+    return [validate_x_url(u) for u in raw_urls]
 
 
-def get_windows_work_area() -> tuple[int, int, int, int]:
-    if sys.platform == "win32":
-        try:
-            class RECT(ctypes.Structure):
-                _fields_ = [
-                    ("left", ctypes.c_long),
-                    ("top", ctypes.c_long),
-                    ("right", ctypes.c_long),
-                    ("bottom", ctypes.c_long),
-                ]
-
-            rect = RECT()
-            ok = ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0)
-            if ok:
-                w = max(800, rect.right - rect.left)
-                h = max(600, rect.bottom - rect.top)
-                return int(rect.left), int(rect.top), int(w), int(h)
-        except Exception:
-            pass
-    return 0, 0, 1440, 900
+def parse_tri_state(val: Any):
+    if val == "true" or val is True:
+        return True
+    if val == "false" or val is False or not val:
+        return False
+    return str(val)
 
 
-def compute_split_bounds(work_area: tuple[int, int, int, int]) -> tuple[dict[str, Any], dict[str, Any]]:
-    left, top, width, height = work_area
-    half_w = width // 2
-    left_bounds = {
-        "left": left,
-        "top": top,
-        "width": half_w,
-        "height": height,
-        "windowState": "normal",
-    }
-    right_bounds = {
-        "left": left + half_w,
-        "top": top,
-        "width": width - half_w,
-        "height": height,
-        "windowState": "normal",
-    }
-    return left_bounds, right_bounds
+def resolve_effective_media_mode(payload: Dict[str, Any]) -> Tuple[bool, bool]:
+    is_links = payload.get("mode") == "links"
+    tab_media = str(payload.get("links_media_filter" if is_links else "media_filter") or "").strip()
+    adv_media = str(payload.get("media_type_filter") or "all").strip()
+    videos_checked = bool(payload.get("videos", True))
+
+    images_only = (tab_media == "filter:images") or (adv_media == "images") or (not videos_checked)
+    videos_only = (not images_only) and ((tab_media == "filter:videos") or (adv_media == "videos"))
+    return images_only, videos_only
 
 
-def validate_x_url(url: str) -> str:
-    cleaned = (url or "").strip()
-    if not cleaned:
-        return "https://x.com"
-    parsed = urlparse(cleaned)
-    if parsed.scheme.lower() not in ("http", "https"):
-        raise ValueError("仅支持 http:// 或 https:// 链接")
-    return cleaned
+def build_gallery_dl_filter_expr(payload: Dict[str, Any], dedup: Optional[Dict[str, set]] = None) -> str:
+    clauses: List[str] = []
+    images_only, videos_only = resolve_effective_media_mode(payload)
+    if images_only:
+        clauses.append("(extension or '').lower() not in ('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv')")
+    elif videos_only:
+        clauses.append("(extension or '').lower() in ('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv')")
+
+    if payload.get("mode") == "links":
+        lkw = str(payload.get("links_keyword") or "").strip()
+        if lkw:
+            tokens = [t.strip().strip('"') for t in re.split(r"[\s,，]+", lkw.strip("()")) if t.strip() and t.strip().upper() not in ("OR", "AND")]
+            if tokens:
+                is_or = " OR " in lkw.upper()
+                checks = [f"({repr(tok.lower())} in (content or '').lower())" for tok in tokens]
+                clauses.append(f"({' or '.join(checks) if is_or else ' and '.join(checks)})")
+        llangs = [str(x).replace("lang:", "").strip().lower() for x in (payload.get("links_langs") or []) if str(x).strip()]
+        if llangs:
+            lang_tuple = ", ".join(repr(x) for x in llangs)
+            clauses.append(f"((lang or '').lower() in ({lang_tuple},))" if len(llangs) == 1 else f"((lang or '').lower() in ({lang_tuple}))")
+
+    if dedup and not payload.get("no_skip"):
+        pair_keys = sorted(dedup.get("x_pair_keys") or set())
+        tweet_ids = sorted(dedup.get("x_tweet_ids") or set())
+        if pair_keys:
+            pair_lit = ", ".join(repr(k) for k in pair_keys)
+            clauses.append(f"((str(tweet_id) + '_' + str(num)) not in {{{pair_lit}}})")
+        if tweet_ids:
+            id_lit = ", ".join(repr(k) for k in tweet_ids)
+            clauses.append(f"(str(tweet_id) not in {{{id_lit}}})")
+
+    custom = re.sub(r"[\r\n\x00]+", " ", str(payload.get("custom_filter") or "")).strip()
+    if custom:
+        clauses.append(f"({custom})")
+
+    return " and ".join(clauses)
 
 
-def extract_auth_token_from_cookies(cookies: list[dict[str, Any]]) -> str:
-    candidates = [c for c in cookies if c.get("name") == "auth_token" and str(c.get("value", "")).strip()]
-    if not candidates:
-        return ""
-    for cookie in candidates:
-        domain = str(cookie.get("domain", "")).lower()
-        if "x.com" in domain:
-            return str(cookie["value"]).strip()
-    return str(candidates[0]["value"]).strip()
+def build_twitter_config(payload: Dict[str, Any], settings: Dict[str, str], dedup: Optional[Dict[str, set]] = None) -> Dict[str, Any]:
+    raw_sizes = [s.strip() for s in str(payload.get("size_preset") or ",".join(DEFAULT_SIZES)).split(",") if s.strip()]
+    sizes = raw_sizes or list(DEFAULT_SIZES)
+    is_links = payload.get("mode") == "links"
+    images_only, _ = resolve_effective_media_mode(payload)
 
-
-def select_x_target(targets: list[dict[str, Any]], preferred_id: str | None = None) -> dict[str, Any] | None:
-    pages = [t for t in targets if t.get("type") == "page"]
-    if preferred_id:
-        for t in pages:
-            if t.get("id") == preferred_id:
-                return t
-    for t in pages:
-        url = str(t.get("url", "")).lower()
-        if "x.com" in url or "twitter.com" in url:
-            return t
-    return None
-
-
-def select_console_target(targets: list[dict[str, Any]], preferred_id: str | None = None) -> dict[str, Any] | None:
-    pages = [t for t in targets if t.get("type") == "page"]
-    if preferred_id:
-        for t in pages:
-            if t.get("id") == preferred_id:
-                return t
-    for t in pages:
-        url = str(t.get("url", "")).lower()
-        if "127.0.0.1:8765" in url or "localhost:8765" in url:
-            return t
-    return None
-
-
-def build_ws_frame(text: str) -> bytes:
-    payload = text.encode("utf-8")
-    header = bytearray([0x81])
-    length = len(payload)
-    if length < 126:
-        header.append(0x80 | length)
-    elif length <= 0xFFFF:
-        header.append(0x80 | 126)
-        header.extend(struct.pack("!H", length))
+    if is_links:
+        retweets_val = False if payload.get("links_exclude_retweets") else (
+            parse_tri_state(payload.get("retweets")) if payload.get("retweets") in ("true", "original") else True
+        )
+        replies_val = False if payload.get("links_exclude_replies") else (
+            parse_tri_state(payload.get("replies")) if payload.get("replies") in ("true", "self") else True
+        )
     else:
-        header.append(0x80 | 127)
-        header.extend(struct.pack("!Q", length))
-    mask = os.urandom(4)
-    header.extend(mask)
-    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-    return bytes(header) + masked
+        retweets_val = parse_tri_state(payload.get("retweets"))
+        replies_val = parse_tri_state(payload.get("replies"))
+
+    twitter_cfg: Dict[str, Any] = {
+        "retweets": retweets_val,
+        "replies": replies_val,
+        "quoted": bool(payload.get("quoted")),
+        "conversations": bool(payload.get("conversations")),
+        "pinned": bool(payload.get("pinned")),
+        "ads": not bool(payload.get("filter_ads", True)),
+        "videos": False if images_only else bool(payload.get("videos", True)),
+        "size": sizes,
+        "ratelimit": str(payload.get("ratelimit_strategy") or "wait"),
+        "filename": str(payload.get("filename_template") or "").strip() or "{tweet_id}_{num}.{extension}",
+    }
+
+    combined_filter = build_gallery_dl_filter_expr(payload, dedup)
+    if combined_filter:
+        twitter_cfg["filter"] = combined_filter
+
+    include_val = str(payload.get("include") or "")
+    if include_val and include_val != "default":
+        twitter_cfg["include"] = include_val
+    if settings.get("auth_token", "").strip():
+        twitter_cfg["cookies"] = {"auth_token": settings["auth_token"].strip()}
+
+    postprocessors: List[Dict[str, Any]] = []
+    if (payload.get("caption_mode") or "txt") == "txt":
+        postprocessors.append(
+            {
+                "name": "metadata",
+                "event": "post",
+                "mode": "custom",
+                "filename": "{tweet_id}.txt",
+                "content-format": "作者: @{author[name]}\n时间: {date}\n链接: https://x.com/{author[name]}/status/{tweet_id}\n\n{content}",
+            }
+        )
+    if payload.get("sync_mtime", True):
+        postprocessors.append({"name": "mtime", "event": "post"})
+    if postprocessors:
+        twitter_cfg["postprocessors"] = postprocessors
+
+    return {"extractor": {"twitter": twitter_cfg}}
 
 
-def _read_exact(sock: socket.socket, buf: bytearray, count: int) -> bytes:
-    while len(buf) < count:
-        chunk = sock.recv(max(4096, count - len(buf)))
-        if not chunk:
-            raise ConnectionError("WebSocket connection closed")
-        buf.extend(chunk)
-    out = bytes(buf[:count])
-    del buf[:count]
+def build_cli_args(exe_path: str, payload: Dict[str, Any], settings: Dict[str, str], urls: List[str], out_dir: str) -> List[str]:
+    args: List[str] = [exe_path, "-c", "runtime_config.json"]
+    if (payload.get("folder_mode") or "flat") == "flat":
+        args.extend(["-D", out_dir])
+    else:
+        args.extend(["-d", out_dir])
+    if settings.get("proxy", "").strip():
+        args.extend(["--proxy", normalize_proxy_url(settings["proxy"])])
+    abort_after = int(payload.get("abort_after") or 0)
+    if 0 < abort_after <= 100000:
+        args.extend(["-A", str(abort_after)])
+    if payload.get("no_skip"):
+        args.append("--no-skip")
+    if payload.get("windows_filenames", True):
+        args.append("--windows-filenames")
+
+    for flag, key, pat in [
+        ("--filesize-min", "filesize_min", r"^[0-9]+(?:\.[0-9]+)?[kKmMgGtT]?$"),
+        ("--filesize-max", "filesize_max", r"^[0-9]+(?:\.[0-9]+)?[kKmMgGtT]?$"),
+        ("--range", "range_limit", r"^[0-9]+(?:-[0-9]+)?$"),
+        ("--sleep-request", "sleep_request", r"^[0-9]+(?:\.[0-9]+)?(?:-[0-9]+(?:\.[0-9]+)?)?$"),
+        ("--sleep", "sleep", r"^[0-9]+(?:\.[0-9]+)?(?:-[0-9]+(?:\.[0-9]+)?)?$"),
+        ("-r", "rate_limit", r"^[0-9]+(?:\.[0-9]+)?[kKmMgG]?$"),
+    ]:
+        val = safe_simple_token(payload.get(key), pat)
+        if val:
+            args.extend([flag, val])
+
+    if payload.get("caption_mode") == "json":
+        args.append("--write-metadata")
+    if payload.get("simulate"):
+        args.append("-s")
+    if payload.get("batch_mode") or len(urls) > 1:
+        args.extend(["-i", "runtime_urls.txt"])
+    else:
+        args.extend(urls)
+    return args
+
+
+# ---------------- Telegram MTProto State & Logic ----------------
+class TgManager:
+    def __init__(self) -> None:
+        self.stage: str = "idle"
+        self.api_id: Optional[int] = None
+        self.api_hash: str = ""
+        self.phone_number: str = ""
+        self.phone_code_hash: str = ""
+        self.session_string: str = ""
+        self.client: Optional["TelegramClient"] = None
+        self.user: Optional[Dict[str, str]] = None
+        self.dialogs: List[Dict[str, Any]] = []
+        self.folders: List[Dict[str, Any]] = []
+        self.entity_map: Dict[str, Any] = {}
+        self.last_error: str = ""
+
+    def save_session(self) -> None:
+        if not self.session_string or not self.api_id or not self.api_hash:
+            return
+        TG_SESSION_PATH.write_text(
+            json.dumps(
+                {
+                    "api_id": self.api_id,
+                    "api_hash": self.api_hash,
+                    "phone_number": self.phone_number,
+                    "session_string": self.session_string,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    def clear_session_file(self) -> None:
+        if TG_SESSION_PATH.exists():
+            try:
+                TG_SESSION_PATH.unlink()
+            except Exception:
+                pass
+
+    async def restore_from_disk_if_present(self) -> None:
+        if not TELETHON_AVAILABLE or not TG_SESSION_PATH.exists():
+            return
+        try:
+            data = json.loads(TG_SESSION_PATH.read_text(encoding="utf-8"))
+            api_id = int(data.get("api_id") or 0)
+            api_hash = str(data.get("api_hash") or "").strip()
+            sess = str(data.get("session_string") or "").strip()
+            phone = str(data.get("phone_number") or "").strip()
+            if api_id <= 0 or not api_hash or not sess:
+                return
+            proxy = parse_telethon_proxy(user_settings.get("proxy", ""))
+            client = TelegramClient(StringSession(sess), api_id, api_hash, proxy=proxy)
+            await client.connect()
+            if await client.is_user_authorized():
+                self.client = client
+                self.api_id = api_id
+                self.api_hash = api_hash
+                self.phone_number = phone
+                self.session_string = sess
+                await self.finalize_session(client, save_to_disk=False)
+            else:
+                await client.disconnect()
+        except Exception:
+            pass
+
+    def mask_phone(self, phone: str) -> str:
+        t = (phone or "").strip()
+        return t if len(t) <= 4 else f"{t[:3]}****{t[-4:]}"
+
+    def get_status(self) -> Dict[str, Any]:
+        return {
+            "ok": True,
+            "stage": self.stage,
+            "isAuthorized": self.stage == "authorized" and self.client is not None,
+            "apiIdConfigured": bool(self.api_id),
+            "phoneMasked": self.mask_phone(self.phone_number),
+            "user": self.user,
+            "dialogsCount": len(self.dialogs),
+            "lastError": self.last_error,
+        }
+
+    async def finalize_session(self, client: "TelegramClient", save_to_disk: bool = True) -> Dict[str, Any]:
+        me = await client.get_me()
+        self.user = {
+            "id": str(getattr(me, "id", "")),
+            "username": str(getattr(me, "username", "") or ""),
+            "firstName": str(getattr(me, "first_name", "") or getattr(me, "username", "") or "Telegram 用户"),
+        }
+        self.session_string = client.session.save() or ""
+        self.stage = "authorized"
+        self.last_error = ""
+        if save_to_disk:
+            self.save_session()
+        await self.refresh_dialogs()
+        return {"user": self.user, "dialogs": self.dialogs, "folders": self.folders}
+
+    async def send_code(self, api_id_raw: Any, api_hash: str, phone: str) -> Dict[str, Any]:
+        if not TELETHON_AVAILABLE:
+            raise ValueError("未安装 Telethon 库，请运行 pip install -r requirements.txt")
+        api_id_str = str(api_id_raw or "").strip()
+        if not api_id_str.isdigit():
+            raise ValueError("API ID 必须是正整数（可在 my.telegram.org 申请）")
+        api_id = int(api_id_str)
+        api_hash_clean = (api_hash or "").strip()
+        phone_clean = re.sub(r"[\s-]+", "", (phone or "").strip())
+        if api_id <= 0:
+            raise ValueError("API ID 必须是正整数")
+        if len(api_hash_clean) < 16:
+            raise ValueError("请填写有效的 API Hash")
+        if not re.match(r"^\+?[0-9]{6,20}$", phone_clean):
+            raise ValueError("请填写带国际区号的手机号，例如 +8613800138000")
+
+        if self.client:
+            try:
+                await self.client.disconnect()
+            except Exception:
+                pass
+            self.client = None
+
+        proxy = parse_telethon_proxy(user_settings.get("proxy", ""))
+        client = TelegramClient(StringSession(""), api_id, api_hash_clean, proxy=proxy)
+        try:
+            await client.connect()
+            sent = await client.send_code_request(phone_clean)
+            self.client = client
+            self.api_id = api_id
+            self.api_hash = api_hash_clean
+            self.phone_number = phone_clean
+            self.phone_code_hash = sent.phone_code_hash
+            self.stage = "awaiting_code"
+            self.last_error = ""
+            return {
+                "ok": True,
+                "stage": self.stage,
+                "phoneMasked": self.mask_phone(phone_clean),
+            }
+        except Exception as exc:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            self.last_error = str(exc)
+            raise ValueError(f"发送验证码失败: {exc}")
+
+    async def verify_code(self, code: str) -> Dict[str, Any]:
+        clean_code = (code or "").strip()
+        if not clean_code:
+            raise ValueError("请输入收到的登录验证码")
+        if not self.client or not self.phone_code_hash or not self.phone_number:
+            raise ValueError("验证码会话已失效，请重新发送验证码")
+        try:
+            await self.client.sign_in(phone=self.phone_number, code=clean_code, phone_code_hash=self.phone_code_hash)
+            res = await self.finalize_session(self.client)
+            return {"ok": True, "stage": self.stage, "needsPassword": False, **res}
+        except SessionPasswordNeededError:
+            self.stage = "awaiting_password"
+            self.last_error = ""
+            return {"ok": True, "stage": self.stage, "needsPassword": True}
+        except Exception as exc:
+            self.last_error = str(exc)
+            raise ValueError(f"验证码校验失败: {exc}")
+
+    async def verify_password(self, password: str) -> Dict[str, Any]:
+        if not password:
+            raise ValueError("请输入两步验证密码")
+        if not self.client:
+            raise ValueError("登录会话不存在，请重新登录")
+        try:
+            await self.client.sign_in(password=password)
+            res = await self.finalize_session(self.client)
+            return {"ok": True, "stage": self.stage, **res}
+        except Exception as exc:
+            self.last_error = str(exc)
+            raise ValueError(f"两步验证失败: {exc}")
+
+    async def logout(self) -> None:
+        if self.client:
+            try:
+                await self.client.disconnect()
+            except Exception:
+                pass
+        self.stage = "idle"
+        self.api_id = None
+        self.api_hash = ""
+        self.phone_number = ""
+        self.phone_code_hash = ""
+        self.session_string = ""
+        self.client = None
+        self.user = None
+        self.dialogs = []
+        self.folders = []
+        self.entity_map.clear()
+        self.last_error = ""
+        self.clear_session_file()
+
+    def _extract_peer_id_safe(self, peer: Any) -> str:
+        try:
+            return str(tg_utils.get_peer_id(peer))
+        except Exception:
+            return ""
+
+    def _extract_filter_title(self, raw_title: Any) -> str:
+        if isinstance(raw_title, str):
+            return raw_title.strip() or "未命名文件夹"
+        txt = getattr(raw_title, "text", None)
+        if txt:
+            return str(txt).strip() or "未命名文件夹"
+        return "未命名文件夹"
+
+    async def refresh_dialogs(self) -> List[Dict[str, Any]]:
+        if not self.client or self.stage != "authorized":
+            raise ValueError("请先完成 Telegram 手机号登录")
+        if not self.client.is_connected():
+            await self.client.connect()
+
+        raw_dialogs = await self.client.get_dialogs(limit=500)
+        items: List[Dict[str, Any]] = []
+        meta_map: Dict[str, Dict[str, Any]] = {}
+        self.entity_map.clear()
+
+        now_ts = int(time.time())
+        for d in raw_dialogs:
+            if not d.is_group and not d.is_channel:
+                continue
+            id_str = str(d.id)
+            ent = d.entity
+            self.entity_map[id_str] = ent
+            is_megagroup = bool(getattr(ent, "megagroup", False))
+            if d.is_channel:
+                dtype = "supergroup" if is_megagroup else "channel"
+            else:
+                dtype = "group"
+            is_group_type = dtype in ("group", "supergroup")
+            is_channel_type = dtype == "channel"
+            notify = getattr(getattr(d, "dialog", None), "notify_settings", None)
+            mute_until = int(getattr(notify, "mute_until", 0) or 0)
+
+            items.append(
+                {
+                    "id": id_str,
+                    "title": str(d.title or d.name or "未命名群组"),
+                    "username": str(getattr(ent, "username", "") or ""),
+                    "type": dtype,
+                    "unreadCount": int(d.unread_count or 0),
+                }
+            )
+            meta_map[id_str] = {
+                "isGroup": is_group_type,
+                "isChannel": is_channel_type,
+                "archived": bool(getattr(d, "archived", False)),
+                "unreadCount": int(d.unread_count or 0),
+                "muted": mute_until > now_ts,
+            }
+
+        self.dialogs = items
+
+        folders: List[Dict[str, Any]] = []
+        try:
+            res = await self.client(GetDialogFiltersRequest())
+            raw_filters = res if isinstance(res, list) else getattr(res, "filters", [])
+            for f in raw_filters:
+                if isinstance(f, tl_types.DialogFilterDefault):
+                    continue
+                if isinstance(f, (tl_types.DialogFilter, tl_types.DialogFilterChatlist)):
+                    pinned_ids = [x for x in (self._extract_peer_id_safe(p) for p in (f.pinned_peers or [])) if x]
+                    include_ids = [x for x in (self._extract_peer_id_safe(p) for p in (f.include_peers or [])) if x]
+                    exclude_set = set(
+                        x
+                        for x in (
+                            self._extract_peer_id_safe(p)
+                            for p in (getattr(f, "exclude_peers", None) or [])
+                        )
+                        if x
+                    )
+                    explicit_set = set(pinned_ids + include_ids)
+                    ordered: List[str] = []
+                    added = set()
+
+                    def push_valid(pid: str):
+                        if pid and pid not in added and pid in meta_map:
+                            added.add(pid)
+                            ordered.append(pid)
+
+                    for pid in pinned_ids:
+                        push_valid(pid)
+                    for pid in include_ids:
+                        push_valid(pid)
+
+                    if isinstance(f, tl_types.DialogFilter):
+                        for it in items:
+                            pid = it["id"]
+                            if pid in added or pid in exclude_set:
+                                continue
+                            meta = meta_map[pid]
+                            if pid in explicit_set:
+                                push_valid(pid)
+                                continue
+                            type_match = (bool(f.groups) and meta["isGroup"]) or (bool(f.broadcasts) and meta["isChannel"])
+                            if not type_match:
+                                continue
+                            if f.exclude_archived and meta["archived"]:
+                                continue
+                            if f.exclude_read and meta["unreadCount"] == 0:
+                                continue
+                            if f.exclude_muted and meta["muted"]:
+                                continue
+                            push_valid(pid)
+
+                    if ordered:
+                        folders.append(
+                            {
+                                "id": str(f.id),
+                                "title": self._extract_filter_title(f.title),
+                                "emoticon": str(getattr(f, "emoticon", "") or ""),
+                                "dialogIds": ordered,
+                            }
+                        )
+        except Exception:
+            pass
+
+        self.folders = folders
+        return items
+
+
+tg_mgr = TgManager()
+
+
+def parse_tg_tags(raw_input: Optional[str]) -> List[str]:
+    raw = (raw_input or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("(") and raw.endswith(")"):
+        raw = raw[1:-1]
+    tokens = []
+    for part in re.split(r"[\s,，]+", raw):
+        cleaned = part.strip().strip('"').strip()
+        if cleaned and cleaned.upper() not in ("OR", "AND"):
+            tokens.append(cleaned)
+    return tokens
+
+
+def matches_tg_tags(text: str, tags: List[str], logic: str) -> bool:
+    if not tags:
+        return True
+    norm = (text or "").lower()
+    if not norm:
+        return False
+    if logic == "or":
+        return any(t.lower() in norm for t in tags)
+    return all(t.lower() in norm for t in tags)
+
+
+def classify_tg_media(msg: Any) -> Tuple[Optional[str], str]:
+    if not getattr(msg, "media", None):
+        return None, ""
+    if getattr(msg, "photo", None):
+        return "photo", "jpg"
+    doc = getattr(msg, "document", None)
+    if doc:
+        for attr in getattr(doc, "attributes", []) or []:
+            if isinstance(attr, (tl_types.DocumentAttributeVideo, tl_types.DocumentAttributeAnimated)):
+                return "video", "mp4"
+        mime = str(getattr(doc, "mime_type", "") or "").lower()
+        if mime.startswith("video/"):
+            ext = mime.split("/", 1)[1] or "mp4"
+            return "video", ext
+        if mime.startswith("image/"):
+            ext = mime.split("/", 1)[1].replace("jpeg", "jpg") or "jpg"
+            return "photo", ext
+        for attr in getattr(doc, "attributes", []) or []:
+            if isinstance(attr, tl_types.DocumentAttributeFilename):
+                fn = str(getattr(attr, "file_name", "") or "").lower()
+                if fn.endswith((".mp4", ".mov", ".m4v", ".webm", ".mkv")):
+                    return "video", fn.rsplit(".", 1)[1]
+                if fn.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    return "photo", fn.rsplit(".", 1)[1]
+    return None, ""
+
+
+def build_tg_filename(tpl: str, msg_id: int, num: int, ext: str, chat_title: str, sender: str, ts: int) -> str:
+    dt = datetime.fromtimestamp(ts, tz=timezone.utc) if ts else datetime.now(tz=timezone.utc)
+    date_str = dt.strftime("%Y%m%d")
+    base = (tpl or "{msg_id}_{num}.{extension}").strip()
+    out = (
+        base.replace("{msg_id}", str(msg_id))
+        .replace("{tweet_id}", str(msg_id))
+        .replace("{num}", str(num))
+        .replace("{extension}", ext)
+        .replace("{chat[title]}", sanitize_filename_part(chat_title))
+        .replace("{sender}", sanitize_filename_part(sender))
+    )
+    out = re.sub(r"\{date:[^}]+\}", date_str, out)
+    out = sanitize_filename_part(out)
+    if "." not in out and ext:
+        out = f"{out}.{ext}"
     return out
 
 
-def read_ws_message(sock: socket.socket, buf: bytearray) -> tuple[int, bytes]:
-    chunks: list[bytes] = []
-    first_opcode = 0x1
-    while True:
-        b1, b2 = _read_exact(sock, buf, 2)
-        fin = (b1 & 0x80) != 0
-        opcode = b1 & 0x0F
-        if opcode != 0x0:
-            first_opcode = opcode
-        masked = (b2 & 0x80) != 0
-        length = b2 & 0x7F
-        if length == 126:
-            (length,) = struct.unpack("!H", _read_exact(sock, buf, 2))
-        elif length == 127:
-            (length,) = struct.unpack("!Q", _read_exact(sock, buf, 8))
-        mask = _read_exact(sock, buf, 4) if masked else b""
-        payload = _read_exact(sock, buf, length) if length else b""
-        if masked and payload:
-            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-
-        if opcode == 0x8:
-            return 0x8, payload
-        if opcode == 0x9:
-            # Respond to ping with pong
-            pong = bytearray([0x8A, 0x80 | min(len(payload), 125)])
-            pong_mask = os.urandom(4)
-            pong.extend(pong_mask)
-            pong.extend(b ^ pong_mask[i % 4] for i, b in enumerate(payload[:125]))
-            sock.sendall(bytes(pong))
-            continue
-        if opcode == 0xA:
-            continue
-
-        chunks.append(payload)
-        if fin:
-            return first_opcode, b"".join(chunks)
+def build_tg_msg_link(username: str, chat_id_str: str, msg_id: int) -> str:
+    if username:
+        return f"https://t.me/{username}/{msg_id}"
+    clean_id = re.sub(r"^-100|^-", "", chat_id_str)
+    return f"https://t.me/c/{clean_id}/{msg_id}" if clean_id else ""
 
 
-def cdp_ws_call(ws_url: str, calls: list[tuple[str, dict[str, Any]]], timeout: float = 5.0) -> dict[int, dict[str, Any]]:
-    parsed = urlparse(ws_url)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or 80
-    path = parsed.path or "/"
-    if parsed.query:
-        path = f"{path}?{parsed.query}"
-
-    ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
-    req = (
-        f"GET {path} HTTP/1.1\r\n"
-        f"Host: {host}:{port}\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        f"Sec-WebSocket-Key: {ws_key}\r\n"
-        "Sec-WebSocket-Version: 13\r\n\r\n"
-    ).encode("ascii")
-
-    results: dict[int, dict[str, Any]] = {}
-    with socket.create_connection((host, port), timeout=timeout) as sock:
-        sock.settimeout(timeout)
-        sock.sendall(req)
-        buf = bytearray()
-        while b"\r\n\r\n" not in buf:
-            chunk = sock.recv(4096)
-            if not chunk:
-                raise ConnectionError("WebSocket handshake failed")
-            buf.extend(chunk)
-        header_end = buf.index(b"\r\n\r\n")
-        header_text = buf[:header_end].decode("latin-1", errors="replace")
-        del buf[: header_end + 4]
-        if " 101 " not in header_text.splitlines()[0]:
-            raise ConnectionError(f"WebSocket handshake rejected: {header_text.splitlines()[0]}")
-
-        pending_ids: set[int] = set()
-        for idx, (method, params) in enumerate(calls, start=1):
-            pending_ids.add(idx)
-            sock.sendall(build_ws_frame(json.dumps({"id": idx, "method": method, "params": params})))
-
-        deadline = time.monotonic() + timeout
-        while pending_ids and time.monotonic() < deadline:
-            opcode, data = read_ws_message(sock, buf)
-            if opcode == 0x8:
-                break
-            try:
-                msg = json.loads(data.decode("utf-8", errors="replace"))
-            except Exception:
-                continue
-            msg_id = msg.get("id")
-            if isinstance(msg_id, int) and msg_id in pending_ids:
-                results[msg_id] = msg
-                pending_ids.remove(msg_id)
-    return results
+def parse_tg_chat_target(raw: str) -> Tuple[str, Any, str]:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        raise ValueError("请填写 Telegram 群组/频道链接、@用户名或数字 ID")
+    if "/+" in cleaned or "joinchat/" in cleaned:
+        return "invite", cleaned, cleaned
+    m_c = re.search(r"t\.me/c/(\d+)(?:/\d+)?", cleaned, re.I)
+    if m_c:
+        num_id = int(f"-100{m_c.group(1)}")
+        return "numeric", num_id, str(num_id)
+    m_u = re.search(r"(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{3,})(?:/\d+)?", cleaned, re.I)
+    if m_u:
+        uname = m_u.group(1)
+        return "username", f"@{uname}", f"@{uname}"
+    if re.match(r"^-?\d+$", cleaned):
+        return "numeric", int(cleaned), cleaned
+    uname = cleaned if cleaned.startswith("@") else f"@{cleaned}"
+    return "username", uname, uname
 
 
-def _find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-class XBrowserManager:
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-        self.mode: Literal["split_windows", "dual_tabs"] = "split_windows"
-        self.port: int | None = None
-        self.process: subprocess.Popen[Any] | None = None
-        self.browser_name: str = ""
-        self.browser_path: str = ""
-        self.console_target_id: str | None = None
-        self.x_target_id: str | None = None
-        self.token_synced: bool = False
-        self.last_sync_at: str = ""
-        self.last_x_url: str = "https://x.com"
-        self._watcher_started = False
-        self._stop_event = threading.Event()
-
-    def _adopt_existing_cdp_port(self) -> None:
-        port_file = X_BROWSER_PROFILE_DIR / "DevToolsActivePort"
-        if not port_file.is_file():
-            return
-        try:
-            lines = port_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-            if lines and lines[0].strip().isdigit():
-                candidate_port = int(lines[0].strip())
-                url = f"http://127.0.0.1:{candidate_port}/json/version"
-                with urllib.request.urlopen(url, timeout=0.6) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                if isinstance(data, dict) and data.get("webSocketDebuggerUrl"):
-                    self.port = candidate_port
-        except Exception:
-            pass
-
-    def _cdp_get_json(self, path: str, timeout: float = 1.2) -> Any:
-        if not self.port:
-            return None
-        url = f"http://127.0.0.1:{self.port}{path}"
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-
-    def _is_cdp_alive(self) -> bool:
-        if not self.port:
-            self._adopt_existing_cdp_port()
-        if not self.port:
-            return False
-        try:
-            data = self._cdp_get_json("/json/version", timeout=0.8)
-            return isinstance(data, dict) and bool(data.get("webSocketDebuggerUrl"))
-        except Exception:
-            self._adopt_existing_cdp_port()
-            if not self.port:
-                return False
-            try:
-                data = self._cdp_get_json("/json/version", timeout=0.8)
-                return isinstance(data, dict) and bool(data.get("webSocketDebuggerUrl"))
-            except Exception:
-                return False
-
-    def _get_targets(self) -> list[dict[str, Any]]:
-        try:
-            data = self._cdp_get_json("/json/list", timeout=1.2)
-            return data if isinstance(data, list) else []
-        except Exception:
-            return []
-
-    def _get_browser_ws(self) -> str:
-        data = self._cdp_get_json("/json/version", timeout=1.2)
-        if isinstance(data, dict):
-            return str(data.get("webSocketDebuggerUrl", ""))
-        return ""
-
-    def _apply_split_bounds(self, browser_ws: str, console_id: str | None, x_id: str | None) -> None:
-        if not browser_ws:
-            return
-        left_bounds, right_bounds = compute_split_bounds(get_windows_work_area())
-        if console_id:
-            res = cdp_ws_call(browser_ws, [("Browser.getWindowForTarget", {"targetId": console_id})], timeout=3.0)
-            win_id = res.get(1, {}).get("result", {}).get("windowId")
-            if win_id is not None:
-                cdp_ws_call(browser_ws, [("Browser.setWindowBounds", {"windowId": win_id, "bounds": left_bounds})], timeout=3.0)
-        if x_id:
-            res = cdp_ws_call(browser_ws, [("Browser.getWindowForTarget", {"targetId": x_id})], timeout=3.0)
-            win_id = res.get(1, {}).get("result", {}).get("windowId")
-            if win_id is not None:
-                cdp_ws_call(browser_ws, [("Browser.setWindowBounds", {"windowId": win_id, "bounds": right_bounds})], timeout=3.0)
-
-    def _spawn_browser(self, initial_urls: list[str], app_url: str | None = None, new_window: bool = False) -> None:
-        info = find_chromium_browser()
-        if not info:
-            raise FileNotFoundError("未在本机检测到 Google Chrome 或 Microsoft Edge")
-
-        self.browser_name = info["name"]
-        self.browser_path = info["path"]
-        X_BROWSER_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-
-        if not self.port or not self._is_cdp_alive():
-            self.port = _find_free_port()
-
-        cmd = [
-            info["path"],
-            f"--remote-debugging-port={self.port}",
-            f"--user-data-dir={X_BROWSER_PROFILE_DIR}",
-            "--no-first-run",
-            "--no-default-browser-check",
-        ]
-        settings = load_settings()
-        if settings.get("proxy"):
-            cmd.append(f"--proxy-server={normalize_proxy_url(settings['proxy'])}")
-
-        if app_url:
-            left, top, width, height = get_windows_work_area()
-            half_w = width // 2
-            cmd.extend([f"--window-position={left},{top}", f"--window-size={half_w},{height}", "--new-window", app_url])
-        else:
-            if new_window:
-                cmd.append("--new-window")
-            cmd.extend(initial_urls)
-
-        creationflags = 0
-        if sys.platform == "win32":
-            creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-
-        self.process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            creationflags=creationflags,
-        )
-
-    def _wait_for_cdp(self, timeout: float = 8.0) -> bool:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self._is_cdp_alive():
-                return True
-            time.sleep(0.2)
-        return False
-
-    def _wait_for_page_targets(self, timeout: float = 2.5) -> list[dict[str, Any]]:
-        deadline = time.monotonic() + timeout
-        targets = self._get_targets()
-        while time.monotonic() < deadline:
-            if any(t.get("type") == "page" for t in targets):
-                return targets
-            time.sleep(0.15)
-            targets = self._get_targets()
-        return targets
-
-    def launch_workspace(
-        self,
-        mode: Literal["split_windows", "dual_tabs"] = "split_windows",
-        x_url: str = "https://x.com",
-        console_url: str = "http://127.0.0.1:8765",
-    ) -> dict[str, Any]:
-        safe_x_url = validate_x_url(x_url)
-        browser_info = find_chromium_browser()
-        if not browser_info:
-            webbrowser.open(safe_x_url)
-            return {
-                "ok": True,
-                "fallback": True,
-                "mode": mode,
-                "message": "未找到 Chrome 或 Edge，已改用系统默认浏览器打开 X。",
-            }
-
-        with self._lock:
-            self.mode = mode
-            self.last_x_url = safe_x_url
-            # Always use the user's real everyday Chrome profile (with existing accounts, bookmarks, and extensions).
-            open_in_regular_chrome(safe_x_url, new_window=(mode == "split_windows"))
-            msg = (
-                "已用你当前已登录的 Chrome 新窗口打开 X（使用原有账号与书签）。建议加载「拆分视图插件」以实现一键左右自动排布与搜索实时联动。"
-                if mode == "split_windows"
-                else "已用你当前已登录的 Chrome 打开 X 标签页（使用原有账号与书签）。直接在标签栏右键「拆分视图」即可并排；加载「拆分视图插件」后可自动联动。"
-            )
-            return {
-                "ok": True,
-                "real_chrome": True,
-                "mode": mode,
-                "message": msg,
-            }
-
-    def navigate_x(self, url: str) -> dict[str, Any]:
-        safe_url = validate_x_url(url)
-        browser_info = find_chromium_browser()
-        if not browser_info:
-            webbrowser.open(safe_url)
-            return {"ok": True, "fallback": True, "url": safe_url}
-
-        with self._lock:
-            self.last_x_url = safe_url
-            open_in_regular_chrome(safe_url, new_window=False)
-            return {"ok": True, "real_chrome": True, "url": safe_url}
-
-    def sync_token_once(self) -> dict[str, Any]:
-        with self._lock:
-            if not self._is_cdp_alive():
-                return {"ok": False, "synced": False, "detail": "X 浏览窗口尚未开启"}
-            targets = self._get_targets()
-            target = select_x_target(targets, self.x_target_id) or next(
-                (t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None
-            )
-            if not target or not target.get("webSocketDebuggerUrl"):
-                return {"ok": False, "synced": False, "detail": "未找到可读取 Cookie 的页面"}
-
-            try:
-                res = cdp_ws_call(
-                    str(target["webSocketDebuggerUrl"]),
-                    [("Network.getCookies", {"urls": ["https://x.com", "https://twitter.com"]})],
-                    timeout=3.0,
-                )
-                cookies = res.get(1, {}).get("result", {}).get("cookies", [])
-                token = extract_auth_token_from_cookies(cookies if isinstance(cookies, list) else [])
-                if not token:
-                    return {"ok": True, "synced": False, "detail": "尚未检测到 X 登录状态（请在右侧窗口登录后重试）"}
-
-                current = load_settings()
-                if token != current.get("auth_token", ""):
-                    save_settings(token, current.get("proxy", ""))
-                self.token_synced = True
-                self.last_sync_at = time.strftime("%H:%M:%S")
-                return {"ok": True, "synced": True, "detail": "已自动同步 auth_token"}
-            except Exception as exc:
-                return {"ok": False, "synced": False, "detail": f"读取 Cookie 失败: {exc}"}
-
-    def start_background_watcher(self) -> None:
-        with self._lock:
-            if self._watcher_started:
-                return
-            self._watcher_started = True
-
-    def stop_watcher(self) -> None:
-        self._stop_event.set()
-
-    def _status_unlocked(self) -> dict[str, Any]:
-        browser_info = find_chromium_browser()
-        return {
-            "browser_found": browser_info is not None,
-            "browser_name": browser_info["name"] if browser_info else "",
-            "window_open": False,
-            "cdp_alive": False,
-            "mode": self.mode,
-            "token_synced": self.token_synced,
-            "last_sync_at": self.last_sync_at,
-            "x_url": self.last_x_url,
-        }
-
-    def get_status(self) -> dict[str, Any]:
-        with self._lock:
-            return self._status_unlocked()
-
-
-task_manager = TaskManager()
-x_browser_manager = XBrowserManager()
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    x_browser_manager.start_background_watcher()
-    if os.environ.get("AUTO_OPEN_CHROME") == "1" or os.environ.get("AUTO_SPLIT_WORKSPACE") == "1":
-        def _auto_open_chrome() -> None:
-            time.sleep(0.6)
-            open_in_regular_chrome("http://127.0.0.1:8765")
-
-        threading.Thread(target=_auto_open_chrome, daemon=True).start()
+def scan_existing_stems(folder: Path) -> set:
+    stems = set()
+    if not folder.exists():
+        return stems
     try:
-        yield
-    finally:
-        x_browser_manager.stop_watcher()
-
-
-def check_local_port(port: int = 8765, host: str = "127.0.0.1") -> int:
-    """Return 0 if port is free, 10 if our console is already running, 20 if occupied by another app."""
-    listening = False
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.6)
-        if probe.connect_ex((host, port)) == 0:
-            listening = True
-
-    if not listening:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as binder:
-            try:
-                binder.bind((host, port))
-                return 0
-            except OSError:
-                listening = True
-
-    try:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        req = urllib.request.Request(f"http://{host}:{port}/api/health", method="GET")
-        with opener.open(req, timeout=1.5) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            data = json.loads(body)
-            if isinstance(data, dict) and (
-                data.get("app_id") == "x-gallery-dl-console" or "exe_found" in data
-            ):
-                return 10
+        for entry in folder.iterdir():
+            if entry.is_file() and entry.suffix.lower() in MEDIA_EXTENSIONS:
+                stems.add(entry.stem.lower())
     except Exception:
         pass
-    return 20 if listening else 0
+    return stems
 
 
-app = FastAPI(title="gallery-dl X/Twitter 控制台", version="1.0.0", lifespan=lifespan)
+@app.on_event("startup")
+async def on_startup() -> None:
+    await tg_mgr.restore_from_disk_if_present()
 
 
-@app.exception_handler(Exception)
-async def global_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
-    return JSONResponse(
-        status_code=500,
-        content={"detail": f"本地服务端内部异常 ({type(exc).__name__}): {exc}"},
-    )
-
-
-@app.get("/")
-def serve_index() -> FileResponse:
+# ---------------- Routes ----------------
+@app.get("/", response_class=HTMLResponse)
+async def serve_index():
     if not INDEX_HTML_PATH.exists():
-        raise HTTPException(status_code=404, detail="找不到 index.html")
+        raise HTTPException(status_code=404, detail="index.html not found")
     return FileResponse(
         INDEX_HTML_PATH,
+        media_type="text/html; charset=utf-8",
         headers={
             "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
             "Pragma": "no-cache",
+            "Expires": "0",
         },
     )
 
 
 @app.get("/api/health")
-def get_health() -> dict[str, Any]:
-    exe_path = find_gallery_dl()
-    settings = load_settings()
+async def api_health():
+    bin_path = find_gallery_dl_binary()
+    browser_path, browser_name = find_desktop_browser()
+    hist = load_history_index()
     return {
         "ok": True,
         "app_id": "x-gallery-dl-console",
-        "exe_found": exe_path is not None,
-        "exe_path": exe_path or "",
-        "proxy": settings["proxy"],
-        "has_proxy": bool(settings["proxy"]),
-        "has_token": bool(settings["auth_token"]),
+        "exe_found": bool(bin_path),
+        "exe_path": bin_path or "",
+        "proxy": user_settings.get("proxy", ""),
+        "has_proxy": bool(user_settings.get("proxy", "")),
+        "has_token": bool(user_settings.get("auth_token", "")),
         "is_windows": sys.platform == "win32",
-        "x_browser": x_browser_manager.get_status(),
+        "history_count": hist["total"],
+        "history_path": hist["path"],
+        "x_browser": {
+            "browser_found": bool(browser_path),
+            "browser_name": browser_name or "Chrome / Edge",
+            "window_open": False,
+            "cdp_alive": False,
+            "mode": x_browser_state["mode"],
+            "token_synced": x_browser_state["token_synced"],
+            "last_sync_at": x_browser_state["last_sync_at"],
+            "x_url": x_browser_state["last_x_url"],
+        },
+        "telegram": tg_mgr.get_status(),
     }
 
 
 @app.get("/api/x-browser/status")
-def get_x_browser_status() -> dict[str, Any]:
-    return x_browser_manager.get_status()
+async def api_xbrowser_status():
+    browser_path, browser_name = find_desktop_browser()
+    return {
+        "browser_found": bool(browser_path),
+        "browser_name": browser_name or "Chrome / Edge",
+        "window_open": False,
+        "cdp_alive": False,
+        "mode": x_browser_state["mode"],
+        "token_synced": x_browser_state["token_synced"],
+        "last_sync_at": x_browser_state["last_sync_at"],
+        "x_url": x_browser_state["last_x_url"],
+    }
 
 
 @app.post("/api/x-browser/launch")
-def launch_x_browser(payload: XBrowserLaunchPayload) -> dict[str, Any]:
-    try:
-        return x_browser_manager.launch_workspace(
-            mode=payload.mode,
-            x_url=payload.x_url,
-            console_url=payload.console_url,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"启动分屏窗口失败: {exc}") from exc
+async def api_xbrowser_launch(req: Request):
+    body = await req.json()
+    mode = "dual_tabs" if body.get("mode") == "dual_tabs" else "split_windows"
+    safe_url = validate_x_url(str(body.get("x_url") or "https://x.com"))
+    x_browser_state["mode"] = mode
+    x_browser_state["last_x_url"] = safe_url
+
+    browser_path, _ = find_desktop_browser()
+    if browser_path:
+        try:
+            subprocess.Popen([browser_path, safe_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {
+                "ok": True,
+                "fallback": False,
+                "mode": mode,
+                "x_url": safe_url,
+                "message": "已在桌面浏览器中打开 X 页面（配合拆分视图插件可左右并排联动）。",
+            }
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "fallback": True,
+        "mode": mode,
+        "x_url": safe_url,
+        "message": "请点击「在右侧 X 打开」或安装 Chrome 拆分视图插件。",
+    }
 
 
 @app.post("/api/x-browser/navigate")
-def navigate_x_browser(payload: XBrowserNavigatePayload) -> dict[str, Any]:
-    try:
-        return x_browser_manager.navigate_x(payload.url)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"跳转 X 页面失败: {exc}") from exc
+async def api_xbrowser_navigate(req: Request):
+    body = await req.json()
+    safe_url = validate_x_url(str(body.get("url") or "https://x.com"))
+    x_browser_state["last_x_url"] = safe_url
+    return {"ok": True, "fallback": True, "url": safe_url}
 
 
 @app.post("/api/x-browser/sync-token")
-def sync_x_browser_token() -> dict[str, Any]:
-    res = x_browser_manager.sync_token_once()
-    settings = load_settings()
-    res["has_token"] = bool(settings["auth_token"])
-    return res
+async def api_xbrowser_sync_token():
+    has_token = bool(user_settings.get("auth_token", ""))
+    return {
+        "ok": True,
+        "synced": has_token,
+        "has_token": has_token,
+        "detail": "已同步本地保存的 auth_token" if has_token else "未检测到 auth_token，请安装扩展或在「Token 与代理设置」手动填写。",
+    }
 
 
 @app.post("/api/x-browser/extension-token")
-def sync_extension_token(payload: ExtensionTokenPayload) -> dict[str, Any]:
-    token = payload.auth_token.strip()
+async def api_xbrowser_extension_token(req: Request):
+    body = await req.json()
+    token = str(body.get("auth_token") or "").strip()
     if not token:
         return {"ok": True, "synced": False, "detail": "未收到有效 auth_token"}
-    current = load_settings()
-    if token != current.get("auth_token", ""):
-        save_settings(token, current.get("proxy", ""))
-    with x_browser_manager._lock:
-        x_browser_manager.token_synced = True
-        x_browser_manager.last_sync_at = time.strftime("%H:%M:%S")
-    return {
-        "ok": True,
-        "synced": True,
-        "has_token": True,
-        "last_sync_at": x_browser_manager.last_sync_at,
-    }
+    user_settings["auth_token"] = token
+    save_user_settings(user_settings)
+    x_browser_state["token_synced"] = True
+    x_browser_state["last_sync_at"] = now_hms()
+    return {"ok": True, "synced": True, "has_token": True, "last_sync_at": x_browser_state["last_sync_at"]}
 
 
 @app.get("/api/settings")
-def get_settings() -> dict[str, str]:
-    return load_settings()
+async def api_get_settings():
+    return user_settings
 
 
 @app.post("/api/settings")
-def update_settings(payload: SettingsPayload) -> dict[str, Any]:
-    saved = save_settings(payload.auth_token, payload.proxy)
-    return {
-        "ok": True,
-        "has_token": bool(saved["auth_token"]),
-        "has_proxy": bool(saved["proxy"]),
-        "proxy": saved["proxy"],
-    }
+async def api_save_settings(req: Request):
+    body = await req.json()
+    try:
+        auth_token = str(body.get("auth_token") or "").strip()
+        proxy = normalize_proxy_url(str(body.get("proxy") or ""))
+        user_settings["auth_token"] = auth_token
+        user_settings["proxy"] = proxy
+        save_user_settings(user_settings)
+        return {
+            "ok": True,
+            "has_token": bool(auth_token),
+            "has_proxy": bool(proxy),
+            "proxy": proxy,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/system-proxy")
-def get_system_proxy() -> dict[str, Any]:
+async def api_system_proxy():
     return read_windows_system_proxy()
 
 
 @app.post("/api/open-folder")
-def open_folder(payload: OpenFolderPayload) -> dict[str, Any]:
-    target = resolve_output_dir(payload.path)
-    target.mkdir(parents=True, exist_ok=True)
-    if sys.platform == "win32":
-        os.startfile(str(target))
-        return {"ok": True, "path": str(target)}
-    return {"ok": True, "path": str(target), "message": "已确保目录存在（非 Windows 环境不自动弹窗）"}
+async def api_open_folder(req: Request):
+    global last_output_dir
+    body = await req.json()
+    try:
+        resolved, display_dir = resolve_local_output_dir(str(body.get("path") or "./downloads"))
+        resolved.mkdir(parents=True, exist_ok=True)
+        last_output_dir = resolved
+        if sys.platform == "win32":
+            os.startfile(str(resolved))  # type: ignore[attr-defined]
+            return {"ok": True, "path": str(resolved), "message": "已在 Windows 资源管理器中打开保存目录"}
+        return {"ok": True, "path": str(resolved), "message": "已确认本地保存目录"}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/run")
-def run_task(payload: RunTaskPayload) -> dict[str, Any]:
-    exe_path = find_gallery_dl()
-    if not exe_path:
-        raise HTTPException(
-            status_code=400,
-            detail="未检测到 gallery-dl.exe，请将其放到软件同级目录或系统 PATH 中。",
-        )
-
+async def api_run_x(req: Request):
+    global last_output_dir
     if task_manager.is_running():
         raise HTTPException(status_code=409, detail="已有任务正在运行，请先停止当前任务。")
+    bin_path = find_gallery_dl_binary()
+    if not bin_path:
+        raise HTTPException(status_code=400, detail="未找到 gallery-dl.exe，请将 gallery-dl.exe 放到本程序同级目录或系统 PATH 中。")
 
+    payload = await req.json()
     try:
         urls = resolve_target_urls(payload)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    settings = load_settings()
-    output_dir = resolve_output_dir(payload.output_dir)
-    try:
-        output_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise HTTPException(status_code=400, detail=f"创建或访问保存目录失败 ({output_dir}): {exc}") from exc
-
-    pre_logs: list[str] = []
-    extra_filter_clauses: list[str] = []
-    try:
-        config_data = build_twitter_config(payload, settings)
-        RUNTIME_CONFIG_FILE.write_text(
-            json.dumps(config_data, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-
-        urls_path: Path | None = None
-        if payload.batch_mode or len(urls) > 1:
-            RUNTIME_URLS_FILE.write_text("\n".join(urls) + "\n", encoding="utf-8")
-            urls_path = RUNTIME_URLS_FILE
-
-        if payload.skip_existing_by_name and not payload.no_skip:
-            existing_stems = scan_existing_file_stems(output_dir)
-            if existing_stems:
-                RUNTIME_SKIP_STEMS_FILE.write_text(
-                    "\n".join(existing_stems) + "\n",
-                    encoding="utf-8",
-                )
-                cache_key = f"{time.time_ns()}_{len(existing_stems)}"
-                extra_filter_clauses.append(
-                    build_skip_by_name_filter_clause(
-                        RUNTIME_SKIP_STEMS_FILE,
-                        payload.filename_template,
-                        windows_filenames=payload.windows_filenames,
-                        cache_key=cache_key,
-                    )
-                )
-                pre_logs.append(
-                    f"已开启按文件名去重（忽略格式）：扫描目录发现 {len(existing_stems)} 个已有文件，同名文件将自动跳过。"
-                )
-
-        cmd = build_cli_args(
-            exe_path=exe_path,
-            payload=payload,
-            settings=settings,
-            config_path=RUNTIME_CONFIG_FILE,
-            urls=urls,
-            output_dir=output_dir,
-            urls_path=urls_path,
-            extra_filter_clauses=extra_filter_clauses,
-        )
+        resolved_dir, _ = resolve_local_output_dir(payload.get("output_dir"))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"生成运行配置失败: {exc}") from exc
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    display_cmd = subprocess.list2cmdline(cmd) if sys.platform == "win32" else " ".join(cmd)
-    task_type = "simulate" if payload.simulate else "download"
-    try:
-        task_manager.start_process(
-            cmd=cmd,
-            task_type=task_type,
-            simulate=payload.simulate,
-            display_cmd=display_cmd,
-            pre_logs=pre_logs,
-        )
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"启动进程失败: {exc}") from exc
+    resolved_dir.mkdir(parents=True, exist_ok=True)
+    last_output_dir = resolved_dir
 
+    use_archive = bool(payload.get("use_archive", True))
+    skip_by_name = bool(payload.get("skip_existing_by_name", True))
+    no_skip = bool(payload.get("no_skip", False))
+    hist = load_history_index()
+    folder_idx = scan_folder_media_index(resolved_dir) if skip_by_name else {"count": 0, "stems": set(), "x_pair_keys": set(), "x_tweet_ids": set()}
+    merged_pairs: set = set()
+    merged_ids: set = set()
+    if (use_archive or skip_by_name) and not no_skip:
+        merged_pairs.update(hist["x_pair_keys"])
+        merged_ids.update(hist["x_tweet_ids"])
+    if skip_by_name and not no_skip:
+        merged_pairs.update(folder_idx["x_pair_keys"])
+        merged_ids.update(folder_idx["x_tweet_ids"])
+
+    cfg = build_twitter_config(
+        payload,
+        user_settings,
+        {"x_pair_keys": merged_pairs, "x_tweet_ids": merged_ids},
+    )
+    tmp_dir = Path(tempfile.mkdtemp(prefix="gdl-run-"))
+    cfg_path = tmp_dir / "runtime_config.json"
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    cmd = build_cli_args(bin_path, payload, user_settings, urls, str(resolved_dir))
+    display_cmd = " ".join(cmd)
+    if "runtime_config.json" in cmd:
+        cmd[cmd.index("runtime_config.json")] = str(cfg_path)
+    if "runtime_urls.txt" in cmd:
+        urls_path = tmp_dir / "runtime_urls.txt"
+        urls_path.write_text("\n".join(urls) + "\n", encoding="utf-8")
+        cmd[cmd.index("runtime_urls.txt")] = str(urls_path)
+
+    pre_logs: List[str] = []
+    if (use_archive or skip_by_name) and not no_skip:
+        extra = f"与保存目录已有媒体（{folder_idx['count']} 个）" if skip_by_name else ""
+        pre_logs.append(f"已加载全局去重文本（{hist['total']} 条记录）{extra}，命中将自动跳过。")
+
+    task_type = "simulate" if payload.get("simulate") else "download"
+    is_sim = bool(payload.get("simulate"))
+    task_manager.start_subprocess(
+        cmd,
+        task_type,
+        is_sim,
+        display_cmd,
+        tmp_dir,
+        pre_logs=pre_logs,
+        on_downloaded_line=(record_x_download_line if (not is_sim and use_archive) else None),
+    )
     return {"ok": True, "task_type": task_type, "command": display_cmd}
 
 
 @app.post("/api/update-core")
-def update_core() -> dict[str, Any]:
-    exe_path = find_gallery_dl()
-    if not exe_path:
-        raise HTTPException(
-            status_code=400,
-            detail="未检测到 gallery-dl.exe，无法执行更新。",
-        )
+async def api_update_core():
     if task_manager.is_running():
         raise HTTPException(status_code=409, detail="已有任务正在运行，请先停止当前任务。")
-
-    cmd = [exe_path, "-U"]
-    settings = load_settings()
-    if settings.get("proxy"):
-        cmd.extend(["--proxy", normalize_proxy_url(settings["proxy"])])
-
-    display_cmd = subprocess.list2cmdline(cmd) if sys.platform == "win32" else " ".join(cmd)
-    try:
-        task_manager.start_process(
-            cmd=cmd,
-            task_type="update",
-            simulate=False,
-            display_cmd=display_cmd,
-        )
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"启动内核更新进程失败: {exc}") from exc
-    return {"ok": True, "task_type": "update", "command": display_cmd}
+    bin_path = find_gallery_dl_binary()
+    if not bin_path:
+        raise HTTPException(status_code=400, detail="未找到 gallery-dl.exe，请先下载 gallery-dl.exe 放到同级目录。")
+    cmd = [bin_path, "-U"]
+    if user_settings.get("proxy", "").strip():
+        cmd.extend(["--proxy", normalize_proxy_url(user_settings["proxy"])])
+    task_manager.start_subprocess(cmd, "update", False, " ".join(cmd))
+    return {"ok": True, "task_type": "update", "command": " ".join(cmd)}
 
 
 @app.post("/api/stop")
-def stop_task() -> dict[str, Any]:
-    stopped = task_manager.stop()
-    return {"ok": True, "stopped": stopped}
+async def api_stop():
+    return {"ok": True, "stopped": task_manager.stop()}
 
 
 @app.get("/api/status")
-def get_status(offset: int = Query(default=0, ge=0)) -> dict[str, Any]:
-    return task_manager.get_status(offset=offset)
+async def api_status(offset: int = Query(0, ge=0)):
+    return task_manager.get_status(offset)
+
+
+@app.get("/api/downloads/list")
+async def api_downloads_list():
+    root = last_output_dir
+    if not root.exists():
+        return {"ok": True, "root": str(root), "files": []}
+    items: List[Dict[str, Any]] = []
+    for p in root.rglob("*"):
+        if not p.is_file() or p.name in ("tg_archive.json", "archive.sqlite3"):
+            continue
+        rel = p.relative_to(root).as_posix()
+        ext = p.suffix.lower()
+        kind = "other"
+        if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+            kind = "image"
+        elif ext in (".mp4", ".mov", ".m4v", ".webm"):
+            kind = "video"
+        elif ext == ".txt":
+            kind = "text"
+        elif ext == ".json":
+            kind = "json"
+        items.append({"name": p.name, "relPath": rel, "size": p.stat().st_size, "kind": kind})
+        if len(items) >= 300:
+            break
+    items.reverse()
+    return {"ok": True, "root": str(root), "files": items}
+
+
+@app.get("/api/downloads/file")
+async def api_downloads_file(path: str = Query("")):
+    if not path or "\x00" in path:
+        raise HTTPException(status_code=400, detail="非法文件路径")
+    cleaned = path.replace("\\", "/").lstrip("/")
+    root = last_output_dir.resolve()
+    target = (root / cleaned).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="非法文件路径")
+    if not target.is_file() or target.is_symlink():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return FileResponse(target, filename=target.name, headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/history")
+async def api_history_list(q: str = Query("")):
+    data = load_history_index()
+    entries = data["entries"]
+    ql = q.strip().lower()
+    if ql:
+        entries = [
+            e for e in entries
+            if ql in e["filename"].lower() or ql in e["platformId"].lower() or ql in e["url"].lower()
+        ]
+    return {
+        "ok": True,
+        "total": data["total"],
+        "path": data["path"],
+        "entries": list(reversed(entries))[:500],
+    }
+
+
+@app.post("/api/history/delete")
+async def api_history_delete(req: Request):
+    body = await req.json()
+    res = delete_history_entry(
+        line_index=body.get("lineIndex") if isinstance(body.get("lineIndex"), int) else None,
+        raw=body.get("raw") if isinstance(body.get("raw"), str) else None,
+        clear_all=bool(body.get("clearAll")),
+    )
+    return {"ok": True, **res}
+
+
+@app.post("/api/history/open")
+async def api_history_open():
+    with _history_lock:
+        if not HISTORY_TXT_PATH.exists():
+            HISTORY_TXT_PATH.write_text(f"{HISTORY_HEADER}\n", encoding="utf-8")
+    if sys.platform == "win32":
+        try:
+            subprocess.Popen(["notepad.exe", str(HISTORY_TXT_PATH)])
+        except Exception:
+            os.startfile(str(HISTORY_TXT_PATH))  # type: ignore[attr-defined]
+        return {"ok": True, "opened": True, "path": str(HISTORY_TXT_PATH), "message": "已在记事本中打开 downloaded_history.txt"}
+    return {"ok": True, "opened": False, "path": str(HISTORY_TXT_PATH), "message": "请点击右侧「管理去重记录」直接查看或删条。"}
+
+
+# ---------------- Telegram Routes ----------------
+@app.get("/api/tg/status")
+async def api_tg_status():
+    return tg_mgr.get_status()
+
+
+@app.post("/api/tg/auth/send-code")
+async def api_tg_send_code(req: Request):
+    body = await req.json()
+    try:
+        return await tg_mgr.send_code(body.get("api_id"), str(body.get("api_hash") or ""), str(body.get("phone_number") or ""))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/tg/auth/verify-code")
+async def api_tg_verify_code(req: Request):
+    body = await req.json()
+    try:
+        return await tg_mgr.verify_code(str(body.get("code") or ""))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/tg/auth/verify-password")
+async def api_tg_verify_password(req: Request):
+    body = await req.json()
+    try:
+        return await tg_mgr.verify_password(str(body.get("password") or ""))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/tg/auth/logout")
+async def api_tg_logout():
+    await tg_mgr.logout()
+    return {"ok": True, "status": tg_mgr.get_status()}
+
+
+@app.get("/api/tg/dialogs")
+async def api_tg_dialogs(refresh: str = Query("0")):
+    if tg_mgr.stage != "authorized":
+        return {"ok": True, "dialogs": [], "folders": [], "authorized": False}
+    try:
+        if refresh == "1" or not tg_mgr.dialogs:
+            await tg_mgr.refresh_dialogs()
+        return {"ok": True, "dialogs": tg_mgr.dialogs, "folders": tg_mgr.folders, "authorized": True}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/tg/run")
+async def api_tg_run(req: Request):
+    global last_output_dir
+    if task_manager.is_running():
+        raise HTTPException(status_code=409, detail="已有任务正在运行，请先停止当前任务。")
+    if not TELETHON_AVAILABLE:
+        raise HTTPException(status_code=400, detail="未安装 Telethon 库，请运行 pip install -r requirements.txt")
+
+    payload = await req.json()
+    source_mode = payload.get("source_mode") or "dialog"
+    raw_dialog_id = str(payload.get("dialog_id") or "").strip()
+    dialog_scope = (
+        "single"
+        if source_mode == "link"
+        else "all_chats"
+        if (payload.get("dialog_scope") == "all_chats" or raw_dialog_id == "__ALL__")
+        else "folder"
+        if (payload.get("dialog_scope") == "folder" or raw_dialog_id.startswith("__FOLDER__:"))
+        else "single"
+    )
+    type_filter = payload.get("type_filter") if payload.get("type_filter") in ("group", "channel") else "all"
+    tags = parse_tg_tags(payload.get("tags_input"))
+    tag_logic = "or" if payload.get("tag_logic") == "or" else "and"
+    media_type = payload.get("media_type") if payload.get("media_type") in ("photos", "videos") else "all"
+
+    limit_raw = payload.get("message_limit", 200)
+    try:
+        limit_num = int(limit_raw)
+    except Exception:
+        limit_num = 200
+    message_limit = 0 if limit_num == 0 else min(max(limit_num, 1), 50000) if limit_num > 0 else 200
+    iter_limit = None if message_limit == 0 else message_limit
+
+    simulate = bool(payload.get("simulate"))
+    folder_mode = "chat" if payload.get("folder_mode") == "chat" else "flat"
+    caption_mode = payload.get("caption_mode") if payload.get("caption_mode") in ("none", "json") else "txt"
+    use_archive = bool(payload.get("use_archive", True))
+    skip_by_name = bool(payload.get("skip_existing_by_name", True))
+    filename_tpl = str(payload.get("filename_template") or "").strip() or "{msg_id}_{num}.{extension}"
+
+    resolved_dir, display_dir = resolve_local_output_dir(payload.get("output_dir"))
+    last_output_dir = resolved_dir
+
+    if tg_mgr.stage != "authorized" or not tg_mgr.client:
+        raise HTTPException(status_code=400, detail="尚未登录 Telegram 账号：请先点击上方「Telegram 登录」授权后再执行。")
+
+    target_label = ""
+    target_query: Any = ""
+    target_dialog_ids: List[str] = []
+
+    if source_mode == "dialog":
+        if dialog_scope == "all_chats":
+            target_label = "全部已加群组与频道（我的聊天）"
+            target_dialog_ids = [
+                d["id"]
+                for d in tg_mgr.dialogs
+                if (type_filter == "all")
+                or (type_filter == "group" and d["type"] in ("group", "supergroup"))
+                or (type_filter == "channel" and d["type"] == "channel")
+            ]
+        elif dialog_scope == "folder":
+            folder_id = str(payload.get("folder_id") or raw_dialog_id.replace("__FOLDER__:", "")).strip()
+            matched_f = next((f for f in tg_mgr.folders if f["id"] == folder_id), None)
+            raw_ids = matched_f["dialogIds"] if matched_f else [str(x).strip() for x in (payload.get("folder_dialog_ids") or []) if str(x).strip()]
+            dlg_map = {d["id"]: d for d in tg_mgr.dialogs}
+            target_dialog_ids = [
+                did
+                for did in raw_ids
+                if did not in dlg_map
+                or type_filter == "all"
+                or (type_filter == "group" and dlg_map[did]["type"] in ("group", "supergroup"))
+                or (type_filter == "channel" and dlg_map[did]["type"] == "channel")
+            ]
+            target_label = f"文件夹「{(matched_f['title'] if matched_f else payload.get('folder_title')) or '自定义文件夹'}」"
+            if not target_dialog_ids:
+                raise HTTPException(status_code=400, detail="该文件夹内暂无符合条件的已加群组或频道")
+        else:
+            if not raw_dialog_id:
+                raise HTTPException(status_code=400, detail="请先选择「全部已加群组」或文件夹中的具体群组/频道")
+            matched_d = next((d for d in tg_mgr.dialogs if d["id"] == raw_dialog_id), None)
+            target_query = int(raw_dialog_id) if re.match(r"^-?\d+$", raw_dialog_id) else raw_dialog_id
+            target_label = f"@{matched_d['username']}" if matched_d and matched_d.get("username") else (matched_d["title"] if matched_d else raw_dialog_id)
+    else:
+        kind, target_val, disp = parse_tg_chat_target(str(payload.get("chat_link") or ""))
+        if kind == "invite":
+            raise HTTPException(status_code=400, detail="私有邀请链接请先在 Telegram 客户端加入该群组，再从「已加群组列表」中选择")
+        target_query = target_val
+        target_label = disp
+
+    header_cmd = f'telegram-dl --target "{target_label}" --media {media_type} --tags "{" ".join(tags) or "ALL"}" --limit {"all" if message_limit == 0 else message_limit}{" --simulate" if simulate else ""}'
+
+    async def tg_runner(stop_ev: threading.Event):
+        client = tg_mgr.client
+        assert client is not None
+        if not client.is_connected():
+            task_manager.append_log("正在恢复 Telegram 连接...")
+            await client.connect()
+
+        global_hist = load_history_index()
+        root_folder_media = scan_folder_media_index(resolved_dir) if skip_by_name else {"count": 0}
+        if use_archive or skip_by_name:
+            extra_m = f"与保存目录已有媒体（{root_folder_media['count']} 个）" if skip_by_name else ""
+            task_manager.append_log(f"已加载全局去重文本（{global_hist['total']} 条记录）{extra_m}，命中将自动跳过。", "info")
+
+        if media_type == "photos":
+            tl_filter = tl_types.InputMessagesFilterPhotos()
+        elif media_type == "videos":
+            tl_filter = tl_types.InputMessagesFilterVideo()
+        else:
+            tl_filter = tl_types.InputMessagesFilterPhotoVideo()
+
+        limit_desc = "不限数量" if message_limit == 0 else f"最多获取 {message_limit} 条"
+        collected: Dict[str, Dict[str, Any]] = {}
+        album_captions: Dict[str, str] = {}
+
+        async def scan_entity(entity: Any, chat_id_str: str, chat_title: str, chat_username: str, per_limit: Optional[int]):
+            local_by_id: Dict[int, Any] = {}
+            anchors: List[Tuple[int, str]] = []
+
+            def rec(m: Any):
+                mid = int(m.id)
+                if mid not in local_by_id:
+                    local_by_id[mid] = m
+                mtxt = str(m.message or "").strip()
+                gid = getattr(m, "grouped_id", None)
+                if gid is not None:
+                    gid_key = f"{chat_id_str}_{gid}"
+                    if mtxt and gid_key not in album_captions:
+                        album_captions[gid_key] = mtxt
+                    if tags:
+                        anchors.append((mid, gid_key))
+
+            if tags:
+                queries = tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)]
+                for q in queries:
+                    if stop_ev.is_set():
+                        break
+                    async for m in client.iter_messages(entity, limit=per_limit, search=q, filter=tl_filter):
+                        if stop_ev.is_set():
+                            break
+                        rec(m)
+                        if per_limit and len(local_by_id) >= per_limit:
+                            break
+                    if per_limit and len(local_by_id) >= per_limit:
+                        break
+                if not stop_ev.is_set() and anchors:
+                    matched_gids = {g for _, g in anchors}
+                    cand_ids = sorted({mid + d for mid, _ in anchors for d in range(-9, 10) if mid + d > 0 and (mid + d) not in local_by_id})
+                    for i in range(0, len(cand_ids), 100):
+                        if stop_ev.is_set():
+                            break
+                        try:
+                            sibs = await client.get_messages(entity, ids=cand_ids[i : i + 100])
+                            for sib in sibs:
+                                if not sib or getattr(sib, "grouped_id", None) is None:
+                                    continue
+                                sgid_key = f"{chat_id_str}_{sib.grouped_id}"
+                                if sgid_key not in matched_gids:
+                                    continue
+                                sid = int(sib.id)
+                                if sid not in local_by_id:
+                                    local_by_id[sid] = sib
+                                    stxt = str(sib.message or "").strip()
+                                    if stxt and sgid_key not in album_captions:
+                                        album_captions[sgid_key] = stxt
+                        except Exception:
+                            pass
+            else:
+                async for m in client.iter_messages(entity, limit=per_limit, filter=tl_filter):
+                    if stop_ev.is_set():
+                        break
+                    rec(m)
+
+            for mid in sorted(local_by_id.keys(), reverse=True):
+                ukey = f"{chat_id_str}_{mid}"
+                if ukey not in collected:
+                    collected[ukey] = {
+                        "msg": local_by_id[mid],
+                        "chatIdStr": chat_id_str,
+                        "chatTitle": chat_title,
+                        "chatUsername": chat_username,
+                    }
+
+        if source_mode == "dialog" and dialog_scope == "all_chats":
+            if tags:
+                queries = tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)]
+                task_manager.append_log(f"正在通过 Telegram「我的聊天」全局检索「{(' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
+                global_anchors: List[Tuple[Any, str, int, str, str, str]] = []
+                for q in queries:
+                    if stop_ev.is_set():
+                        break
+                    async for m in client.iter_messages(None, limit=iter_limit, search=q, filter=tl_filter):
+                        if stop_ev.is_set():
+                            break
+                        if not m.is_group and not m.is_channel:
+                            continue
+                        is_broadcast = bool(m.is_channel and not m.is_group)
+                        if type_filter == "group" and is_broadcast:
+                            continue
+                        if type_filter == "channel" and not is_broadcast:
+                            continue
+                        chat_obj = getattr(m, "chat", None)
+                        cid = str(getattr(m, "chat_id", None) or getattr(chat_obj, "id", "") or "")
+                        if not cid:
+                            continue
+                        dlg_meta = next((d for d in tg_mgr.dialogs if d["id"] == cid), None)
+                        ctitle = str(getattr(chat_obj, "title", None) or (dlg_meta["title"] if dlg_meta else "") or getattr(chat_obj, "username", None) or cid)
+                        cuser = str(getattr(chat_obj, "username", None) or (dlg_meta["username"] if dlg_meta else "") or "")
+                        ukey = f"{cid}_{m.id}"
+                        if ukey not in collected:
+                            collected[ukey] = {"msg": m, "chatIdStr": cid, "chatTitle": ctitle, "chatUsername": cuser}
+                        gid = getattr(m, "grouped_id", None)
+                        if gid is not None:
+                            gkey = f"{cid}_{gid}"
+                            mtxt = str(m.message or "").strip()
+                            if mtxt and gkey not in album_captions:
+                                album_captions[gkey] = mtxt
+                            peer_ent = getattr(m, "input_chat", None) or tg_mgr.entity_map.get(cid)
+                            if peer_ent:
+                                global_anchors.append((peer_ent, cid, int(m.id), gkey, ctitle, cuser))
+                        if message_limit > 0 and len(collected) >= message_limit:
+                            break
+                    if message_limit > 0 and len(collected) >= message_limit:
+                        break
+
+                if not stop_ev.is_set() and global_anchors:
+                    by_chat: Dict[str, List[Tuple[Any, str, int, str, str, str]]] = {}
+                    for a in global_anchors:
+                        by_chat.setdefault(a[1], []).append(a)
+                    for cid, anchs in by_chat.items():
+                        if stop_ev.is_set():
+                            break
+                        mgids = {a[3] for a in anchs}
+                        cids = sorted({a[2] + d for a in anchs for d in range(-9, 10) if a[2] + d > 0 and f"{cid}_{a[2] + d}" not in collected})
+                        ref_ent, _, _, _, ref_title, ref_user = anchs[0]
+                        for i in range(0, len(cids), 100):
+                            if stop_ev.is_set():
+                                break
+                            try:
+                                sibs = await client.get_messages(ref_ent, ids=cids[i : i + 100])
+                                for sib in sibs:
+                                    if not sib or getattr(sib, "grouped_id", None) is None:
+                                        continue
+                                    sgkey = f"{cid}_{sib.grouped_id}"
+                                    if sgkey not in mgids:
+                                        continue
+                                    skey = f"{cid}_{sib.id}"
+                                    if skey not in collected:
+                                        collected[skey] = {"msg": sib, "chatIdStr": cid, "chatTitle": ref_title, "chatUsername": ref_user}
+                                        stxt = str(sib.message or "").strip()
+                                        if stxt and sgkey not in album_captions:
+                                            album_captions[sgkey] = stxt
+                            except Exception:
+                                pass
+            else:
+                task_manager.append_log(f"未填写标签：开始遍历已加群组与频道（共 {len(target_dialog_ids)} 个对话，{limit_desc}）...")
+                for did in target_dialog_ids:
+                    if stop_ev.is_set() or (message_limit > 0 and len(collected) >= message_limit):
+                        break
+                    rem = (message_limit - len(collected)) if message_limit > 0 else None
+                    dlg = next((d for d in tg_mgr.dialogs if d["id"] == did), None)
+                    ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
+                    await scan_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem)
+        elif source_mode == "dialog" and dialog_scope == "folder":
+            task_manager.append_log(f"正在检索{target_label}内的 {len(target_dialog_ids)} 个群组/频道（{limit_desc}）...")
+            for did in target_dialog_ids:
+                if stop_ev.is_set() or (message_limit > 0 and len(collected) >= message_limit):
+                    break
+                rem = (message_limit - len(collected)) if message_limit > 0 else None
+                dlg = next((d for d in tg_mgr.dialogs if d["id"] == did), None)
+                try:
+                    ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
+                    await scan_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem)
+                except Exception as exc:
+                    task_manager.append_log(f"[警告] 读取群组「{dlg['title'] if dlg else did}」失败: {exc}", "warn")
+        else:
+            task_manager.append_log(f"正在定位目标对话: {target_label} ...")
+            ent = tg_mgr.entity_map.get(str(target_query)) if source_mode == "dialog" else None
+            if ent is None:
+                ent = await client.get_entity(target_query)
+            cid = str(getattr(ent, "id", target_query))
+            ctitle = str(getattr(ent, "title", None) or getattr(ent, "username", None) or target_label)
+            cuser = str(getattr(ent, "username", None) or "")
+            if tags:
+                task_manager.append_log(f"正在通过 Telegram「看此聊天」服务端检索「{(' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
+            else:
+                task_manager.append_log(f"开始拉取群组「{ctitle}」最新媒体消息（{limit_desc}）...")
+            await scan_entity(ent, cid, ctitle, cuser, iter_limit)
+
+        sorted_items = sorted(collected.values(), key=lambda it: (int(getattr(it["msg"], "date", None).timestamp() if getattr(it["msg"], "date", None) else 0), int(it["msg"].id)), reverse=True)
+        if not stop_ev.is_set() and tags:
+            task_manager.append_log(f"服务端直搜完成，共命中 {len(sorted_items)} 条候选媒体消息。", "info")
+
+        archive_cache: Dict[Path, Tuple[Path, set]] = {}
+        stems_cache: Dict[Path, set] = {}
+        saved_count = 0
+
+        for item in sorted_items:
+            if stop_ev.is_set():
+                break
+            msg = item["msg"]
+            cid = item["chatIdStr"]
+            ctitle = item["chatTitle"]
+            cuser = item["chatUsername"]
+
+            own_text = str(msg.message or "")
+            gid = getattr(msg, "grouped_id", None)
+            gkey = f"{cid}_{gid}" if gid is not None else ""
+            text = own_text if own_text.strip() else (album_captions.get(gkey, "") if gkey else "")
+            if not matches_tg_tags(text, tags, tag_logic):
+                continue
+
+            kind, ext = classify_tg_media(msg)
+            if not kind:
+                continue
+            if media_type == "photos" and kind != "photo":
+                continue
+            if media_type == "videos" and kind != "video":
+                continue
+
+            target_save_dir = (resolved_dir / "telegram" / sanitize_filename_part(ctitle)) if folder_mode == "chat" else resolved_dir
+            if not simulate:
+                target_save_dir.mkdir(parents=True, exist_ok=True)
+
+            if target_save_dir not in archive_cache:
+                af = target_save_dir / "tg_archive.json"
+                archive_cache[target_save_dir] = (af, set())
+            af_path, arch_keys = archive_cache[target_save_dir]
+
+            if target_save_dir not in stems_cache:
+                stems_cache[target_save_dir] = scan_existing_stems(target_save_dir) if skip_by_name else set()
+            existing_stems = stems_cache[target_save_dir]
+
+            mid = int(msg.id)
+            akey = f"{cid}_{mid}"
+            murl = build_tg_msg_link(cuser, cid, mid)
+            check_global_hist = use_archive or skip_by_name
+
+            if check_global_hist and (akey in global_hist["tg_keys"] or akey in arch_keys):
+                task_manager.append_log(f"# 消息 #{mid} 命中全局去重文本，跳过 {murl}", "skip", "skipped")
+                continue
+
+            sender_label = str(getattr(msg, "sender_id", None) or cuser or ctitle)
+            ts = int(msg.date.timestamp()) if getattr(msg, "date", None) else 0
+            fname = build_tg_filename(filename_tpl, mid, 1, ext, ctitle, sender_label, ts)
+            fstem = Path(fname).stem.lower()
+
+            if check_global_hist and fstem in global_hist["stems"]:
+                task_manager.append_log(f"# {fname} 命中全局去重文本同名记录，跳过 {murl}", "skip", "skipped")
+                continue
+
+            if skip_by_name and fstem in existing_stems:
+                task_manager.append_log(f"# {fname} 在当前保存目录已存在，跳过 {murl}", "skip", "skipped")
+                continue
+
+            disp_out = f"{display_dir}/telegram/{sanitize_filename_part(ctitle)}/{fname}" if folder_mode == "chat" else f"{display_dir}/{fname}"
+            if simulate:
+                klabel = "照片" if kind == "photo" else "视频"
+                task_manager.append_log(f"# [命中{klabel}] [{ctitle}] {murl or f'#{mid}'} -> {disp_out}", "simulate", "downloaded")
+                continue
+
+            try:
+                data_bytes = await client.download_media(msg, file=bytes)
+                if stop_ev.is_set():
+                    break
+                if not data_bytes:
+                    task_manager.append_log(f"[警告] 消息 #{mid} 未返回有效媒体数据，跳过", "warn")
+                    continue
+                dest = (target_save_dir / fname).resolve()
+                dest.write_bytes(data_bytes)
+                existing_stems.add(fstem)
+
+                rel_p = dest.relative_to(resolved_dir).as_posix()
+                task_manager.add_artifact(
+                    {
+                        "name": fname,
+                        "relPath": rel_p,
+                        "size": len(data_bytes),
+                        "kind": "image" if kind == "photo" else "video",
+                    }
+                )
+
+                if caption_mode == "txt":
+                    txt_path = target_save_dir / f"{fstem}.txt"
+                    date_iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts else ""
+                    txt_body = f"群组: {ctitle}\n消息ID: {mid}\n时间: {date_iso}\n链接: {murl}\n\n{text}"
+                    txt_path.write_text(txt_body, encoding="utf-8")
+                    task_manager.add_artifact(
+                        {
+                            "name": txt_path.name,
+                            "relPath": txt_path.relative_to(resolved_dir).as_posix(),
+                            "size": len(txt_body.encode("utf-8")),
+                            "kind": "text",
+                        }
+                    )
+                elif caption_mode == "json":
+                    json_path = target_save_dir / f"{fstem}.json"
+                    json_body = json.dumps(
+                        {
+                            "chat_id": cid,
+                            "chat_title": ctitle,
+                            "chat_username": cuser,
+                            "message_id": mid,
+                            "date": ts,
+                            "link": murl,
+                            "media_kind": kind,
+                            "text": text,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    json_path.write_text(json_body, encoding="utf-8")
+                    task_manager.add_artifact(
+                        {
+                            "name": json_path.name,
+                            "relPath": json_path.relative_to(resolved_dir).as_posix(),
+                            "size": len(json_body.encode("utf-8")),
+                            "kind": "json",
+                        }
+                    )
+
+                if use_archive:
+                    arch_keys.add(akey)
+                    global_hist["tg_keys"].add(akey)
+                    global_hist["stems"].add(fstem)
+                    append_history_entry(fname, f"tg:{akey}", murl)
+
+                saved_count += 1
+                task_manager.append_log(f"{disp_out}{f' (来源: {murl})' if murl else ''}", "success", "downloaded")
+            except Exception as dl_err:
+                task_manager.append_log(f"[错误] 下载消息 #{mid} 失败: {dl_err}", "error", "errors")
+
+        if not stop_ev.is_set():
+            task_manager.append_log(
+                f"任务结束，共处理 {len(sorted_items)} 条媒体消息，成功保存 {saved_count} 个文件到 {resolved_dir}。",
+                "info",
+            )
+
+    task_manager.start_async("simulate" if simulate else "download", "telegram", header_cmd, tg_runner)
+    return {"ok": True, "task_type": "simulate" if simulate else "download", "command": header_cmd}
+
+
+if __name__ == "__main__":
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=PORT,
+        log_level="warning",
+        log_config=None if not sys.stderr.isatty() else uvicorn.config.LOGGING_CONFIG,
+    )

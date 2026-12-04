@@ -10,6 +10,8 @@
   "host_permissions": [
     "http://127.0.0.1:8765/*",
     "http://localhost:8765/*",
+    "http://127.0.0.1:3000/*",
+    "http://localhost:3000/*",
     "https://x.com/*",
     "https://twitter.com/*"
   ],
@@ -20,7 +22,9 @@
     {
       "matches": [
         "http://127.0.0.1:8765/*",
-        "http://localhost:8765/*"
+        "http://localhost:8765/*",
+        "http://127.0.0.1:3000/*",
+        "http://localhost:3000/*"
       ],
       "js": [
         "content_console.js"

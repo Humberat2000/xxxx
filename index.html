@@ -86,21 +86,47 @@
     <header
       class="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md"
     >
-      <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-        <div class="flex items-center gap-3 min-w-0">
+      <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <!-- Zone 1: Brand -->
+        <div class="flex items-center gap-2.5 min-w-0">
           <div
             class="w-9 h-9 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 flex items-center justify-center shrink-0 shadow-sm"
             aria-hidden="true"
           >
             <i data-lucide="download-cloud" class="w-5 h-5"></i>
           </div>
-          <div class="min-w-0">
-            <h1 class="text-base sm:text-lg font-semibold tracking-tight text-slate-900 dark:text-white truncate">
-              X / Twitter 媒体下载控制台
-            </h1>
-          </div>
+          <h1 class="text-sm sm:text-base font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap truncate">
+            媒体下载控制台
+          </h1>
         </div>
 
+        <!-- Zone 2: Top Platform Switcher -->
+        <div
+          role="tablist"
+          aria-label="切换下载平台"
+          class="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 shrink-0"
+        >
+          <button
+            id="platform-tab-x"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            class="px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-medium rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            X / Twitter
+          </button>
+          <button
+            id="platform-tab-tg"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            class="px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            Telegram
+          </button>
+        </div>
+
+        <!-- Zone 3: Context Actions -->
         <div class="flex items-center gap-2 shrink-0">
           <button
             id="btn-open-settings"
@@ -123,6 +149,15 @@
           </button>
 
           <button
+            id="btn-open-tg-login"
+            type="button"
+            class="hidden inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <i data-lucide="log-in" class="w-4 h-4"></i>
+            <span id="btn-open-tg-login-label" class="whitespace-nowrap">Telegram 登录</span>
+          </button>
+
+          <button
             id="btn-toggle-theme"
             type="button"
             aria-label="切换深色或浅色模式"
@@ -137,8 +172,9 @@
     </header>
 
     <main class="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      <!-- Top Health Check Bar -->
+      <!-- Top Health Check Bar (X / Twitter) -->
       <section
+        id="x-health-section"
         aria-label="运行环境状态体检"
         class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm"
       >
@@ -260,12 +296,111 @@
           id="static-preview-notice"
           class="hidden mt-3 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 rounded-xl px-3.5 py-2"
         >
-          当前为界面预览模式（未连接本地 Python 服务）。在 Windows 上双击 <code class="font-mono">启动.bat</code> 即可用 Chrome 打开并启用拆分视图联动、Token 同步与真实下载。
+          当前暂未连接到后端下载服务，请确认服务正在运行中，或点击右上角刷新状态后重试。
         </p>
       </section>
 
-      <!-- Quick Presets Bar -->
-      <section aria-label="快捷示范预设" class="flex flex-wrap items-center gap-2.5">
+      <!-- Telegram Health & Auth Section -->
+      <section
+        id="tg-health-section"
+        aria-label="Telegram 连接与账号状态"
+        class="hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Telegram 运行环境与账号状态（使用手机号 + API ID/Hash 登录以读取已加群组）
+          </div>
+          <button
+            id="btn-tg-refresh-status"
+            type="button"
+            class="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition-colors whitespace-nowrap shrink-0"
+          >
+            <i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i>
+            <span>刷新状态</span>
+          </button>
+        </div>
+
+        <div class="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
+            <span class="shrink-0 text-emerald-600 dark:text-emerald-400">
+              <i data-lucide="shield-check" class="w-4 h-4"></i>
+            </span>
+            <div class="min-w-0">
+              <div class="text-xs text-slate-500 dark:text-slate-400">MTProto 连接引擎</div>
+              <div class="text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300 truncate">
+                已就绪 · WSS 加密通道
+              </div>
+            </div>
+          </div>
+
+          <button
+            id="tg-health-auth-btn"
+            type="button"
+            class="text-left flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/80 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <span id="tg-health-auth-icon" class="shrink-0 text-amber-600 dark:text-amber-400">
+              <i data-lucide="user-check" class="w-4 h-4"></i>
+            </span>
+            <div class="min-w-0">
+              <div class="text-xs text-slate-500 dark:text-slate-400">Telegram 账号</div>
+              <div id="tg-health-auth-text" class="text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 truncate">
+                未登录（点击手机号登录）
+              </div>
+            </div>
+          </button>
+
+          <button
+            id="tg-health-dialogs-btn"
+            type="button"
+            class="text-left flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/80 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <span id="tg-health-dialogs-icon" class="shrink-0 text-slate-400">
+              <i data-lucide="messages-square" class="w-4 h-4"></i>
+            </span>
+            <div class="min-w-0">
+              <div class="text-xs text-slate-500 dark:text-slate-400">已加群组 / 频道</div>
+              <div id="tg-health-dialogs-text" class="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
+                登录后自动拉取
+              </div>
+            </div>
+          </button>
+        </div>
+
+        <div class="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs text-slate-500 dark:text-slate-400">
+            提示：未登录也可直接点下方「试运行预览」演练标签筛选与保存命名；正式下载需先完成手机号授权。
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              id="btn-tg-login-bar"
+              type="button"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
+              <span>手机号登录</span>
+            </button>
+            <button
+              id="btn-tg-refresh-dialogs"
+              type="button"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              <span>刷新群组列表</span>
+            </button>
+            <button
+              id="btn-tg-logout"
+              type="button"
+              class="hidden inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-800/70 bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100/80 dark:hover:bg-rose-900/50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+              <span>退出登录</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Quick Presets Bar (X / Twitter) -->
+      <section id="x-presets-section" aria-label="快捷示范预设" class="flex flex-wrap items-center gap-2.5">
         <span class="text-xs font-medium text-slate-500 dark:text-slate-400 mr-1">新手快捷预设：</span>
 
         <button
@@ -293,8 +428,9 @@
         </button>
       </section>
 
-      <!-- Step 1: What to download -->
+      <!-- Step 1: What to download (X / Twitter) -->
       <section
+        id="x-step1-section"
         aria-labelledby="step1-heading"
         class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm"
       >
@@ -436,32 +572,64 @@
             <div id="keyword-suggest-list" class="flex flex-wrap gap-1.5"></div>
           </div>
 
-          <div class="flex flex-wrap items-center gap-6">
-            <label class="inline-flex items-center gap-2 cursor-pointer select-none text-sm text-slate-700 dark:text-slate-300">
-              <input
-                id="search-exclude-replies"
-                type="checkbox"
-                checked
-                class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
-              />
-              <span>排除评论区回复</span>
-            </label>
+          <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+            <div class="flex flex-wrap items-center gap-6">
+              <label class="inline-flex items-center gap-2 cursor-pointer select-none text-sm text-slate-700 dark:text-slate-300">
+                <input
+                  id="search-exclude-replies"
+                  type="checkbox"
+                  checked
+                  class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                />
+                <span>排除评论区回复</span>
+              </label>
 
-            <label class="inline-flex items-center gap-2 cursor-pointer select-none text-sm text-slate-700 dark:text-slate-300">
-              <input
-                id="search-exclude-retweets"
-                type="checkbox"
-                checked
-                class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
-              />
-              <span>排除纯转发</span>
-            </label>
+              <label class="inline-flex items-center gap-2 cursor-pointer select-none text-sm text-slate-700 dark:text-slate-300">
+                <input
+                  id="search-exclude-retweets"
+                  type="checkbox"
+                  checked
+                  class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                />
+                <span>排除纯转发</span>
+              </label>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap">X 搜索分区：</span>
+              <div id="search-tab-group" role="radiogroup" aria-label="X 搜索分区" class="inline-flex p-0.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
+                <label class="cursor-pointer select-none">
+                  <input type="radio" name="search-tab" value="top" class="sr-only peer" />
+                  <span class="px-3 py-1.5 inline-flex items-center justify-center rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white peer-checked:bg-white dark:peer-checked:bg-slate-800 peer-checked:text-blue-600 dark:peer-checked:text-blue-400 peer-checked:shadow-sm transition-colors whitespace-nowrap">
+                    热门
+                  </span>
+                </label>
+                <label class="cursor-pointer select-none">
+                  <input type="radio" name="search-tab" value="live" checked class="sr-only peer" />
+                  <span class="px-3 py-1.5 inline-flex items-center justify-center rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white peer-checked:bg-white dark:peer-checked:bg-slate-800 peer-checked:text-blue-600 dark:peer-checked:text-blue-400 peer-checked:shadow-sm transition-colors whitespace-nowrap">
+                    最新
+                  </span>
+                </label>
+                <label class="cursor-pointer select-none">
+                  <input type="radio" name="search-tab" value="media" class="sr-only peer" />
+                  <span class="px-3 py-1.5 inline-flex items-center justify-center rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white peer-checked:bg-white dark:peer-checked:bg-slate-800 peer-checked:text-blue-600 dark:peer-checked:text-blue-400 peer-checked:shadow-sm transition-colors whitespace-nowrap">
+                    媒体
+                  </span>
+                </label>
+                <label class="cursor-pointer select-none">
+                  <input type="radio" name="search-tab" value="list" class="sr-only peer" />
+                  <span class="px-3 py-1.5 inline-flex items-center justify-center rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white peer-checked:bg-white dark:peer-checked:bg-slate-800 peer-checked:text-blue-600 dark:peer-checked:text-blue-400 peer-checked:shadow-sm transition-colors whitespace-nowrap">
+                    列表
+                  </span>
+                </label>
+              </div>
+            </div>
           </div>
 
           <!-- Real-time Query Preview -->
           <div class="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-medium text-slate-500 dark:text-slate-400">实时生成的 X 搜索语法与链接（默认按最新排序）</span>
+              <span id="preview-search-heading" class="text-xs font-medium text-slate-500 dark:text-slate-400">实时生成的 X 搜索语法与链接（当前分区：最新）</span>
               <div class="flex flex-wrap items-center gap-2.5 shrink-0">
                 <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0">
                   <input
@@ -705,6 +873,218 @@
         </div>
       </section>
 
+      <!-- Step 1: What to download (Telegram) -->
+      <section
+        id="tg-step1-section"
+        aria-labelledby="tg-step1-heading"
+        class="hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm"
+      >
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
+          <div>
+            <div class="text-xs font-semibold text-blue-600 dark:text-blue-400 tracking-wide">第 1 步</div>
+            <h2 id="tg-step1-heading" class="mt-0.5 text-lg font-semibold text-slate-900 dark:text-white">
+              选择 Telegram 群组与筛选条件
+            </h2>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Telegram 群组来源方式"
+            class="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-950 self-start sm:self-auto border border-slate-200/70 dark:border-slate-800"
+          >
+            <button
+              id="tg-src-btn-dialog"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              class="px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
+            >
+              从已加群组选择
+            </button>
+            <button
+              id="tg-src-btn-link"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              class="px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              直接粘贴群组链接
+            </button>
+          </div>
+        </div>
+
+        <div class="pt-5 space-y-5">
+          <!-- Mode A: Joined Dialogs & Folders Picker -->
+          <div id="tg-panel-dialog" class="space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="sm:col-span-2">
+                <label for="tg-dialog-search" class="sr-only">可选：按群组名称或 @用户名筛选</label>
+                <input
+                  id="tg-dialog-search"
+                  type="text"
+                  placeholder="可选：输入关键词筛选（不填下方直接展示折叠的群组文件夹）"
+                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label for="tg-dialog-type-filter" class="sr-only">筛选对话类型</label>
+                <select
+                  id="tg-dialog-type-filter"
+                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                >
+                  <option value="all">全部群组与频道</option>
+                  <option value="group">仅群组 / 超级群</option>
+                  <option value="channel">仅频道</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span>点击文件夹可展开 / 折叠；默认「全部已加群组与频道」可直接全局搜索下方标签</span>
+              <div class="inline-flex items-center gap-2 shrink-0">
+                <button
+                  id="btn-tg-expand-all-folders"
+                  type="button"
+                  class="hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+                >
+                  展开全部
+                </button>
+                <span class="text-slate-300 dark:text-slate-700">|</span>
+                <button
+                  id="btn-tg-collapse-all-folders"
+                  type="button"
+                  class="hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+                >
+                  全部折叠
+                </button>
+              </div>
+            </div>
+
+            <div
+              id="tg-dialog-list"
+              class="max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 divide-y divide-slate-200/70 dark:divide-slate-800"
+            >
+              <div class="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                请先点击上方「手机号登录」授权账号，以自动载入你的 Telegram 群组文件夹。
+              </div>
+            </div>
+
+            <div class="text-xs text-slate-500 dark:text-slate-400">
+              当前抓取范围：<span id="tg-selected-dialog-info" class="font-medium text-slate-800 dark:text-slate-200">全部已加群组与频道（我的聊天 · 全局搜索）</span>
+            </div>
+          </div>
+
+          <!-- Mode B: Direct Chat Link / ID -->
+          <div id="tg-panel-link" class="hidden space-y-2">
+            <label for="tg-chat-link" class="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              群组 / 频道链接、@用户名或数字 ID
+            </label>
+            <input
+              id="tg-chat-link"
+              type="text"
+              placeholder="例如 https://t.me/groupname、@groupname 或 -1001234567890"
+              class="w-full px-4 py-3 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+            />
+            <p class="text-xs text-slate-500 dark:text-slate-400">
+              支持公开群组/频道链接（<code class="font-mono">t.me/用户名</code>）、私密群消息链接（<code class="font-mono">t.me/c/数字/...</code>）或已加群组的 Chat ID。
+            </p>
+          </div>
+
+          <!-- Filters: Tags, Media Type, Scan Limit -->
+          <div class="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div class="lg:col-span-2">
+                <div class="flex items-center justify-between gap-2 mb-1.5">
+                  <label for="tg-tags-input" class="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    #标签 / 关键词筛选（留空则下载全部媒体）
+                  </label>
+                  <button
+                    id="btn-tg-clear-tags"
+                    type="button"
+                    class="text-xs text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+                  >
+                    清空标签
+                  </button>
+                </div>
+                <input
+                  id="tg-tags-input"
+                  type="text"
+                  placeholder="例如 #beta #M男 或 #恋足"
+                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label for="tg-media-type" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  媒体类型筛选
+                </label>
+                <select
+                  id="tg-media-type"
+                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                >
+                  <option value="all" selected>全部媒体（照片 + 视频）</option>
+                  <option value="photos">仅下载照片</option>
+                  <option value="videos">仅下载视频</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="tg-message-limit" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  获取数量上限
+                </label>
+                <select
+                  id="tg-message-limit"
+                  class="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                >
+                  <option value="0">不限（全部匹配结果）</option>
+                  <option value="50">最多 50 条</option>
+                  <option value="200" selected>最多 200 条</option>
+                  <option value="500">最多 500 条</option>
+                  <option value="1000">最多 1000 条</option>
+                  <option value="2000">最多 2000 条</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Zero-API Local Keyword / Hashtag Recommendations (Shared with X) -->
+            <div
+              id="tg-tag-suggest-bar"
+              class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 space-y-2"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span id="tg-tag-suggest-hint" class="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  热门起始词（点击填入关键词）：
+                </span>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap shrink-0">
+                  <input
+                    id="tg-opt-tag-or"
+                    type="checkbox"
+                    class="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>多词用 OR 匹配</span>
+                </label>
+              </div>
+              <div id="tg-tag-suggest-list" class="flex flex-wrap gap-1.5"></div>
+            </div>
+
+            <!-- Real-time Telegram Preview -->
+            <div class="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-4 space-y-2">
+              <div class="text-xs font-medium text-slate-500 dark:text-slate-400">
+                实时抓取条件预览
+              </div>
+              <div class="text-xs font-mono text-blue-600 dark:text-blue-400 break-all">
+                <span class="text-slate-400 select-none">目标群组：</span>
+                <span id="preview-tg-target">（请先选择群组或粘贴链接）</span>
+              </div>
+              <div class="text-xs font-mono text-slate-800 dark:text-slate-200 break-all">
+                <span class="text-slate-400 select-none">筛选规则：</span>
+                <span id="preview-tg-filter" class="font-medium">全部媒体（照片 + 视频） · 不限标签 · 最多扫描 200 条</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Step 2: Where & How to save -->
       <section
         aria-labelledby="step2-heading"
@@ -738,6 +1118,14 @@
               <i data-lucide="folder-open" class="w-4 h-4"></i>
               <span>打开文件夹</span>
             </button>
+            <button
+              id="btn-view-downloads"
+              type="button"
+              class="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <i data-lucide="files" class="w-4 h-4"></i>
+              <span>查看已下文件</span>
+            </button>
           </div>
         </div>
 
@@ -755,8 +1143,8 @@
                   class="mt-0.5 text-blue-600 focus:ring-blue-500"
                 />
                 <div>
-                  <div class="text-sm font-medium text-slate-900 dark:text-slate-100">平铺放进同一个文件夹（推荐搜索使用）</div>
-                  <div class="text-xs text-slate-500 dark:text-slate-400">不按作者建子目录，所有图片视频直接放在上方目录里</div>
+                  <div id="step2-folder-flat-title" class="text-sm font-medium text-slate-900 dark:text-slate-100">平铺放进同一个文件夹（推荐搜索使用）</div>
+                  <div id="step2-folder-flat-desc" class="text-xs text-slate-500 dark:text-slate-400">不按作者建子目录，所有图片视频直接放在上方目录里</div>
                 </div>
               </label>
 
@@ -768,15 +1156,15 @@
                   class="mt-0.5 text-blue-600 focus:ring-blue-500"
                 />
                 <div>
-                  <div class="text-sm font-medium text-slate-900 dark:text-slate-100">按作者自动建文件夹</div>
-                  <div class="text-xs text-slate-500 dark:text-slate-400">保留 twitter/作者名 子目录，适合博主全量归档</div>
+                  <div id="step2-folder-author-title" class="text-sm font-medium text-slate-900 dark:text-slate-100">按作者自动建文件夹</div>
+                  <div id="step2-folder-author-desc" class="text-xs text-slate-500 dark:text-slate-400">保留 twitter/作者名 子目录，适合博主全量归档</div>
                 </div>
               </label>
             </div>
           </div>
 
           <div>
-            <div class="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">推文文案保存模式</div>
+            <div id="step2-caption-title" class="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">推文文案保存模式</div>
             <div class="space-y-2">
               <label class="flex items-start gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors">
                 <input
@@ -798,7 +1186,7 @@
                 />
                 <div>
                   <div class="text-sm font-medium text-slate-900 dark:text-slate-100">保存干净 .txt 文案</div>
-                  <div class="text-xs text-slate-500 dark:text-slate-400">包含作者、时间、原推链接与正文内容</div>
+                  <div id="step2-caption-txt-desc" class="text-xs text-slate-500 dark:text-slate-400">包含作者、时间、原推链接与正文内容</div>
                 </div>
               </label>
 
@@ -825,9 +1213,9 @@
               class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
             />
             <span class="text-sm font-medium text-slate-800 dark:text-slate-200">
-              开启本地去重记录
+              开启本地去重记录（写入全局文本）
             </span>
-            <span class="text-xs text-slate-500 dark:text-slate-400">自动记录已下推文，下次同链接续下时直接跳过</span>
+            <span id="step2-archive-desc" class="text-xs text-slate-500 dark:text-slate-400">自动记录推文文件名、ID 与链接到全局文本 downloaded_history.txt，换目录或删文件后也不重下</span>
           </label>
 
           <label class="inline-flex items-center gap-2.5 cursor-pointer select-none">
@@ -838,14 +1226,89 @@
               class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
             />
             <span class="text-sm font-medium text-slate-800 dark:text-slate-200">
-              按文件夹已有文件名跳过
+              同时扫描去重文本与当前保存目录
             </span>
-            <span class="text-xs text-slate-500 dark:text-slate-400">扫描保存目录内已有文件名字，不管图片或视频格式，同名自动跳过</span>
+            <span class="text-xs text-slate-500 dark:text-slate-400">下载前同时检查全局去重文本与保存目录内已有文件名，命中任意一项即自动跳过</span>
           </label>
         </div>
 
-        <!-- Collapsible Advanced Settings -->
-        <div class="border-t border-slate-200 dark:border-slate-800 pt-4">
+        <!-- Global Plaintext Deduplication Ledger Bar -->
+        <div class="pt-1 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3.5 py-2.5">
+          <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <i data-lucide="file-text" class="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0"></i>
+            <span>全局去重文本（<span class="font-mono">downloaded_history.txt</span>）：已记录 <strong id="history-count-badge" class="font-mono tabular-nums text-slate-900 dark:text-white">0</strong> 条</span>
+            <span id="history-inline-msg" class="hidden text-blue-600 dark:text-blue-400"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              id="btn-open-history-file"
+              type="button"
+              class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+            >
+              <i data-lucide="external-link" class="w-3 h-3"></i>
+              <span>打开去重文本</span>
+            </button>
+            <button
+              id="btn-manage-history"
+              type="button"
+              class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors whitespace-nowrap"
+            >
+              <i data-lucide="list-filter" class="w-3 h-3"></i>
+              <span>管理去重记录</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Telegram Filename Template Selector -->
+        <div id="tg-filename-wrapper" class="hidden border-t border-slate-200 dark:border-slate-800 pt-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label for="tg-filename-select" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Telegram 文件命名模板
+              </label>
+              <select
+                id="tg-filename-select"
+                class="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              >
+                <option value="{msg_id}_{num}.{extension}" selected>{msg_id}_{num}.{extension}</option>
+                <option value="{chat}_{msg_id}_{num}.{extension}">{chat}_{msg_id}_{num}.{extension}</option>
+                <option value="{date:%Y%m%d}_{chat}_{msg_id}_{num}.{extension}">{date:%Y%m%d}_{chat}_{msg_id}_{num}.{extension}</option>
+                <option value="custom">自定义模板...</option>
+              </select>
+            </div>
+            <div id="tg-wrap-custom-filename" class="hidden">
+              <label for="tg-filename-custom" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                自定义命名模板
+              </label>
+              <input
+                id="tg-filename-custom"
+                type="text"
+                value="{msg_id}_{num}.{extension}"
+                class="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Advanced Settings (X / Twitter) -->
+        <div id="x-advanced-wrapper" class="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-3">
+          <!-- Visible X Download Range Limit Bar (synced with #adv-range) -->
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 px-3.5 py-2.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">X 下载数量上限：</span>
+              <div id="x-limit-presets" class="inline-flex flex-wrap items-center gap-1.5">
+                <button type="button" data-range="" class="x-limit-chip px-2.5 py-1 text-xs font-medium rounded-lg border border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 transition-colors whitespace-nowrap">不限</button>
+                <button type="button" data-range="1-50" class="x-limit-chip px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400 transition-colors whitespace-nowrap">前 50 个</button>
+                <button type="button" data-range="1-100" class="x-limit-chip px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400 transition-colors whitespace-nowrap">前 100 个</button>
+                <button type="button" data-range="1-200" class="x-limit-chip px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400 transition-colors whitespace-nowrap">前 200 个</button>
+                <button type="button" data-range="1-500" class="x-limit-chip px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400 transition-colors whitespace-nowrap">前 500 个</button>
+              </div>
+            </div>
+            <span id="x-limit-hint" class="text-[11px] text-slate-500 dark:text-slate-400">
+              当前不限（会持续翻页抓取后续推文；想控制数量请点「前 50/100 个」）
+            </span>
+          </div>
+
           <button
             id="btn-toggle-advanced"
             type="button"
@@ -946,7 +1409,7 @@
                   <span>过滤推广广告</span>
                 </label>
                 <label class="inline-flex items-center gap-2 cursor-pointer">
-                  <input id="adv-videos" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
+                  <input id="adv-videos" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
                   <span>允许下载视频</span>
                 </label>
               </div>
@@ -1210,7 +1673,7 @@
           class="hidden rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2"
         >
           <div class="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
-            <span class="font-medium">已识别的原推 / X 链接（点击直接跳转右侧 X 窗口）</span>
+            <span id="captured-links-title" class="font-medium">已识别的原推 / X 链接（点击直接跳转右侧 X 窗口）</span>
             <button
               id="btn-clear-captured"
               type="button"
@@ -1225,7 +1688,7 @@
         <!-- Terminal Log Viewer -->
         <div class="space-y-2">
           <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>实时执行日志（含原推 ID 或链接的行可直接点「↗ 原推」跳转）</span>
+            <span id="log-viewer-hint">实时执行日志（含原推 ID 或链接的行可直接点「↗ 原推」跳转）</span>
             <div class="flex items-center gap-4">
               <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
                 <input id="opt-autoscroll" type="checkbox" checked class="w-3.5 h-3.5 rounded text-blue-600" />
@@ -1401,11 +1864,318 @@
       </div>
     </div>
 
+    <!-- Telegram Login Modal (Phone + API ID/Hash + Code + 2FA) -->
+    <div
+      id="tg-login-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="tg-login-modal-title"
+      class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+    >
+      <div class="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+          <h3 id="tg-login-modal-title" class="text-base font-semibold text-slate-900 dark:text-white">
+            Telegram 账号登录（手机号 + API ID/Hash）
+          </h3>
+          <button
+            id="btn-close-tg-login"
+            type="button"
+            aria-label="关闭 Telegram 登录弹窗"
+            class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <div class="p-6 space-y-4">
+          <div
+            id="tg-login-feedback"
+            class="hidden rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed"
+          ></div>
+
+          <!-- Stage 1: API ID, API Hash, Phone -->
+          <form id="tg-form-credentials" class="space-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label for="tg-login-api-id" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  API ID（正整数）
+                </label>
+                <input
+                  id="tg-login-api-id"
+                  type="text"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  placeholder="例如 12345678"
+                  class="w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label for="tg-login-phone" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  手机号（含国际区号）
+                </label>
+                <input
+                  id="tg-login-phone"
+                  type="tel"
+                  autocomplete="off"
+                  placeholder="例如 +8613800138000"
+                  class="w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label for="tg-login-api-hash" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                API Hash
+              </label>
+              <div class="relative">
+                <input
+                  id="tg-login-api-hash"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="32 位十六进制字符串"
+                  class="w-full pr-10 pl-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                />
+                <button
+                  id="btn-toggle-tg-hash-visibility"
+                  type="button"
+                  aria-label="显示或隐藏 API Hash"
+                  class="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <i data-lucide="eye" class="w-4 h-4"></i>
+                </button>
+              </div>
+            </div>
+
+            <p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              获取方式：访问 <code class="font-mono">my.telegram.org/apps</code> 登录后创建应用即可获取 <code class="font-mono">App api_id</code> 与 <code class="font-mono">App api_hash</code>。凭证仅保存在当前服务端内存中，不会写入浏览器本地存储。
+            </p>
+
+            <div class="pt-1 flex items-center justify-end gap-2.5">
+              <button
+                id="btn-cancel-tg-login"
+                type="button"
+                class="px-4 py-2 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              >
+                取消
+              </button>
+              <button
+                id="btn-tg-send-code"
+                type="submit"
+                class="px-5 py-2 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+              >
+                发送登录验证码
+              </button>
+            </div>
+          </form>
+
+          <!-- Stage 2: Verification Code -->
+          <form id="tg-form-code" class="hidden space-y-4">
+            <div class="text-xs text-slate-600 dark:text-slate-300">
+              已向 <span id="tg-login-code-hint" class="font-mono font-semibold text-slate-900 dark:text-white"></span> 的 Telegram 客户端（或短信）发送验证码：
+            </div>
+
+            <div>
+              <label for="tg-login-code" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                登录验证码
+              </label>
+              <input
+                id="tg-login-code"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                placeholder="输入收到的 5~6 位验证码"
+                class="w-full px-3.5 py-2.5 text-sm font-mono tracking-widest rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+            </div>
+
+            <div class="pt-1 flex items-center justify-between gap-2.5">
+              <button
+                id="btn-tg-back-phone"
+                type="button"
+                class="px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              >
+                返回重填手机号
+              </button>
+              <button
+                id="btn-tg-verify-code"
+                type="submit"
+                class="px-5 py-2 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+              >
+                验证并登录
+              </button>
+            </div>
+          </form>
+
+          <!-- Stage 3: 2FA Cloud Password -->
+          <form id="tg-form-password" class="hidden space-y-4">
+            <div class="text-xs text-slate-600 dark:text-slate-300">
+              当前账号已开启 Telegram 两步验证（Cloud Password），请输入两步验证密码完成登录：
+            </div>
+
+            <div>
+              <label for="tg-login-password" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                两步验证密码
+              </label>
+              <input
+                id="tg-login-password"
+                type="password"
+                autocomplete="off"
+                placeholder="输入两步验证密码"
+                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+            </div>
+
+            <div class="pt-1 flex items-center justify-between gap-2.5">
+              <button
+                id="btn-tg-reset-auth"
+                type="button"
+                class="px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              >
+                重新登录
+              </button>
+              <button
+                id="btn-tg-verify-password"
+                type="submit"
+                class="px-5 py-2 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+              >
+                完成两步验证
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Confined Downloads Browser Modal -->
+    <div
+      id="downloads-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="downloads-modal-title"
+      class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+    >
+      <div class="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+          <div>
+            <h3 id="downloads-modal-title" class="text-base font-semibold text-slate-900 dark:text-white">
+              已下载文件浏览
+            </h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              当前保存目录下的所有媒体与文案归档，可直接预览或下载
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              id="btn-refresh-downloads"
+              type="button"
+              class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+            >
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              <span>刷新</span>
+            </button>
+            <button
+              id="btn-close-downloads"
+              type="button"
+              aria-label="关闭已下载文件弹窗"
+              class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="p-5">
+          <div
+            id="downloads-file-list"
+            class="max-h-96 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 divide-y divide-slate-200/70 dark:divide-slate-800"
+          >
+            <div class="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              正在读取已下载文件...
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Global Deduplication Ledger Management Modal -->
+    <div
+      id="history-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="history-modal-title"
+      class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+    >
+      <div class="w-full max-w-3xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+        <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+          <div>
+            <h3 id="history-modal-title" class="text-base font-semibold text-slate-900 dark:text-white">
+              全局下载去重记录 (<span class="font-mono text-sm">downloaded_history.txt</span>)
+            </h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              格式为「文件名 | 平台:ID | 来源链接 | 时间」；删除某条记录后，下次遇到该文件将重新下载
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              id="btn-refresh-history"
+              type="button"
+              class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+            >
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              <span>刷新</span>
+            </button>
+            <button
+              id="btn-clear-history"
+              type="button"
+              class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60 transition-colors"
+            >
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+              <span>清空全部</span>
+            </button>
+            <button
+              id="btn-close-history-modal"
+              type="button"
+              aria-label="关闭去重记录弹窗"
+              class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="relative flex-1 min-w-[200px]">
+              <input
+                id="history-search-input"
+                type="text"
+                placeholder="按文件名、推文/消息 ID 或来源链接搜索..."
+                class="w-full px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+            </div>
+            <div class="text-xs text-slate-500 dark:text-slate-400 shrink-0">
+              共 <span id="history-modal-count" class="font-mono font-semibold text-slate-800 dark:text-slate-200">0</span> 条记录
+            </div>
+          </div>
+
+          <div
+            id="history-list"
+            class="max-h-96 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 divide-y divide-slate-200/70 dark:divide-slate-800"
+          >
+            <div class="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              正在读取全局去重记录...
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <script>
       (function () {
         'use strict';
 
         var state = {
+          platform: 'x', // 'x' | 'telegram'
           mode: 'search', // 'search' | 'links'
           batchMode: false,
           running: false,
@@ -1427,7 +2197,36 @@
           searchSyncTimer: null,
           lastAutoSyncedUrl: '',
           capturedLinks: [],
+          tg: {
+            stage: 'idle',
+            isAuthorized: false,
+            user: null,
+            phoneMasked: '',
+            dialogs: [],
+            folders: [],
+            expandedFolders: {},
+            dialogsLoadedOnce: false,
+            dialogScope: 'all_chats',
+            selectedDialogId: '__ALL__',
+            selectedDialogTitle: '全部已加群组与频道（我的聊天 · 全局搜索）',
+            selectedFolderId: '',
+            selectedFolderDialogIds: [],
+            sourceMode: 'dialog',
+            hashVisible: false,
+          },
         };
+
+        function openExternalSafe(url) {
+          var cleaned = (url || '').trim();
+          if (!/^https?:\/\//i.test(cleaned)) return;
+          var anchor = document.createElement('a');
+          anchor.href = cleaned;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+          document.body.appendChild(anchor);
+          anchor.click();
+          document.body.removeChild(anchor);
+        }
 
         var el = function (id) {
           return document.getElementById(id);
@@ -1463,12 +2262,12 @@
             if (window.location.protocol === 'file:') {
               return (
                 prefix +
-                '当前直接双击打开了 index.html 文件，无法连接本地下载服务。请双击「启动.bat」启动本地服务。'
+                '当前直接以本地文件打开，无法连接下载服务，请通过控制台服务地址访问。'
               );
             }
             return (
               prefix +
-              '未连接到本地 Python 下载服务（当前处于预览模式、启动.bat 黑框已关闭，或 8765 端口被旧版进程/其他程序占用）。请关闭占用 8765 端口的旧黑框后重新双击「启动.bat」。'
+              '未连接到控制台后端服务，请确认服务正在运行或稍后重试。'
             );
           }
           if (
@@ -1479,9 +2278,9 @@
           ) {
             return (
               prefix +
-              '无法连接到本地服务 (' +
+              '无法连接到控制台服务 (' +
               window.location.origin +
-              ')，请确认「启动.bat」黑框正在运行中。'
+              ')，请确认服务正在运行中。'
             );
           }
           return prefix + msg;
@@ -1642,8 +2441,7 @@
 
           if (!state.backendAvailable) {
             appendLocalLog(
-              '界面预览模式：在 Windows 本地通过 启动.bat 运行后，将直接用你已登录的 Chrome 打开 X' +
-                (mode === 'dual_tabs' ? '相邻标签页（配合拆分视图）。' : '独立分屏窗口。'),
+              '当前未连接后端服务：安装「拆分视图插件」后可在当前 Chrome 中直接排布并排窗口。',
               'info'
             );
             return;
@@ -1701,9 +2499,9 @@
             if (opts.autoTriggered) {
               return { ok: false, reason: 'NO_BRIDGE' };
             }
-            window.open(cleaned, 'x_console_target', 'noopener');
+            openExternalSafe(cleaned);
             appendLocalLog('界面预览模式：已尝试在新标签页打开 ' + cleaned, 'simulate');
-            return { ok: true, via: 'window_open', url: cleaned };
+            return { ok: true, via: 'external_anchor', url: cleaned };
           }
 
           if (opts.autoTriggered && !state.cdpWindowOpen) {
@@ -1829,6 +2627,13 @@
             }
 
             updateXBrowserUI(xb);
+            updateTgHealthUI(data.telegram || null);
+            if (typeof data.history_count === 'number' && el('history-count-badge')) {
+              el('history-count-badge').textContent = String(data.history_count);
+            }
+            if (data.telegram && data.telegram.isAuthorized && !state.tg.dialogsLoadedOnce) {
+              fetchTgDialogs(false);
+            }
           } catch (err) {
             state.backendAvailable = false;
             state.backendChecked = true;
@@ -1845,8 +2650,9 @@
             el('health-token-text').textContent = '未填写（点击设置）';
             el('health-token-text').className = 'text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 truncate';
 
-            el('xbrowser-status-text').textContent = '界面预览模式（通过 启动.bat 启动自动分屏）';
+            el('xbrowser-status-text').textContent = '未连接后端服务（安装插件可直接使用 Chrome 拆分视图）';
             updateSplitModeButtons(state.xBrowserMode);
+            updateTgHealthUI(null);
           } finally {
             if (!state.healthTimer) {
               state.healthTimer = setInterval(loadHealth, 2500);
@@ -1961,6 +2767,7 @@
           el('tab-btn-links').className = !isSearch ? activeCls : inactiveCls;
           el('tab-btn-search').setAttribute('aria-selected', String(isSearch));
           el('tab-btn-links').setAttribute('aria-selected', String(!isSearch));
+          if (typeof syncXMediaControlsFromTab === 'function') syncXMediaControlsFromTab();
         }
 
         function setBatchMode(isBatch) {
@@ -2084,7 +2891,8 @@
             .filter(Boolean);
         }
 
-        function computeKeywordSuggestions(rawInput) {
+        function computeKeywordSuggestions(rawInput, opts) {
+          var includeXOperators = !opts || opts.includeXOperators !== false;
           var cleaned = (rawInput || '').trim();
           if (!cleaned) {
             return { hint: '热门起始词（点击填入关键词）：', items: STARTER_SUGGESTIONS.slice() };
@@ -2156,7 +2964,7 @@
             entry.cluster.tags.forEach(pushUnique);
           });
 
-          if (focus) {
+          if (focus && includeXOperators) {
             var rawWord = (tokens[tokens.length - 1] || cleaned).replace(/^#/, '').replace(/^"|"$/g, '');
             if (rawWord && results.length < 6) {
               pushUnique('"' + rawWord + '"');
@@ -2214,7 +3022,7 @@
           var activeTokens = splitKeywordTokens(raw).map(function (t) {
             return t.toLowerCase();
           });
-          var data = computeKeywordSuggestions(raw);
+          var data = computeKeywordSuggestions(raw, { includeXOperators: cfg.includeXOperators !== false });
           el(cfg.hintId).textContent = data.hint;
           var list = el(cfg.listId);
           list.innerHTML = '';
@@ -2253,12 +3061,27 @@
           },
         };
 
+        var TG_SUGGEST_CFG = {
+          inputId: 'tg-tags-input',
+          hintId: 'tg-tag-suggest-hint',
+          listId: 'tg-tag-suggest-list',
+          orId: 'tg-opt-tag-or',
+          includeXOperators: false,
+          onChange: function () {
+            updateTgPreview();
+          },
+        };
+
         function renderKeywordSuggestions() {
           renderKeywordSuggestionsFor(SEARCH_SUGGEST_CFG);
         }
 
         function renderLinksKeywordSuggestions() {
           renderKeywordSuggestionsFor(LINKS_SUGGEST_CFG);
+        }
+
+        function renderTgTagSuggestions() {
+          renderKeywordSuggestionsFor(TG_SUGGEST_CFG);
         }
 
         function getLinksTargetUrls() {
@@ -2342,16 +3165,33 @@
           }
         }
 
+        var SEARCH_TAB_LABELS = {
+          top: '热门',
+          live: '最新',
+          media: '媒体',
+          list: '列表',
+        };
+
+        function getSearchTab() {
+          var val = getRadioValue('search-tab', 'live');
+          return Object.prototype.hasOwnProperty.call(SEARCH_TAB_LABELS, val) ? val : 'live';
+        }
+
         function updateSearchPreview() {
           var q = buildSearchQueryParts();
+          var tab = getSearchTab();
           var queryEl = el('preview-search-query');
           var urlEl = el('preview-search-url');
+          var headingEl = el('preview-search-heading');
+          if (headingEl) {
+            headingEl.textContent = '实时生成的 X 搜索语法与链接（当前分区：' + (SEARCH_TAB_LABELS[tab] || '最新') + '）';
+          }
           if (!q) {
             queryEl.textContent = '（请填写关键词、作者或勾选筛选条件）';
-            urlEl.textContent = 'https://x.com/search?q=&f=live';
+            urlEl.textContent = 'https://x.com/search?q=&f=' + tab;
             return '';
           }
-          var fullUrl = 'https://x.com/search?q=' + encodeURIComponent(q) + '&f=live';
+          var fullUrl = 'https://x.com/search?q=' + encodeURIComponent(q) + '&f=' + tab;
           queryEl.textContent = q;
           urlEl.textContent = fullUrl;
           return fullUrl;
@@ -2469,12 +3309,77 @@
           });
         });
 
+        function syncXMediaControlsFromTab() {
+          var activeMedia = state.mode === 'links' ? el('links-media').value : el('search-media').value;
+          if (activeMedia === 'filter:images') {
+            el('adv-videos').checked = false;
+            el('adv-media-type').value = 'images';
+          } else if (activeMedia === 'filter:videos') {
+            el('adv-videos').checked = true;
+            el('adv-media-type').value = 'videos';
+          } else {
+            el('adv-videos').checked = true;
+            el('adv-media-type').value = 'all';
+          }
+        }
+
+        function updateXLimitChipUI() {
+          var current = el('adv-range').value.trim();
+          document.querySelectorAll('.x-limit-chip').forEach(function (btn) {
+            var target = btn.getAttribute('data-range') || '';
+            var active = current === target;
+            btn.className = active
+              ? 'x-limit-chip px-2.5 py-1 text-xs font-medium rounded-lg border border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 transition-colors whitespace-nowrap'
+              : 'x-limit-chip px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400 transition-colors whitespace-nowrap';
+          });
+          var hintEl = el('x-limit-hint');
+          if (hintEl) {
+            hintEl.textContent = current
+              ? '当前下载范围限制：' + current + '（达到上限自动停止）'
+              : '当前不限（会持续翻页抓取后续推文；想控制数量请点「前 50/100 个」）';
+          }
+        }
+
+        document.querySelectorAll('.x-limit-chip').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            el('adv-range').value = btn.getAttribute('data-range') || '';
+            updateXLimitChipUI();
+          });
+        });
+
+        el('adv-range').addEventListener('input', updateXLimitChipUI);
+
+        el('adv-media-type').addEventListener('change', function () {
+          var v = el('adv-media-type').value;
+          if (v === 'images') el('adv-videos').checked = false;
+          else el('adv-videos').checked = true;
+        });
+
         [
           'search-media',
           'search-exclude-replies',
           'search-exclude-retweets',
         ].forEach(function (id) {
           el(id).addEventListener('change', function () {
+            if (id === 'search-media') syncXMediaControlsFromTab();
+            scheduleAutoSearchSync(120);
+          });
+        });
+
+        try {
+          var savedSearchTab = localStorage.getItem('gdl_x_search_tab');
+          if (savedSearchTab && Object.prototype.hasOwnProperty.call(SEARCH_TAB_LABELS, savedSearchTab)) {
+            setRadioValue('search-tab', savedSearchTab);
+          }
+        } catch (e) {}
+
+        document.querySelectorAll('input[name="search-tab"]').forEach(function (rb) {
+          rb.addEventListener('change', function () {
+            var chosen = getSearchTab();
+            try {
+              localStorage.setItem('gdl_x_search_tab', chosen);
+            } catch (e) {}
+            updateSearchPreview();
             scheduleAutoSearchSync(120);
           });
         });
@@ -2497,7 +3402,10 @@
           'links-exclude-replies',
           'links-exclude-retweets',
         ].forEach(function (id) {
-          el(id).addEventListener('change', updateLinksPreview);
+          el(id).addEventListener('change', function () {
+            if (id === 'links-media') syncXMediaControlsFromTab();
+            updateLinksPreview();
+          });
         });
         el('btn-reset-links-filters').addEventListener('click', function () {
           el('links-keyword').value = '';
@@ -2506,6 +3414,7 @@
           el('links-media').value = '';
           el('links-exclude-replies').checked = false;
           el('links-exclude-retweets').checked = false;
+          syncXMediaControlsFromTab();
           renderLinksKeywordSuggestions();
           updateLinksPreview();
         });
@@ -2599,6 +3508,11 @@
           el('wrap-custom-filename').classList.toggle('hidden', !isCustom);
         });
 
+        el('tg-filename-select').addEventListener('change', function () {
+          var isCustom = el('tg-filename-select').value === 'custom';
+          el('tg-wrap-custom-filename').classList.toggle('hidden', !isCustom);
+        });
+
         el('btn-open-folder').addEventListener('click', async function () {
           var dir = el('input-output-dir').value.trim() || './downloads';
           if (!state.backendAvailable) {
@@ -2616,6 +3530,1074 @@
             }
           } catch (err) {
             appendLocalLog(formatApiError(err, '打开文件夹失败'), 'error');
+          }
+        });
+
+        // ---------------- Platform Switcher (X / Telegram) ----------------
+        function setPlatform(nextPlatform) {
+          var target = nextPlatform === 'telegram' ? 'telegram' : 'x';
+          state.platform = target;
+          var isTg = target === 'telegram';
+
+          try {
+            localStorage.setItem('gdl_active_platform', target);
+          } catch (e) {}
+
+          var activeCls =
+            'px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-medium rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+          var idleCls =
+            'px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+
+          el('platform-tab-x').className = !isTg ? activeCls : idleCls;
+          el('platform-tab-tg').className = isTg ? activeCls : idleCls;
+          el('platform-tab-x').setAttribute('aria-selected', String(!isTg));
+          el('platform-tab-tg').setAttribute('aria-selected', String(isTg));
+
+          // Header context buttons
+          el('btn-open-settings').classList.toggle('hidden', isTg);
+          el('btn-update-core').classList.toggle('hidden', isTg);
+          el('btn-open-tg-login').classList.toggle('hidden', !isTg);
+
+          // X-only vs Telegram-only sections
+          el('x-health-section').classList.toggle('hidden', isTg);
+          el('x-presets-section').classList.toggle('hidden', isTg);
+          el('x-step1-section').classList.toggle('hidden', isTg);
+          el('x-advanced-wrapper').classList.toggle('hidden', isTg);
+
+          el('tg-health-section').classList.toggle('hidden', !isTg);
+          el('tg-step1-section').classList.toggle('hidden', !isTg);
+          el('tg-filename-wrapper').classList.toggle('hidden', !isTg);
+
+          // Step 2 & Step 3 contextual copy
+          if (isTg) {
+            document.title = 'Telegram 群组媒体下载控制台';
+            el('step2-folder-flat-desc').textContent = '不按群组/频道建子目录，所有照片视频直接放在上方目录里';
+            el('step2-folder-author-title').textContent = '按群组 / 频道自动建文件夹';
+            el('step2-folder-author-desc').textContent = '保留 telegram/群组名 子目录，适合多群归档整理';
+            el('step2-caption-title').textContent = 'Telegram 消息文案保存模式';
+            el('step2-caption-txt-desc').textContent = '包含群组名称、消息 ID、发送时间与正文文案';
+            el('step2-archive-desc').textContent = '自动记录消息文件名、ID 与链接到全局文本 downloaded_history.txt，换目录或删文件后也不重下';
+            el('captured-links-title').textContent = '已识别的 Telegram 消息链接（点击跳转打开）';
+            el('log-viewer-hint').textContent = '实时执行日志（含消息或链接的行可直接点「↗ 跳转」查看）';
+          } else {
+            document.title = 'X / Twitter 媒体下载控制台 (gallery-dl GUI)';
+            el('step2-folder-flat-desc').textContent = '不按作者建子目录，所有图片视频直接放在上方目录里';
+            el('step2-folder-author-title').textContent = '按作者自动建文件夹';
+            el('step2-folder-author-desc').textContent = '保留 twitter/作者名 子目录，适合博主全量归档';
+            el('step2-caption-title').textContent = '推文文案保存模式';
+            el('step2-caption-txt-desc').textContent = '包含作者、时间、原推链接与正文内容';
+            el('step2-archive-desc').textContent = '自动记录推文文件名、ID 与链接到全局文本 downloaded_history.txt，换目录或删文件后也不重下';
+            el('captured-links-title').textContent = '已识别的原推 / X 链接（点击直接跳转右侧 X 窗口）';
+            el('log-viewer-hint').textContent = '实时执行日志（含原推 ID 或链接的行可直接点「↗ 原推」跳转）';
+          }
+
+          renderCapturedLinksBar();
+          refreshIcons();
+        }
+
+        el('platform-tab-x').addEventListener('click', function () {
+          setPlatform('x');
+        });
+        el('platform-tab-tg').addEventListener('click', function () {
+          setPlatform('telegram');
+        });
+
+        // ---------------- Telegram Health, Auth, Dialogs & Filters ----------------
+        function updateTgHealthUI(tg) {
+          if (!tg) {
+            state.tg.isAuthorized = false;
+            state.tg.stage = 'idle';
+            state.tg.user = null;
+            setIcon('tg-health-auth-icon', 'alert-triangle', 'text-amber-600 dark:text-amber-400');
+            el('tg-health-auth-text').textContent = '未连接后端（可点击试运行演练）';
+            el('tg-health-auth-text').className = 'text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 truncate';
+            el('btn-open-tg-login-label').textContent = 'Telegram 登录';
+            el('btn-tg-logout').classList.add('hidden');
+            return;
+          }
+
+          state.tg.stage = tg.stage || 'idle';
+          state.tg.isAuthorized = Boolean(tg.isAuthorized);
+          state.tg.user = tg.user || null;
+          state.tg.phoneMasked = tg.phoneMasked || '';
+
+          if (state.tg.isAuthorized && state.tg.user) {
+            var displayUser = state.tg.user.username
+              ? '@' + state.tg.user.username
+              : state.tg.user.firstName || state.tg.phoneMasked || '已授权账号';
+            setIcon('tg-health-auth-icon', 'check-circle-2', 'text-emerald-600 dark:text-emerald-400');
+            el('tg-health-auth-text').textContent = '已登录 · ' + displayUser;
+            el('tg-health-auth-text').className = 'text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300 truncate';
+            el('btn-open-tg-login-label').textContent = displayUser;
+            el('btn-tg-logout').classList.remove('hidden');
+
+            setIcon('tg-health-dialogs-icon', 'check-circle-2', 'text-emerald-600 dark:text-emerald-400');
+            var count = typeof tg.dialogsCount === 'number' ? tg.dialogsCount : state.tg.dialogs.length;
+            el('tg-health-dialogs-text').textContent = count > 0 ? '已载入 ' + count + ' 个群组/频道' : '点击刷新群组列表';
+            el('tg-health-dialogs-text').className = 'text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300 truncate';
+          } else {
+            setIcon('tg-health-auth-icon', 'alert-triangle', 'text-amber-600 dark:text-amber-400');
+            el('tg-health-auth-text').textContent =
+              state.tg.stage === 'awaiting_code'
+                ? '等待输入验证码 (' + (state.tg.phoneMasked || '') + ')'
+                : state.tg.stage === 'awaiting_password'
+                  ? '等待输入两步验证密码'
+                  : '未登录（点击手机号登录）';
+            el('tg-health-auth-text').className = 'text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 truncate';
+            el('btn-open-tg-login-label').textContent = 'Telegram 登录';
+            el('btn-tg-logout').classList.add('hidden');
+
+            setIcon('tg-health-dialogs-icon', 'messages-square', 'text-slate-400');
+            el('tg-health-dialogs-text').textContent = '登录后自动拉取';
+            el('tg-health-dialogs-text').className = 'text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300 truncate';
+          }
+        }
+
+        function setTgLoginFeedback(text, tone) {
+          var box = el('tg-login-feedback');
+          if (!text) {
+            box.classList.add('hidden');
+            box.textContent = '';
+            return;
+          }
+          box.classList.remove('hidden');
+          box.textContent = text;
+          if (tone === 'error') {
+            box.className = 'rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 px-3.5 py-2.5 text-xs leading-relaxed';
+          } else if (tone === 'success') {
+            box.className = 'rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 px-3.5 py-2.5 text-xs leading-relaxed';
+          } else {
+            box.className = 'rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 px-3.5 py-2.5 text-xs leading-relaxed';
+          }
+        }
+
+        function showTgModalStage(stage) {
+          el('tg-form-credentials').classList.toggle('hidden', stage !== 'idle');
+          el('tg-form-code').classList.toggle('hidden', stage !== 'awaiting_code');
+          el('tg-form-password').classList.toggle('hidden', stage !== 'awaiting_password');
+          if (stage !== 'awaiting_code') el('tg-login-code').value = '';
+          if (stage !== 'awaiting_password') el('tg-login-password').value = '';
+        }
+
+        function openTgLoginModal() {
+          setTgLoginFeedback('', 'info');
+          var targetStage =
+            state.tg.stage === 'awaiting_code'
+              ? 'awaiting_code'
+              : state.tg.stage === 'awaiting_password'
+                ? 'awaiting_password'
+                : 'idle';
+          showTgModalStage(targetStage);
+          if (targetStage === 'awaiting_code') {
+            el('tg-login-code-hint').textContent = state.tg.phoneMasked || '';
+          }
+          el('tg-login-modal').classList.remove('hidden');
+          refreshIcons();
+        }
+
+        function closeTgLoginModal() {
+          el('tg-login-code').value = '';
+          el('tg-login-password').value = '';
+          el('tg-login-modal').classList.add('hidden');
+        }
+
+        el('btn-open-tg-login').addEventListener('click', openTgLoginModal);
+        el('tg-health-auth-btn').addEventListener('click', openTgLoginModal);
+        el('btn-tg-login-bar').addEventListener('click', openTgLoginModal);
+        el('btn-close-tg-login').addEventListener('click', closeTgLoginModal);
+        el('btn-cancel-tg-login').addEventListener('click', closeTgLoginModal);
+        el('tg-login-modal').addEventListener('click', function (e) {
+          if (e.target === el('tg-login-modal')) closeTgLoginModal();
+        });
+
+        el('btn-toggle-tg-hash-visibility').addEventListener('click', function () {
+          state.tg.hashVisible = !state.tg.hashVisible;
+          el('tg-login-api-hash').type = state.tg.hashVisible ? 'text' : 'password';
+          el('btn-toggle-tg-hash-visibility').innerHTML =
+            '<i data-lucide="' + (state.tg.hashVisible ? 'eye-off' : 'eye') + '" class="w-4 h-4"></i>';
+          refreshIcons();
+        });
+
+        el('btn-tg-back-phone').addEventListener('click', function () {
+          setTgLoginFeedback('', 'info');
+          showTgModalStage('idle');
+        });
+        el('btn-tg-reset-auth').addEventListener('click', function () {
+          setTgLoginFeedback('', 'info');
+          showTgModalStage('idle');
+        });
+
+        el('tg-form-credentials').addEventListener('submit', async function (e) {
+          e.preventDefault();
+          var apiId = el('tg-login-api-id').value.trim();
+          var apiHash = el('tg-login-api-hash').value.trim();
+          var phoneNumber = el('tg-login-phone').value.trim();
+          if (!apiId || !apiHash || !phoneNumber) {
+            setTgLoginFeedback('请完整填写 API ID、API Hash 和带国际区号的手机号。', 'error');
+            return;
+          }
+          var submitBtn = el('btn-tg-send-code');
+          submitBtn.disabled = true;
+          setTgLoginFeedback('正在连接 Telegram 服务器并请求验证码...', 'info');
+          try {
+            var res = await apiJson('/api/tg/auth/send-code', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                api_id: Number(apiId),
+                api_hash: apiHash,
+                phone_number: phoneNumber,
+              }),
+            });
+            state.tg.stage = 'awaiting_code';
+            state.tg.phoneMasked = res.phoneMasked || phoneNumber;
+            el('tg-login-code-hint').textContent = state.tg.phoneMasked;
+            showTgModalStage('awaiting_code');
+            setTgLoginFeedback('验证码已发送，请查收 Telegram 官方消息或短信后填入下方。', 'success');
+            await loadHealth();
+          } catch (err) {
+            setTgLoginFeedback(formatApiError(err, '发送验证码失败'), 'error');
+          } finally {
+            submitBtn.disabled = false;
+          }
+        });
+
+        el('tg-form-code').addEventListener('submit', async function (e) {
+          e.preventDefault();
+          var code = el('tg-login-code').value.trim();
+          if (!code) {
+            setTgLoginFeedback('请输入收到的登录验证码。', 'error');
+            return;
+          }
+          var submitBtn = el('btn-tg-verify-code');
+          submitBtn.disabled = true;
+          setTgLoginFeedback('正在校验验证码...', 'info');
+          try {
+            var res = await apiJson('/api/tg/auth/verify-code', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ code: code }),
+            });
+            if (res.needsPassword) {
+              state.tg.stage = 'awaiting_password';
+              showTgModalStage('awaiting_password');
+              setTgLoginFeedback('验证码正确，该账号开启了两步验证，请输入两步验证密码。', 'info');
+              return;
+            }
+            state.tg.stage = 'authorized';
+            state.tg.isAuthorized = true;
+            state.tg.user = res.user || null;
+            state.tg.dialogs = Array.isArray(res.dialogs) ? res.dialogs : [];
+            state.tg.folders = Array.isArray(res.folders) ? res.folders : [];
+            state.tg.expandedFolders = {};
+            state.tg.dialogsLoadedOnce = true;
+            renderTgDialogs();
+            updateTgPreview();
+            closeTgLoginModal();
+            await loadHealth();
+            appendLocalLog('Telegram 登录成功，已载入 ' + state.tg.dialogs.length + ' 个群组/频道（' + state.tg.folders.length + ' 个自定义文件夹）。', 'success');
+          } catch (err) {
+            setTgLoginFeedback(formatApiError(err, '验证码校验失败'), 'error');
+          } finally {
+            submitBtn.disabled = false;
+          }
+        });
+
+        el('tg-form-password').addEventListener('submit', async function (e) {
+          e.preventDefault();
+          var password = el('tg-login-password').value;
+          if (!password) {
+            setTgLoginFeedback('请输入两步验证密码。', 'error');
+            return;
+          }
+          var submitBtn = el('btn-tg-verify-password');
+          submitBtn.disabled = true;
+          setTgLoginFeedback('正在验证两步验证密码...', 'info');
+          try {
+            var res = await apiJson('/api/tg/auth/verify-password', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ password: password }),
+            });
+            state.tg.stage = 'authorized';
+            state.tg.isAuthorized = true;
+            state.tg.user = res.user || null;
+            state.tg.dialogs = Array.isArray(res.dialogs) ? res.dialogs : [];
+            state.tg.folders = Array.isArray(res.folders) ? res.folders : [];
+            state.tg.expandedFolders = {};
+            state.tg.dialogsLoadedOnce = true;
+            renderTgDialogs();
+            updateTgPreview();
+            closeTgLoginModal();
+            await loadHealth();
+            appendLocalLog('Telegram 两步验证通过，已载入 ' + state.tg.dialogs.length + ' 个群组/频道（' + state.tg.folders.length + ' 个自定义文件夹）。', 'success');
+          } catch (err) {
+            setTgLoginFeedback(formatApiError(err, '两步验证失败'), 'error');
+          } finally {
+            submitBtn.disabled = false;
+          }
+        });
+
+        el('btn-tg-logout').addEventListener('click', async function () {
+          try {
+            await apiJson('/api/tg/auth/logout', { method: 'POST' });
+            state.tg.stage = 'idle';
+            state.tg.isAuthorized = false;
+            state.tg.user = null;
+            state.tg.dialogs = [];
+            state.tg.folders = [];
+            state.tg.expandedFolders = {};
+            state.tg.dialogsLoadedOnce = false;
+            state.tg.dialogScope = 'all_chats';
+            state.tg.selectedDialogId = '__ALL__';
+            state.tg.selectedDialogTitle = '全部已加群组与频道（我的聊天 · 全局搜索）';
+            state.tg.selectedFolderId = '';
+            state.tg.selectedFolderDialogIds = [];
+            el('tg-selected-dialog-info').textContent = state.tg.selectedDialogTitle;
+            renderTgDialogs();
+            updateTgPreview();
+            await loadHealth();
+            appendLocalLog('已退出当前 Telegram 登录会话并清理内存凭证。', 'info');
+          } catch (err) {
+            appendLocalLog(formatApiError(err, '退出登录失败'), 'error');
+          }
+        });
+
+        async function fetchTgDialogs(forceRefresh) {
+          if (!state.backendAvailable) return;
+          try {
+            var res = await apiJson('/api/tg/dialogs' + (forceRefresh ? '?refresh=1' : ''));
+            if (res.authorized) {
+              state.tg.dialogs = Array.isArray(res.dialogs) ? res.dialogs : [];
+              state.tg.folders = Array.isArray(res.folders) ? res.folders : [];
+              state.tg.dialogsLoadedOnce = true;
+              renderTgDialogs();
+              updateTgPreview();
+              if (forceRefresh) {
+                appendLocalLog('已刷新 Telegram 群组文件夹（共 ' + state.tg.dialogs.length + ' 个群组/频道，' + state.tg.folders.length + ' 个自定义文件夹）。', 'success');
+              }
+            }
+          } catch (err) {
+            if (forceRefresh) {
+              appendLocalLog(formatApiError(err, '刷新群组列表失败'), 'error');
+            }
+          }
+        }
+
+        el('btn-tg-refresh-status').addEventListener('click', loadHealth);
+        el('btn-tg-refresh-dialogs').addEventListener('click', function () {
+          if (!state.tg.isAuthorized) {
+            openTgLoginModal();
+            return;
+          }
+          fetchTgDialogs(true);
+        });
+        el('tg-health-dialogs-btn').addEventListener('click', function () {
+          if (!state.tg.isAuthorized) {
+            openTgLoginModal();
+            return;
+          }
+          fetchTgDialogs(true);
+        });
+
+        function buildTgFolderSections() {
+          var q = el('tg-dialog-search').value.trim().toLowerCase();
+          var typeFilter = el('tg-dialog-type-filter').value;
+          var matchesFilter = function (d) {
+            if (typeFilter === 'group' && d.type !== 'group' && d.type !== 'supergroup') return false;
+            if (typeFilter === 'channel' && d.type !== 'channel') return false;
+            if (!q) return true;
+            var titleHit = (d.title || '').toLowerCase().indexOf(q) !== -1;
+            var userHit = (d.username || '').toLowerCase().indexOf(q) !== -1;
+            return titleHit || userHit;
+          };
+
+          var dialogById = {};
+          state.tg.dialogs.forEach(function (d) {
+            dialogById[d.id] = d;
+          });
+
+          var sections = [];
+          var coveredIds = {};
+          if (Array.isArray(state.tg.folders) && state.tg.folders.length) {
+            state.tg.folders.forEach(function (f) {
+              var items = [];
+              (f.dialogIds || []).forEach(function (id) {
+                var d = dialogById[id];
+                if (!d) return;
+                coveredIds[id] = true;
+                if (matchesFilter(d)) items.push(d);
+              });
+              if (items.length) {
+                sections.push({
+                  id: String(f.id),
+                  title: f.title || '未命名文件夹',
+                  emoticon: f.emoticon || '📁',
+                  items: items,
+                });
+              }
+            });
+            var ungrouped = state.tg.dialogs.filter(function (d) {
+              return !coveredIds[d.id] && matchesFilter(d);
+            });
+            if (ungrouped.length) {
+              sections.push({
+                id: '__UNGROUPED__',
+                title: '未归类群组与频道',
+                emoticon: '📂',
+                items: ungrouped,
+              });
+            }
+          } else {
+            var groupsOnly = state.tg.dialogs.filter(function (d) {
+              return (d.type === 'group' || d.type === 'supergroup') && matchesFilter(d);
+            });
+            var channelsOnly = state.tg.dialogs.filter(function (d) {
+              return d.type === 'channel' && matchesFilter(d);
+            });
+            if (groupsOnly.length) {
+              sections.push({ id: '__GROUPS__', title: '已加入的群组 / 超级群', emoticon: '👥', items: groupsOnly });
+            }
+            if (channelsOnly.length) {
+              sections.push({ id: '__CHANNELS__', title: '已订阅的频道', emoticon: '📢', items: channelsOnly });
+            }
+          }
+          return { sections: sections, hasQuery: Boolean(q) };
+        }
+
+        function getAllChatsScopeLabel() {
+          var tf = el('tg-dialog-type-filter') ? el('tg-dialog-type-filter').value : 'all';
+          if (tf === 'group') return '全部已加群组 / 超级群（我的聊天 · 全局搜索）';
+          if (tf === 'channel') return '全部已订阅频道（我的聊天 · 全局搜索）';
+          return '全部已加群组与频道（我的聊天 · 全局搜索）';
+        }
+
+        function renderTgDialogs() {
+          var box = el('tg-dialog-list');
+          box.innerHTML = '';
+
+          // Always show pinned top option: All Joined Groups & Channels ("我的聊天" global search)
+          var isAllSelected = state.tg.dialogScope === 'all_chats' || state.tg.selectedDialogId === '__ALL__';
+          var allBtn = document.createElement('button');
+          allBtn.type = 'button';
+          allBtn.className = isAllSelected
+            ? 'w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 bg-blue-50/90 dark:bg-blue-950/50 transition-colors'
+            : 'w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors';
+
+          var allLeft = document.createElement('div');
+          allLeft.className = 'min-w-0 flex-1';
+          var allTitle = document.createElement('div');
+          allTitle.className = isAllSelected
+            ? 'text-xs sm:text-sm font-semibold text-blue-700 dark:text-blue-300 truncate'
+            : 'text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 truncate';
+          allTitle.textContent = '🌐 ' + getAllChatsScopeLabel();
+          var allSub = document.createElement('div');
+          allSub.className = 'mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate';
+          allSub.textContent = '无需单选具体群组，直接从全部已加群组与频道中搜索下方标签';
+          allLeft.appendChild(allTitle);
+          allLeft.appendChild(allSub);
+
+          var allRight = document.createElement('span');
+          allRight.className = isAllSelected
+            ? 'shrink-0 text-xs font-semibold text-blue-600 dark:text-blue-400 whitespace-nowrap'
+            : 'shrink-0 text-xs text-slate-400 whitespace-nowrap';
+          allRight.textContent = isAllSelected ? '✓ 已选中' : '选择全局';
+
+          allBtn.appendChild(allLeft);
+          allBtn.appendChild(allRight);
+          allBtn.addEventListener('click', function () {
+            state.tg.dialogScope = 'all_chats';
+            state.tg.selectedDialogId = '__ALL__';
+            state.tg.selectedDialogTitle = getAllChatsScopeLabel();
+            state.tg.selectedFolderId = '';
+            state.tg.selectedFolderDialogIds = [];
+            el('tg-selected-dialog-info').textContent = state.tg.selectedDialogTitle;
+            renderTgDialogs();
+            updateTgPreview();
+          });
+          box.appendChild(allBtn);
+
+          if (!state.tg.isAuthorized) {
+            var emptyAuth = document.createElement('div');
+            emptyAuth.className = 'p-4 text-center text-xs text-slate-500 dark:text-slate-400';
+            emptyAuth.textContent = '请先点击上方「手机号登录」授权账号，即可在此自动加载你的 Telegram 群组文件夹（支持折叠与展开）。';
+            box.appendChild(emptyAuth);
+            return;
+          }
+
+          var built = buildTgFolderSections();
+          if (!built.sections.length) {
+            var emptyMatch = document.createElement('div');
+            emptyMatch.className = 'p-4 text-center text-xs text-slate-500 dark:text-slate-400';
+            emptyMatch.textContent = state.tg.dialogs.length ? '没有匹配当前筛选条件的群组或频道。' : '未读取到已加入的群组或频道。';
+            box.appendChild(emptyMatch);
+            return;
+          }
+
+          built.sections.forEach(function (sec) {
+            var isExpanded = built.hasQuery || Boolean(state.tg.expandedFolders[sec.id]);
+            var isFolderSelected = state.tg.dialogScope === 'folder' && state.tg.selectedFolderId === sec.id;
+
+            var secWrap = document.createElement('div');
+            secWrap.className = 'bg-white/60 dark:bg-slate-900/40';
+
+            var headerRow = document.createElement('div');
+            headerRow.className = isFolderSelected
+              ? 'w-full px-3.5 py-2.5 flex items-center justify-between gap-2 bg-blue-50/80 dark:bg-blue-950/40'
+              : 'w-full px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-slate-100/70 dark:hover:bg-slate-800/50 transition-colors';
+
+            var toggleBtn = document.createElement('button');
+            toggleBtn.type = 'button';
+            toggleBtn.className = 'flex items-center gap-2 min-w-0 flex-1 text-left';
+            toggleBtn.setAttribute('aria-expanded', String(isExpanded));
+
+            var chevron = document.createElement('span');
+            chevron.className = 'text-[10px] text-slate-400 w-3.5 text-center shrink-0 select-none';
+            chevron.textContent = isExpanded ? '▼' : '▶';
+
+            var folderIcon = document.createElement('span');
+            folderIcon.className = 'text-sm shrink-0';
+            folderIcon.textContent = sec.emoticon || '📁';
+
+            var folderTitle = document.createElement('span');
+            folderTitle.className = isFolderSelected
+              ? 'text-xs sm:text-sm font-semibold text-blue-700 dark:text-blue-300 truncate'
+              : 'text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 truncate';
+            folderTitle.textContent = sec.title;
+
+            var countBadge = document.createElement('span');
+            countBadge.className =
+              'px-1.5 py-0.5 text-[11px] font-mono tabular-nums rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0';
+            countBadge.textContent = String(sec.items.length);
+
+            toggleBtn.appendChild(chevron);
+            toggleBtn.appendChild(folderIcon);
+            toggleBtn.appendChild(folderTitle);
+            toggleBtn.appendChild(countBadge);
+            toggleBtn.addEventListener('click', function () {
+              state.tg.expandedFolders[sec.id] = !Boolean(state.tg.expandedFolders[sec.id]);
+              renderTgDialogs();
+            });
+
+            var selectFolderBtn = document.createElement('button');
+            selectFolderBtn.type = 'button';
+            selectFolderBtn.className = isFolderSelected
+              ? 'px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-blue-600 text-white shrink-0 whitespace-nowrap'
+              : 'px-2.5 py-1 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0 whitespace-nowrap';
+            selectFolderBtn.textContent = isFolderSelected ? '✓ 已选文件夹' : '搜此文件夹';
+            selectFolderBtn.addEventListener('click', function (e) {
+              e.stopPropagation();
+              state.tg.dialogScope = 'folder';
+              state.tg.selectedFolderId = sec.id;
+              state.tg.selectedFolderDialogIds = sec.items.map(function (d) {
+                return d.id;
+              });
+              state.tg.selectedDialogId = '__FOLDER__:' + sec.id;
+              state.tg.selectedDialogTitle = '文件夹「' + sec.title + '」（共 ' + sec.items.length + ' 个群组/频道）';
+              el('tg-selected-dialog-info').textContent = state.tg.selectedDialogTitle;
+              renderTgDialogs();
+              updateTgPreview();
+            });
+
+            headerRow.appendChild(toggleBtn);
+            headerRow.appendChild(selectFolderBtn);
+            secWrap.appendChild(headerRow);
+
+            if (isExpanded) {
+              var itemsWrap = document.createElement('div');
+              itemsWrap.className = 'divide-y divide-slate-200/60 dark:divide-slate-800/70 border-t border-slate-200/60 dark:border-slate-800/70 bg-slate-50/40 dark:bg-slate-950/30';
+
+              sec.items.forEach(function (d) {
+                var isSelected = state.tg.dialogScope === 'single' && state.tg.selectedDialogId === d.id;
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = isSelected
+                  ? 'w-full text-left pl-8 pr-3.5 py-2 flex items-center justify-between gap-3 bg-blue-50/90 dark:bg-blue-950/50 transition-colors'
+                  : 'w-full text-left pl-8 pr-3.5 py-2 flex items-center justify-between gap-3 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors';
+
+                var left = document.createElement('div');
+                left.className = 'min-w-0 flex-1';
+
+                var titleRow = document.createElement('div');
+                titleRow.className = 'flex items-center gap-2 min-w-0';
+
+                var typeBadge = document.createElement('span');
+                typeBadge.className =
+                  'px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0';
+                typeBadge.textContent = d.type === 'channel' ? '频道' : d.type === 'supergroup' ? '超级群' : '群组';
+
+                var titleEl = document.createElement('span');
+                titleEl.className = isSelected
+                  ? 'text-xs sm:text-sm font-semibold text-blue-700 dark:text-blue-300 truncate'
+                  : 'text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 truncate';
+                titleEl.textContent = d.title || '未命名群组';
+
+                titleRow.appendChild(typeBadge);
+                titleRow.appendChild(titleEl);
+                left.appendChild(titleRow);
+
+                var subEl = document.createElement('div');
+                subEl.className = 'mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate';
+                subEl.textContent = (d.username ? '@' + d.username + ' · ' : '') + 'ID: ' + d.id;
+                left.appendChild(subEl);
+
+                var right = document.createElement('div');
+                right.textContent = isSelected ? '✓ 已选中' : '选择';
+                right.className = isSelected
+                  ? 'shrink-0 text-xs font-semibold text-blue-600 dark:text-blue-400 whitespace-nowrap'
+                  : 'shrink-0 text-xs text-slate-400 whitespace-nowrap';
+
+                btn.appendChild(left);
+                btn.appendChild(right);
+                btn.addEventListener('click', function () {
+                  state.tg.dialogScope = 'single';
+                  state.tg.selectedDialogId = d.id;
+                  state.tg.selectedDialogTitle = d.title + (d.username ? ' (@' + d.username + ')' : '');
+                  state.tg.selectedFolderId = '';
+                  state.tg.selectedFolderDialogIds = [];
+                  el('tg-selected-dialog-info').textContent = state.tg.selectedDialogTitle;
+                  renderTgDialogs();
+                  updateTgPreview();
+                });
+                itemsWrap.appendChild(btn);
+              });
+
+              secWrap.appendChild(itemsWrap);
+            }
+
+            box.appendChild(secWrap);
+          });
+        }
+
+        function setTgSourceMode(sourceMode) {
+          var isDialog = sourceMode !== 'link';
+          state.tg.sourceMode = isDialog ? 'dialog' : 'link';
+          el('tg-panel-dialog').classList.toggle('hidden', !isDialog);
+          el('tg-panel-link').classList.toggle('hidden', isDialog);
+
+          var activeCls =
+            'px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm transition-colors whitespace-nowrap shrink-0';
+          var inactiveCls =
+            'px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0';
+
+          el('tg-src-btn-dialog').className = isDialog ? activeCls : inactiveCls;
+          el('tg-src-btn-link').className = !isDialog ? activeCls : inactiveCls;
+          el('tg-src-btn-dialog').setAttribute('aria-selected', String(isDialog));
+          el('tg-src-btn-link').setAttribute('aria-selected', String(!isDialog));
+          updateTgPreview();
+        }
+
+        function parseTgTagsList(raw) {
+          var unwrapped = (raw || '').trim();
+          if (unwrapped.startsWith('(') && unwrapped.endsWith(')')) {
+            unwrapped = unwrapped.slice(1, -1);
+          }
+          return unwrapped
+            .split(/[\s,，]+/)
+            .map(function (s) {
+              return s.trim();
+            })
+            .filter(function (s) {
+              return s && s.toUpperCase() !== 'OR' && s.toUpperCase() !== 'AND';
+            });
+        }
+
+        function updateTgPreview() {
+          var targetNode = el('preview-tg-target');
+          var filterNode = el('preview-tg-filter');
+          if (!targetNode || !filterNode) return;
+
+          if (state.tg.sourceMode === 'dialog') {
+            if (state.tg.dialogScope === 'all_chats' || state.tg.selectedDialogId === '__ALL__') {
+              var allLabel = getAllChatsScopeLabel();
+              state.tg.selectedDialogTitle = allLabel;
+              el('tg-selected-dialog-info').textContent = allLabel;
+              targetNode.textContent = allLabel;
+            } else {
+              targetNode.textContent = state.tg.selectedDialogId
+                ? state.tg.selectedDialogTitle || state.tg.selectedDialogId
+                : '（请在上方选择「全部已加群组」或展开文件夹选择具体群组）';
+            }
+          } else {
+            var linkVal = el('tg-chat-link').value.trim();
+            targetNode.textContent = linkVal || '（请粘贴 t.me/... 链接、@用户名或群组 ID）';
+          }
+
+          var mediaVal = el('tg-media-type').value;
+          var mediaLabel = mediaVal === 'photos' ? '仅下载照片' : mediaVal === 'videos' ? '仅下载视频' : '全部媒体（照片 + 视频）';
+          var tags = parseTgTagsList(el('tg-tags-input').value);
+          var logicLabel = el('tg-opt-tag-or').checked ? 'OR 任一匹配' : 'AND 同时包含';
+          var tagText = tags.length ? tags.join(', ') + ' (' + logicLabel + ')' : '不限标签';
+          var limitVal = el('tg-message-limit').value || '200';
+          var limitText = limitVal === '0' ? '不限数量（全部命中）' : '最多 ' + limitVal + ' 条';
+          var searchModeText = tags.length
+            ? state.tg.sourceMode === 'dialog' && (state.tg.dialogScope === 'all_chats' || state.tg.selectedDialogId === '__ALL__')
+              ? '我的聊天全局直搜'
+              : '群内直搜（看此聊天）'
+            : '按最新媒体拉取';
+          filterNode.textContent = mediaLabel + ' · ' + tagText + ' · ' + searchModeText + ' · ' + limitText;
+        }
+
+        el('tg-src-btn-dialog').addEventListener('click', function () {
+          setTgSourceMode('dialog');
+        });
+        el('tg-src-btn-link').addEventListener('click', function () {
+          setTgSourceMode('link');
+        });
+        el('tg-dialog-search').addEventListener('input', renderTgDialogs);
+        el('tg-dialog-type-filter').addEventListener('change', function () {
+          renderTgDialogs();
+          updateTgPreview();
+        });
+        el('btn-tg-expand-all-folders').addEventListener('click', function () {
+          var built = buildTgFolderSections();
+          built.sections.forEach(function (sec) {
+            state.tg.expandedFolders[sec.id] = true;
+          });
+          renderTgDialogs();
+        });
+        el('btn-tg-collapse-all-folders').addEventListener('click', function () {
+          state.tg.expandedFolders = {};
+          renderTgDialogs();
+        });
+        el('tg-chat-link').addEventListener('input', updateTgPreview);
+        el('tg-tags-input').addEventListener('input', function () {
+          renderTgTagSuggestions();
+          updateTgPreview();
+        });
+        el('tg-opt-tag-or').addEventListener('change', function () {
+          reformatKeywordTokensByOrModeFor(TG_SUGGEST_CFG);
+          updateTgPreview();
+        });
+        el('tg-media-type').addEventListener('change', updateTgPreview);
+        el('tg-message-limit').addEventListener('change', updateTgPreview);
+        el('btn-tg-clear-tags').addEventListener('click', function () {
+          el('tg-tags-input').value = '';
+          renderTgTagSuggestions();
+          updateTgPreview();
+        });
+
+        // ---------------- Confined Downloads Browser Modal ----------------
+        function formatBytes(bytes) {
+          var n = Number(bytes || 0);
+          if (n < 1024) return n + ' B';
+          if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+          return (n / (1024 * 1024)).toFixed(2) + ' MB';
+        }
+
+        async function loadDownloadedFiles() {
+          var box = el('downloads-file-list');
+          box.innerHTML = '';
+          var loading = document.createElement('div');
+          loading.className = 'p-6 text-center text-xs text-slate-500 dark:text-slate-400';
+          loading.textContent = '正在读取已下载文件...';
+          box.appendChild(loading);
+
+          try {
+            var res = await apiJson('/api/downloads/list');
+            var files = Array.isArray(res.files) ? res.files : [];
+            box.innerHTML = '';
+            if (!files.length) {
+              var empty = document.createElement('div');
+              empty.className = 'p-6 text-center text-xs text-slate-500 dark:text-slate-400';
+              empty.textContent = '当前下载区暂无文件。完成下载任务后，所有媒体和文案文件都会展示在这里。';
+              box.appendChild(empty);
+              return;
+            }
+            var kindLabels = { image: '照片', video: '视频', text: '文案', json: 'JSON', other: '文件' };
+            files.forEach(function (f) {
+              var row = document.createElement('div');
+              row.className = 'px-4 py-2.5 flex items-center justify-between gap-3 text-xs';
+
+              var info = document.createElement('div');
+              info.className = 'min-w-0 flex-1 flex items-center gap-2';
+
+              var badge = document.createElement('span');
+              badge.className =
+                'px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0';
+              badge.textContent = kindLabels[f.kind] || '文件';
+
+              var pathSpan = document.createElement('span');
+              pathSpan.className = 'font-mono text-slate-800 dark:text-slate-200 truncate';
+              pathSpan.textContent = f.relPath || f.name;
+              pathSpan.title = f.relPath || f.name;
+
+              info.appendChild(badge);
+              info.appendChild(pathSpan);
+
+              var right = document.createElement('div');
+              right.className = 'flex items-center gap-3 shrink-0';
+
+              var sizeSpan = document.createElement('span');
+              sizeSpan.className = 'font-mono tabular-nums text-slate-500 dark:text-slate-400';
+              sizeSpan.textContent = formatBytes(f.size);
+
+              var dlLink = document.createElement('a');
+              dlLink.href = '/api/downloads/file?path=' + encodeURIComponent(f.relPath);
+              dlLink.setAttribute('download', f.name || 'download');
+              dlLink.className =
+                'px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 font-medium whitespace-nowrap';
+              dlLink.textContent = '下载';
+
+              right.appendChild(sizeSpan);
+              right.appendChild(dlLink);
+
+              row.appendChild(info);
+              row.appendChild(right);
+              box.appendChild(row);
+            });
+          } catch (err) {
+            box.innerHTML = '';
+            var errDiv = document.createElement('div');
+            errDiv.className = 'p-6 text-center text-xs text-rose-600 dark:text-rose-400';
+            errDiv.textContent = formatApiError(err, '读取文件列表失败');
+            box.appendChild(errDiv);
+          }
+        }
+
+        function openDownloadsModal() {
+          el('downloads-modal').classList.remove('hidden');
+          loadDownloadedFiles();
+        }
+        function closeDownloadsModal() {
+          el('downloads-modal').classList.add('hidden');
+        }
+
+        el('btn-view-downloads').addEventListener('click', openDownloadsModal);
+        el('btn-refresh-downloads').addEventListener('click', loadDownloadedFiles);
+        el('btn-close-downloads').addEventListener('click', closeDownloadsModal);
+        el('downloads-modal').addEventListener('click', function (e) {
+          if (e.target === el('downloads-modal')) closeDownloadsModal();
+        });
+
+        // ---------------- Global Deduplication Ledger Modal ----------------
+        var clearHistoryConfirm = false;
+        var clearHistoryTimer = null;
+        var historySearchTimer = null;
+
+        function resetClearHistoryBtn() {
+          clearHistoryConfirm = false;
+          if (clearHistoryTimer) {
+            clearTimeout(clearHistoryTimer);
+            clearHistoryTimer = null;
+          }
+          var btn = el('btn-clear-history');
+          if (btn) {
+            btn.innerHTML = '<i data-lucide="trash-2" class="w-3.5 h-3.5"></i><span>清空全部</span>';
+            btn.classList.remove('bg-rose-600', 'text-white', 'border-rose-600');
+            btn.classList.add('bg-rose-50', 'dark:bg-rose-950/40', 'text-rose-700', 'dark:text-rose-300', 'border-rose-200', 'dark:border-rose-800');
+            refreshIcons();
+          }
+        }
+
+        function setHistoryBadgeCount(total) {
+          if (typeof total === 'number' && !isNaN(total)) {
+            if (el('history-count-badge')) el('history-count-badge').textContent = String(total);
+            if (el('history-modal-count')) el('history-modal-count').textContent = String(total);
+          }
+        }
+
+        async function refreshHistoryCount() {
+          if (!state.backendAvailable) return;
+          try {
+            var res = await apiJson('/api/history');
+            if (res && typeof res.total === 'number') {
+              setHistoryBadgeCount(res.total);
+            }
+          } catch (e) {}
+        }
+
+        async function loadHistoryList() {
+          var box = el('history-list');
+          if (!box) return;
+          box.innerHTML = '';
+          var loading = document.createElement('div');
+          loading.className = 'p-6 text-center text-xs text-slate-500 dark:text-slate-400';
+          loading.textContent = '正在读取全局去重记录...';
+          box.appendChild(loading);
+
+          var q = (el('history-search-input') ? el('history-search-input').value : '').trim();
+          try {
+            var url = '/api/history' + (q ? '?q=' + encodeURIComponent(q) : '');
+            var res = await apiJson(url);
+            var total = typeof res.total === 'number' ? res.total : 0;
+            setHistoryBadgeCount(total);
+            var entries = Array.isArray(res.entries) ? res.entries : [];
+            box.innerHTML = '';
+            if (!entries.length) {
+              var empty = document.createElement('div');
+              empty.className = 'p-6 text-center text-xs text-slate-500 dark:text-slate-400';
+              empty.textContent = q
+                ? '没有匹配该搜索条件的去重记录。'
+                : '当前去重文本暂无记录。下载任意媒体文件后，会自动记录文件名、ID 与来源链接。';
+              box.appendChild(empty);
+              return;
+            }
+
+            entries.forEach(function (item) {
+              var row = document.createElement('div');
+              row.className = 'px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-slate-100/70 dark:hover:bg-slate-900/60';
+
+              var left = document.createElement('div');
+              left.className = 'min-w-0 flex-1 space-y-1';
+
+              var topLine = document.createElement('div');
+              topLine.className = 'flex flex-wrap items-center gap-2';
+
+              var pid = String(item.platformId || '');
+              var badge = document.createElement('span');
+              var isTg = pid.indexOf('tg:') === 0;
+              badge.className = isTg
+                ? 'px-1.5 py-0.5 text-[10px] font-medium rounded bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 shrink-0'
+                : 'px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0';
+              badge.textContent = isTg ? 'TG' : pid.indexOf('x:') === 0 ? 'X' : '记录';
+
+              var fnameSpan = document.createElement('span');
+              fnameSpan.className = 'font-mono font-medium text-slate-800 dark:text-slate-200 truncate max-w-full';
+              fnameSpan.textContent = item.filename || '(无文件名)';
+              fnameSpan.title = item.filename || '';
+
+              if (pid) {
+                var idSpan = document.createElement('span');
+                idSpan.className = 'font-mono text-[11px] text-slate-500 dark:text-slate-400';
+                idSpan.textContent = pid;
+                topLine.appendChild(badge);
+                topLine.appendChild(fnameSpan);
+                topLine.appendChild(idSpan);
+              } else {
+                topLine.appendChild(badge);
+                topLine.appendChild(fnameSpan);
+              }
+
+              var subLine = document.createElement('div');
+              subLine.className = 'flex flex-wrap items-center gap-2.5 text-[11px] text-slate-500 dark:text-slate-400';
+
+              if (item.url && /^https?:\/\//i.test(item.url)) {
+                var linkBtn = document.createElement('button');
+                linkBtn.type = 'button';
+                linkBtn.className = 'text-blue-600 dark:text-blue-400 hover:underline truncate max-w-[360px] text-left';
+                linkBtn.textContent = item.url;
+                linkBtn.title = item.url;
+                linkBtn.addEventListener('click', function () {
+                  openExternalSafe(item.url);
+                });
+                subLine.appendChild(linkBtn);
+              }
+              if (item.timestamp) {
+                var tsSpan = document.createElement('span');
+                tsSpan.className = 'font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0';
+                tsSpan.textContent = item.timestamp;
+                subLine.appendChild(tsSpan);
+              }
+
+              left.appendChild(topLine);
+              left.appendChild(subLine);
+
+              var delBtn = document.createElement('button');
+              delBtn.type = 'button';
+              delBtn.className =
+                'px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-800/80 bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 font-medium whitespace-nowrap shrink-0 transition-colors';
+              delBtn.textContent = '移除';
+              delBtn.addEventListener('click', async function () {
+                delBtn.disabled = true;
+                delBtn.textContent = '移除中...';
+                try {
+                  var delRes = await apiJson('/api/history/delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ lineIndex: item.lineIndex, raw: item.raw }),
+                  });
+                  if (delRes && typeof delRes.total === 'number') {
+                    setHistoryBadgeCount(delRes.total);
+                  }
+                  await loadHistoryList();
+                } catch (err) {
+                  delBtn.disabled = false;
+                  delBtn.textContent = '移除';
+                  appendLocalLog(formatApiError(err, '移除去重记录失败'), 'error');
+                }
+              });
+
+              row.appendChild(left);
+              row.appendChild(delBtn);
+              box.appendChild(row);
+            });
+          } catch (err) {
+            box.innerHTML = '';
+            var errDiv = document.createElement('div');
+            errDiv.className = 'p-6 text-center text-xs text-rose-600 dark:text-rose-400';
+            errDiv.textContent = formatApiError(err, '读取全局去重记录失败');
+            box.appendChild(errDiv);
+          }
+        }
+
+        function openHistoryModal() {
+          resetClearHistoryBtn();
+          el('history-modal').classList.remove('hidden');
+          loadHistoryList();
+        }
+        function closeHistoryModal() {
+          resetClearHistoryBtn();
+          el('history-modal').classList.add('hidden');
+        }
+
+        el('btn-manage-history').addEventListener('click', openHistoryModal);
+        el('btn-refresh-history').addEventListener('click', loadHistoryList);
+        el('btn-close-history-modal').addEventListener('click', closeHistoryModal);
+        el('history-modal').addEventListener('click', function (e) {
+          if (e.target === el('history-modal')) closeHistoryModal();
+        });
+        el('history-search-input').addEventListener('input', function () {
+          if (historySearchTimer) clearTimeout(historySearchTimer);
+          historySearchTimer = setTimeout(loadHistoryList, 200);
+        });
+        el('btn-clear-history').addEventListener('click', async function () {
+          var btn = el('btn-clear-history');
+          if (!clearHistoryConfirm) {
+            clearHistoryConfirm = true;
+            btn.innerHTML = '<i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i><span>再次点击确认清空</span>';
+            btn.classList.remove('bg-rose-50', 'dark:bg-rose-950/40', 'text-rose-700', 'dark:text-rose-300', 'border-rose-200', 'dark:border-rose-800');
+            btn.classList.add('bg-rose-600', 'text-white', 'border-rose-600');
+            refreshIcons();
+            clearHistoryTimer = setTimeout(resetClearHistoryBtn, 4000);
+            return;
+          }
+          resetClearHistoryBtn();
+          try {
+            await apiJson('/api/history/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ clearAll: true }),
+            });
+            setHistoryBadgeCount(0);
+            await loadHistoryList();
+            appendLocalLog('已清空全局去重记录 downloaded_history.txt。', 'info');
+          } catch (err) {
+            appendLocalLog(formatApiError(err, '清空去重记录失败'), 'error');
+          }
+        });
+
+        el('btn-open-history-file').addEventListener('click', async function () {
+          var msgEl = el('history-inline-msg');
+          if (!state.backendAvailable) {
+            appendLocalLog('界面预览模式：请在启动本地服务后点击打开全局去重文本。', 'warn');
+            return;
+          }
+          try {
+            var res = await apiJson('/api/history/open', { method: 'POST' });
+            var msg = (res && res.message) || '已就绪';
+            if (msgEl) {
+              msgEl.textContent = msg;
+              msgEl.classList.remove('hidden');
+              setTimeout(function () {
+                msgEl.classList.add('hidden');
+              }, 4500);
+            }
+            if (res && !res.opened) {
+              openHistoryModal();
+            }
+          } catch (err) {
+            appendLocalLog(formatApiError(err, '打开去重文本失败'), 'error');
           }
         });
 
@@ -2639,7 +4621,7 @@
             setRadioValue('folder_mode', 'flat');
             setRadioValue('caption_mode', 'txt');
             el('opt-use-archive').checked = true;
-            el('adv-media-type').value = 'all';
+            syncXMediaControlsFromTab();
             renderKeywordSuggestions();
             updateSearchPreview();
             if (state.autoSyncSearch) syncSearchToXNow(false);
@@ -2650,7 +4632,7 @@
             setRadioValue('caption_mode', 'txt');
             el('opt-use-archive').checked = true;
             el('links-media').value = 'filter:images';
-            el('adv-media-type').value = 'all';
+            syncXMediaControlsFromTab();
             updateLinksPreview();
             el('input-single-url').focus();
             if (el('input-single-url').value.trim()) {
@@ -2661,8 +4643,7 @@
             el('search-media').value = 'filter:videos';
             el('search-exclude-replies').checked = true;
             el('search-exclude-retweets').checked = true;
-            el('adv-videos').checked = true;
-            el('adv-media-type').value = 'videos';
+            syncXMediaControlsFromTab();
             updateSearchPreview();
             if (state.autoSyncSearch) syncSearchToXNow(false);
           }
@@ -2704,6 +4685,7 @@
             lang: buildLangQueryExpr(),
             langs: getSelectedLangs('search-lang-opt'),
             media_filter: el('search-media').value,
+            search_tab: getSearchTab(),
             exclude_replies: el('search-exclude-replies').checked,
             exclude_retweets: el('search-exclude-retweets').checked,
             urls: urls,
@@ -2790,18 +4772,36 @@
           info: 'text-slate-200',
         };
 
-        function extractXLinksFromText(text) {
+        function extractLinksFromText(text) {
           if (!text) return [];
           var found = [];
           var seen = {};
           var seenTweetIds = {};
-          var urlRegex = /https?:\/\/(?:x\.com|twitter\.com)\/[^\s"'<>]+/gi;
+
+          var tgRegex = /https?:\/\/(?:t\.me|telegram\.me)\/[^\s"'<>]+/gi;
           var match;
+          while ((match = tgRegex.exec(text)) !== null) {
+            var cleanTg = match[0].replace(/[),.;]+$/, '');
+            if (!seen[cleanTg]) {
+              seen[cleanTg] = true;
+              found.push({
+                url: cleanTg,
+                platform: 'telegram',
+                label: cleanTg.replace(/^https?:\/\/(?:t\.me|telegram\.me)\//i, 't.me/'),
+              });
+            }
+          }
+
+          var urlRegex = /https?:\/\/(?:x\.com|twitter\.com)\/[^\s"'<>]+/gi;
           while ((match = urlRegex.exec(text)) !== null) {
             var cleanUrl = match[0].replace(/[),.;]+$/, '');
             if (!seen[cleanUrl]) {
               seen[cleanUrl] = true;
-              found.push({ url: cleanUrl, label: cleanUrl.replace(/^https?:\/\/(x|twitter)\.com\//i, '') });
+              found.push({
+                url: cleanUrl,
+                platform: 'x',
+                label: cleanUrl.replace(/^https?:\/\/(x|twitter)\.com\//i, ''),
+              });
               var statusMatch = cleanUrl.match(/\/status\/(\d{15,20})/);
               if (statusMatch) seenTweetIds[statusMatch[1]] = true;
             }
@@ -2815,10 +4815,18 @@
             if (!seen[tweetUrl]) {
               seen[tweetUrl] = true;
               seenTweetIds[tid] = true;
-              found.push({ url: tweetUrl, label: '推文 #' + tid });
+              found.push({ url: tweetUrl, platform: 'x', label: '推文 #' + tid });
             }
           }
           return found;
+        }
+
+        function openCapturedTargetLink(item) {
+          if (item && (item.platform === 'telegram' || /:\/\/(?:t\.me|telegram\.me)\//i.test(item.url))) {
+            openExternalSafe(item.url);
+            return;
+          }
+          openInXBrowser(item.url);
         }
 
         function addCapturedLinks(links) {
@@ -2852,12 +4860,15 @@
           var bar = el('captured-links-bar');
           var list = el('captured-links-list');
           list.innerHTML = '';
-          if (!state.capturedLinks.length) {
+          var visibleLinks = state.capturedLinks.filter(function (item) {
+            return (item.platform || 'x') === state.platform;
+          });
+          if (!visibleLinks.length) {
             bar.classList.add('hidden');
             return;
           }
           bar.classList.remove('hidden');
-          state.capturedLinks.forEach(function (item) {
+          visibleLinks.forEach(function (item) {
             var btn = document.createElement('button');
             btn.type = 'button';
             btn.className =
@@ -2865,7 +4876,7 @@
             btn.title = item.url;
             btn.textContent = '↗ ' + item.label;
             btn.addEventListener('click', function () {
-              openInXBrowser(item.url);
+              openCapturedTargetLink(item);
             });
             list.appendChild(btn);
           });
@@ -2889,17 +4900,17 @@
             row.appendChild(textSpan);
 
             if (entry.level !== 'cmd') {
-              var links = extractXLinksFromText(entry.text);
+              var links = extractLinksFromText(entry.text);
               if (links.length) {
                 addCapturedLinks(links);
                 var jumpBtn = document.createElement('button');
                 jumpBtn.type = 'button';
                 jumpBtn.className =
                   'shrink-0 px-2 py-0.5 text-[11px] rounded border border-sky-700/60 bg-sky-950/70 text-sky-300 hover:bg-sky-900/80 transition-colors whitespace-nowrap';
-                jumpBtn.textContent = '↗ 原推';
+                jumpBtn.textContent = links[0].platform === 'telegram' ? '↗ 消息' : '↗ 原推';
                 jumpBtn.title = links[0].url;
                 jumpBtn.addEventListener('click', function () {
-                  openInXBrowser(links[0].url);
+                  openCapturedTargetLink(links[0]);
                 });
                 row.appendChild(jumpBtn);
               }
@@ -2932,11 +4943,22 @@
             el('stat-skipped').textContent = String(data.stats.skipped || 0);
             el('stat-errors').textContent = String(data.stats.errors || 0);
             updateStatusText(data.status);
+            if (data.status === 'running' && data.platform && data.platform !== state.platform) {
+              el('stat-status').textContent =
+                '运行中 (' + (data.platform === 'telegram' ? 'Telegram' : 'X') + ')...';
+            }
 
+            var prevRunning = state.running;
             if (data.status === 'running') {
               setRunningUI(true);
             } else {
               setRunningUI(false);
+              if (prevRunning) {
+                refreshHistoryCount();
+                if (el('history-modal') && !el('history-modal').classList.contains('hidden')) {
+                  loadHistoryList();
+                }
+              }
               if (state.pollTimer) {
                 clearInterval(state.pollTimer);
                 state.pollTimer = null;
@@ -2950,7 +4972,82 @@
           state.pollTimer = setInterval(pollStatus, 500);
         }
 
+        function collectTelegramPayload(simulate) {
+          var tgFnameChoice = el('tg-filename-select').value;
+          var tgFilenameTemplate =
+            tgFnameChoice === 'custom'
+              ? el('tg-filename-custom').value.trim() || '{msg_id}_{num}.{extension}'
+              : tgFnameChoice;
+          var folderRadio = getRadioValue('folder_mode', 'flat');
+
+          return {
+            source_mode: state.tg.sourceMode,
+            dialog_scope: state.tg.dialogScope || 'all_chats',
+            dialog_id: state.tg.selectedDialogId,
+            dialog_title: state.tg.selectedDialogTitle,
+            folder_id: state.tg.selectedFolderId,
+            folder_title: state.tg.selectedDialogTitle,
+            folder_dialog_ids: state.tg.selectedFolderDialogIds || [],
+            type_filter: el('tg-dialog-type-filter').value || 'all',
+            chat_link: el('tg-chat-link').value.trim(),
+            tags_input: el('tg-tags-input').value.trim(),
+            tag_logic: el('tg-opt-tag-or').checked ? 'or' : 'and',
+            media_type: el('tg-media-type').value,
+            message_limit: (function () {
+              var parsedLimit = parseInt(el('tg-message-limit').value, 10);
+              return Number.isFinite(parsedLimit) && parsedLimit >= 0 ? parsedLimit : 200;
+            })(),
+            output_dir: el('input-output-dir').value.trim() || './downloads',
+            folder_mode: folderRadio === 'author' ? 'chat' : 'flat',
+            caption_mode: getRadioValue('caption_mode', 'txt'),
+            use_archive: el('opt-use-archive').checked,
+            skip_existing_by_name: el('opt-skip-by-name').checked,
+            filename_template: tgFilenameTemplate,
+            simulate: Boolean(simulate),
+          };
+        }
+
         async function launchTask(simulate) {
+          if (state.platform === 'telegram') {
+            var tgPayload = collectTelegramPayload(simulate);
+            if (tgPayload.source_mode === 'link' && !tgPayload.chat_link) {
+              appendLocalLog('请先输入 Telegram 群组/频道链接、@用户名或 Chat ID。', 'warn');
+              el('tg-chat-link').focus();
+              return;
+            }
+            if (tgPayload.source_mode === 'dialog' && tgPayload.dialog_scope === 'single' && !tgPayload.dialog_id && !simulate) {
+              appendLocalLog('请先登录并选择「全部已加群组」或折叠文件夹中的具体群组。', 'warn');
+              return;
+            }
+            if (!state.backendChecked) {
+              await loadHealth();
+            }
+            if (!state.backendAvailable) {
+              appendLocalLog('未连接到本地后端服务，无法发起 Telegram 任务。', 'warn');
+              return;
+            }
+            el('log-console').innerHTML = '';
+            state.logOffset = 0;
+            state.capturedLinks = [];
+            renderCapturedLinksBar();
+            setRunningUI(true);
+            updateStatusText('running');
+            try {
+              await apiJson('/api/tg/run', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(tgPayload),
+              });
+              await pollStatus();
+              startPolling();
+            } catch (err) {
+              setRunningUI(false);
+              updateStatusText('error');
+              appendLocalLog(formatApiError(err, '启动 Telegram 任务失败'), 'error');
+            }
+            return;
+          }
+
           var payload = collectPayload(simulate);
           if (payload.mode === 'search' && !buildSearchQueryParts()) {
             appendLocalLog('请至少填写一个关键词、作者或筛选条件后再执行。', 'warn');
@@ -2972,10 +5069,10 @@
             var targetDesc =
               payload.mode === 'search' ? el('preview-search-url').textContent : payload.urls.join(', ');
             appendLocalLog(
-              '预览模式校验通过（' + (simulate ? '试运行 -s' : '下载任务') + '），目标：' + targetDesc,
+              '参数校验通过（' + (simulate ? '试运行 -s' : '下载任务') + '），目标：' + targetDesc,
               'simulate'
             );
-            appendLocalLog('请通过 Windows 双击 启动.bat 运行本地后端以调用 gallery-dl.exe。', 'warn');
+            appendLocalLog('当前未连接到控制台后端服务，请确认服务正在运行后再试。', 'warn');
             return;
           }
 
@@ -3010,11 +5107,17 @@
 
         el('btn-primary-action').addEventListener('click', async function () {
           if (state.running) {
+            var btn = el('btn-primary-action');
+            var lbl = el('label-primary-action');
+            btn.disabled = true;
+            if (lbl) lbl.textContent = '正在停止...';
             try {
               await apiJson('/api/stop', { method: 'POST' });
               await pollStatus();
             } catch (err) {
               appendLocalLog(formatApiError(err, '停止任务失败'), 'error');
+            } finally {
+              btn.disabled = false;
             }
             return;
           }
@@ -3054,10 +5157,21 @@
         // Initial setup
         updateLangSummary('search-lang-opt', 'search-lang-summary');
         updateLangSummary('links-lang-opt', 'links-lang-summary');
+        syncXMediaControlsFromTab();
+        updateXLimitChipUI();
         renderKeywordSuggestions();
         renderLinksKeywordSuggestions();
+        renderTgTagSuggestions();
+        renderTgDialogs();
+        updateTgPreview();
         updateLinksPreview();
         state.lastAutoSyncedUrl = updateSearchPreview() || '';
+        try {
+          var savedPlatform = localStorage.getItem('gdl_active_platform');
+          setPlatform(savedPlatform === 'telegram' ? 'telegram' : 'x');
+        } catch (e) {
+          setPlatform('x');
+        }
         refreshIcons();
         probeExtensionBridge();
         setInterval(function () {
@@ -3065,6 +5179,15 @@
             probeExtensionBridge();
           }
         }, 3000);
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape') {
+            closeSettingsModal();
+            closeExtensionGuide();
+            closeTgLoginModal();
+            closeDownloadsModal();
+            closeHistoryModal();
+          }
+        });
         loadHealth();
         pollStatus();
       })();
