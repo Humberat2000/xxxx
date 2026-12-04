@@ -1,9 +1,10 @@
 import express, { type Request, type Response } from 'express';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { formatTimeNow, TaskManager, type LogEntry, type TaskStats } from './task_manager.ts';
 import {
   deleteHistoryEntry,
@@ -41,6 +42,7 @@ const DEFAULT_SIZES = ['orig', '4096x4096', 'large', 'medium'];
 interface UserSettings {
   auth_token: string;
   proxy: string;
+  proxy_mode: 'auto' | 'manual';
 }
 
 interface RunTaskPayload {
@@ -53,6 +55,7 @@ interface RunTaskPayload {
   search_tab?: 'top' | 'live' | 'media' | 'list';
   exclude_replies?: boolean;
   exclude_retweets?: boolean;
+  exclude_videos?: boolean;
   urls?: string[];
   batch_mode?: boolean;
   links_keyword?: string;
@@ -97,27 +100,40 @@ function loadLocalUserSettings(): UserSettings {
   if (!IS_CLOUD_SANDBOX && fs.existsSync(SETTINGS_FILE)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8')) as Partial<UserSettings>;
+      const rawMode = String(parsed.proxy_mode || '').trim().toLowerCase();
       return {
         auth_token: String(parsed.auth_token || '').trim(),
         proxy: String(parsed.proxy || '').trim(),
+        proxy_mode: rawMode === 'manual' ? 'manual' : 'auto',
       };
     } catch {
       // ignore malformed settings file
     }
   }
-  return { auth_token: '', proxy: '' };
+  return { auth_token: '', proxy: '', proxy_mode: 'auto' };
 }
 
 function saveLocalUserSettings(next: UserSettings): void {
   if (IS_CLOUD_SANDBOX) return;
   try {
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(next, null, 2), 'utf-8');
+    const payload: UserSettings = {
+      auth_token: String(next.auth_token || '').trim(),
+      proxy: String(next.proxy || '').trim(),
+      proxy_mode: next.proxy_mode === 'manual' ? 'manual' : 'auto',
+    };
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(payload, null, 2), 'utf-8');
   } catch {
     // ignore write error
   }
 }
 
 let userSettings: UserSettings = loadLocalUserSettings();
+
+const proxySyncState = {
+  auto_synced: false,
+  last_sync_at: '',
+  detail: '',
+};
 
 const xBrowserState = {
   mode: 'split_windows' as 'split_windows' | 'dual_tabs',
@@ -144,6 +160,167 @@ function normalizeProxyUrl(proxy: string): string {
   }
   return normalized;
 }
+
+interface SystemProxyProbeResult {
+  enabled: boolean;
+  proxy: string;
+  detail: string;
+}
+
+function parseWindowsProxyServer(rawServer: string): string {
+  const raw = (rawServer || '').trim();
+  if (!raw) return '';
+  if (raw.includes('=')) {
+    const parts = new Map<string, string>();
+    for (const item of raw.split(';')) {
+      const eqIdx = item.indexOf('=');
+      if (eqIdx === -1) continue;
+      const key = item.slice(0, eqIdx).trim().toLowerCase();
+      const val = item.slice(eqIdx + 1).trim();
+      if (key && val) parts.set(key, val);
+    }
+    let chosenKey = '';
+    let chosenVal = '';
+    for (const pref of ['https', 'http', 'socks', 'socks5', 'socks4']) {
+      if (parts.has(pref)) {
+        chosenKey = pref;
+        chosenVal = parts.get(pref) || '';
+        break;
+      }
+    }
+    if (!chosenVal && parts.size > 0) {
+      const first = parts.entries().next().value as [string, string];
+      chosenKey = first[0];
+      chosenVal = first[1];
+    }
+    if (chosenVal) {
+      if (!chosenVal.includes('://') && chosenKey.startsWith('socks')) {
+        const scheme = chosenKey === 'socks4' ? 'socks4' : 'socks5';
+        chosenVal = `${scheme}://${chosenVal}`;
+      }
+      return normalizeProxyUrl(chosenVal);
+    }
+  }
+  return normalizeProxyUrl(raw);
+}
+
+let systemProxyCache: { checkedAt: number; result: SystemProxyProbeResult } | null = null;
+
+function readSystemProxy(force = false): SystemProxyProbeResult {
+  const now = Date.now();
+  if (!force && systemProxyCache && now - systemProxyCache.checkedAt < 5000) {
+    return systemProxyCache.result;
+  }
+
+  let result: SystemProxyProbeResult | null = null;
+  if (process.platform === 'win32') {
+    try {
+      const regOut = execFileSync(
+        'reg',
+        ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+        { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] },
+      );
+      const enabledMatch = regOut.match(/ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/i);
+      const serverMatch = regOut.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+      if (enabledMatch && parseInt(enabledMatch[1], 16) === 1 && serverMatch) {
+        const normalized = parseWindowsProxyServer(serverMatch[1]);
+        if (normalized) {
+          result = { enabled: true, proxy: normalized, detail: `已读取 Windows 系统代理: ${normalized}` };
+        }
+      }
+      if (!result) {
+        result = { enabled: false, proxy: '', detail: 'Windows 系统代理当前未开启' };
+      }
+    } catch {
+      // fall through to env vars
+    }
+  }
+
+  if (!result) {
+    const envProxy =
+      process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '';
+    if (envProxy.trim()) {
+      try {
+        const normalized = normalizeProxyUrl(envProxy);
+        result = { enabled: true, proxy: normalized, detail: `已读取环境代理: ${normalized}` };
+      } catch {
+        // ignore invalid env proxy
+      }
+    }
+  }
+
+  if (!result) {
+    result = {
+      enabled: false,
+      proxy: '',
+      detail: '未检测到开启的系统代理，请手动填写（如 http://127.0.0.1:7890）',
+    };
+  }
+
+  systemProxyCache = { checkedAt: now, result };
+  return result;
+}
+
+function autoSyncSystemProxy(opts: { forceProbe?: boolean; forceEnableAuto?: boolean } = {}): {
+  enabled: boolean;
+  synced: boolean;
+  proxy: string;
+  detail: string;
+} {
+  const { forceProbe = false, forceEnableAuto = false } = opts;
+  if (forceEnableAuto) {
+    userSettings = { ...userSettings, proxy_mode: 'auto' };
+  }
+
+  if (userSettings.proxy_mode === 'manual') {
+    proxySyncState.auto_synced = false;
+    proxySyncState.detail = '当前使用手动设置的代理地址';
+    return {
+      enabled: false,
+      synced: false,
+      proxy: userSettings.proxy,
+      detail: proxySyncState.detail,
+    };
+  }
+
+  const detected = readSystemProxy(forceProbe || forceEnableAuto);
+  if (detected.enabled && detected.proxy) {
+    const changed = userSettings.proxy !== detected.proxy || userSettings.proxy_mode !== 'auto';
+    userSettings = {
+      ...userSettings,
+      proxy: detected.proxy,
+      proxy_mode: 'auto',
+    };
+    if (changed || forceEnableAuto) {
+      saveLocalUserSettings(userSettings);
+    }
+    proxySyncState.auto_synced = true;
+    if (changed || !proxySyncState.last_sync_at) {
+      proxySyncState.last_sync_at = formatTimeNow();
+    }
+    proxySyncState.detail = detected.detail;
+    return {
+      enabled: true,
+      synced: true,
+      proxy: detected.proxy,
+      detail: detected.detail,
+    };
+  }
+
+  if (forceEnableAuto) {
+    saveLocalUserSettings(userSettings);
+  }
+  proxySyncState.auto_synced = false;
+  proxySyncState.detail = detected.detail;
+  return {
+    enabled: false,
+    synced: false,
+    proxy: userSettings.proxy,
+    detail: detected.detail,
+  };
+}
+
+autoSyncSystemProxy({ forceProbe: true });
 
 function validateXUrl(rawUrl: string): string {
   const cleaned = (rawUrl || '').trim();
@@ -212,7 +389,9 @@ function buildSearchUrl(payload: RunTaskPayload): string {
   } else if (payload.lang?.trim()) {
     parts.push(payload.lang.trim());
   }
-  if (payload.media_filter?.trim()) parts.push(payload.media_filter.trim());
+  const mediaFilter = (payload.media_filter || '').trim();
+  if (mediaFilter) parts.push(mediaFilter);
+  if (mediaFilter === 'filter:images' && payload.exclude_videos) parts.push('-filter:videos');
   if (payload.exclude_replies ?? true) parts.push('-filter:replies');
   if (payload.exclude_retweets ?? true) parts.push('-filter:nativeretweets');
 
@@ -242,14 +421,175 @@ function parseTriState(value: string | undefined): boolean | string {
   return value;
 }
 
+const IMAGE_EXTENSIONS_FILTER = "('jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'jfif', 'bmp', 'heic')";
+const VIDEO_EXTENSIONS_FILTER = "('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv', 'm3u8', 'mpd', 'gifv', '3gp', 'ogv')";
+
 function resolveEffectiveMediaMode(payload: RunTaskPayload): { imagesOnly: boolean; videosOnly: boolean } {
   const isLinks = payload.mode === 'links';
   const tabMedia = String(isLinks ? payload.links_media_filter || '' : payload.media_filter || '').trim();
   const advMedia = String(payload.media_type_filter || 'all').trim();
   const videosChecked = payload.videos ?? true;
-  const imagesOnly = tabMedia === 'filter:images' || advMedia === 'images' || !videosChecked;
-  const videosOnly = !imagesOnly && (tabMedia === 'filter:videos' || advMedia === 'videos');
-  return { imagesOnly, videosOnly };
+
+  if (tabMedia === 'filter:images') {
+    return { imagesOnly: true, videosOnly: false };
+  }
+  if (tabMedia === 'filter:videos') {
+    if (advMedia === 'images') {
+      return { imagesOnly: true, videosOnly: false };
+    }
+    return { imagesOnly: false, videosOnly: true };
+  }
+
+  if (advMedia === 'images' || (!videosChecked && advMedia !== 'videos')) {
+    return { imagesOnly: true, videosOnly: false };
+  }
+  if (advMedia === 'videos') {
+    return { imagesOnly: false, videosOnly: true };
+  }
+  return { imagesOnly: false, videosOnly: false };
+}
+
+type BooleanQueryNode =
+  | { type: 'term'; value: string }
+  | { type: 'and' | 'or'; children: BooleanQueryNode[] };
+
+function tokenizeBooleanQuery(rawInput: string | undefined): Array<{ kind: 'LPAREN' | 'RPAREN' | 'OR' | 'AND' | 'TERM'; value: string }> {
+  const s = (rawInput || '').trim();
+  if (!s) return [];
+  const tokens: Array<{ kind: 'LPAREN' | 'RPAREN' | 'OR' | 'AND' | 'TERM'; value: string }> = [];
+  let i = 0;
+  const n = s.length;
+  while (i < n) {
+    const ch = s[i];
+    if (/\s/.test(ch) || ch === ',' || ch === '，') {
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      tokens.push({ kind: 'LPAREN', value: '(' });
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ kind: 'RPAREN', value: ')' });
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < n && s[j] !== '"') j += 1;
+      const val = s.slice(i + 1, j).trim();
+      if (val) tokens.push({ kind: 'TERM', value: val });
+      i = j < n ? j + 1 : n;
+      continue;
+    }
+    let j = i;
+    while (j < n && !/\s/.test(s[j]) && s[j] !== ',' && s[j] !== '，' && s[j] !== '(' && s[j] !== ')' && s[j] !== '"') {
+      j += 1;
+    }
+    const word = s.slice(i, j).trim();
+    if (word) {
+      const up = word.toUpperCase();
+      if (up === 'OR') tokens.push({ kind: 'OR', value: 'OR' });
+      else if (up === 'AND') tokens.push({ kind: 'AND', value: 'AND' });
+      else tokens.push({ kind: 'TERM', value: word });
+    }
+    i = j;
+  }
+  return tokens;
+}
+
+function parseBooleanQueryAst(rawInput: string | undefined, defaultLogic: 'and' | 'or' = 'and'): BooleanQueryNode | null {
+  const tokens = tokenizeBooleanQuery(rawInput);
+  if (!tokens.length) return null;
+  const hasExplicitOr = tokens.some((t) => t.kind === 'OR');
+  const lparenCount = tokens.filter((t) => t.kind === 'LPAREN').length;
+  const implicitOp: 'and' | 'or' = defaultLogic === 'or' && !hasExplicitOr && lparenCount <= 1 ? 'or' : 'and';
+  let pos = 0;
+
+  const makeGroup = (kind: 'and' | 'or', items: Array<BooleanQueryNode | null>): BooleanQueryNode | null => {
+    const flat: BooleanQueryNode[] = [];
+    for (const it of items) {
+      if (!it) continue;
+      if (it.type === kind) flat.push(...it.children);
+      else flat.push(it);
+    }
+    if (!flat.length) return null;
+    if (flat.length === 1) return flat[0];
+    return { type: kind, children: flat };
+  };
+
+  const parsePrimary = (): BooleanQueryNode | null => {
+    if (pos >= tokens.length) return null;
+    const tok = tokens[pos];
+    if (tok.kind === 'LPAREN') {
+      pos += 1;
+      const inner = parseOr();
+      if (pos < tokens.length && tokens[pos].kind === 'RPAREN') pos += 1;
+      return inner;
+    }
+    if (tok.kind === 'TERM') {
+      pos += 1;
+      return { type: 'term', value: tok.value };
+    }
+    if (tok.kind === 'RPAREN') return null;
+    pos += 1;
+    return null;
+  };
+
+  const parseAnd = (): BooleanQueryNode | null => {
+    const items: Array<BooleanQueryNode | null> = [];
+    let explicitAnd = false;
+    items.push(parsePrimary());
+    while (pos < tokens.length) {
+      const k = tokens[pos].kind;
+      if (k === 'OR' || k === 'RPAREN') break;
+      if (k === 'AND') {
+        explicitAnd = true;
+        pos += 1;
+        items.push(parsePrimary());
+        continue;
+      }
+      const nxt = parsePrimary();
+      if (nxt) items.push(nxt);
+      else break;
+    }
+    return makeGroup(explicitAnd ? 'and' : implicitOp, items);
+  };
+
+  const parseOr = (): BooleanQueryNode | null => {
+    const items: Array<BooleanQueryNode | null> = [];
+    items.push(parseAnd());
+    while (pos < tokens.length && tokens[pos].kind === 'OR') {
+      pos += 1;
+      items.push(parseAnd());
+    }
+    return makeGroup('or', items);
+  };
+
+  const top: Array<BooleanQueryNode | null> = [];
+  while (pos < tokens.length) {
+    if (tokens[pos].kind === 'RPAREN') {
+      pos += 1;
+      continue;
+    }
+    const sub = parseOr();
+    if (sub) top.push(sub);
+    else pos += 1;
+  }
+  return makeGroup(implicitOp, top);
+}
+
+function compileGalleryDlContentExpr(node: BooleanQueryNode | null): string {
+  if (!node) return '';
+  if (node.type === 'term') {
+    const v = node.value.toLowerCase();
+    return v ? `(${JSON.stringify(v)} in (content or '').lower())` : '';
+  }
+  const parts = node.children.map((c) => compileGalleryDlContentExpr(c)).filter(Boolean);
+  if (!parts.length) return '';
+  if (parts.length === 1) return parts[0];
+  return `(${parts.join(node.type === 'or' ? ' or ' : ' and ')})`;
 }
 
 function buildGalleryDlFilterExpr(
@@ -259,22 +599,17 @@ function buildGalleryDlFilterExpr(
   const clauses: string[] = [];
   const { imagesOnly, videosOnly } = resolveEffectiveMediaMode(payload);
   if (imagesOnly) {
-    clauses.push("(extension or '').lower() not in ('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv')");
+    clauses.push(`((extension or '').lower() in ${IMAGE_EXTENSIONS_FILTER})`);
   } else if (videosOnly) {
-    clauses.push("(extension or '').lower() in ('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv')");
+    clauses.push(`((extension or '').lower() in ${VIDEO_EXTENSIONS_FILTER})`);
   }
   if (payload.mode === 'links') {
     const lkw = (payload.links_keyword || '').trim();
     if (lkw) {
-      const tokens = lkw
-        .replace(/^\(|\)$/g, '')
-        .split(/[\s,，]+/)
-        .map((t) => t.trim().replace(/^"|"$/g, ''))
-        .filter((t) => t && t.toUpperCase() !== 'OR' && t.toUpperCase() !== 'AND');
-      if (tokens.length > 0) {
-        const isOr = /\bOR\b/i.test(lkw);
-        const checks = tokens.map((tok) => `(${JSON.stringify(tok.toLowerCase())} in (content or '').lower())`);
-        clauses.push(`(${checks.join(isOr ? ' or ' : ' and ')})`);
+      const lkwAst = parseBooleanQueryAst(lkw, /\bOR\b/i.test(lkw) ? 'or' : 'and');
+      const lkwExpr = compileGalleryDlContentExpr(lkwAst);
+      if (lkwExpr) {
+        clauses.push(lkwExpr);
       }
     }
     const llangs = (payload.links_langs || [])
@@ -314,7 +649,7 @@ function buildTwitterConfig(
   const sizes = rawSizes.length ? rawSizes : [...DEFAULT_SIZES];
 
   const isLinks = payload.mode === 'links';
-  const { imagesOnly } = resolveEffectiveMediaMode(payload);
+  const { imagesOnly, videosOnly } = resolveEffectiveMediaMode(payload);
   const retweetsVal = isLinks
     ? payload.links_exclude_retweets
       ? false
@@ -338,7 +673,7 @@ function buildTwitterConfig(
     conversations: Boolean(payload.conversations),
     pinned: Boolean(payload.pinned),
     ads: !(payload.filter_ads ?? true),
-    videos: imagesOnly ? false : (payload.videos ?? true),
+    videos: imagesOnly ? false : (videosOnly ? true : (payload.videos ?? true)),
     size: sizes,
     ratelimit: payload.ratelimit_strategy || 'wait',
     filename: payload.filename_template?.trim() || '{tweet_id}_{num}.{extension}',
@@ -526,6 +861,7 @@ async function createServer() {
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    autoSyncSystemProxy();
     const bin = findGalleryDlBinary();
     const hist = loadHistoryIndex();
     res.json({
@@ -535,6 +871,9 @@ async function createServer() {
       exe_path: bin || (IS_CLOUD_SANDBOX ? 'built-in-node-runner (cloud-sandbox)' : ''),
       proxy: userSettings.proxy,
       has_proxy: Boolean(userSettings.proxy),
+      proxy_mode: userSettings.proxy_mode,
+      proxy_auto_synced: proxySyncState.auto_synced,
+      proxy_last_sync_at: proxySyncState.last_sync_at,
       has_token: Boolean(userSettings.auth_token),
       is_windows: process.platform === 'win32',
       history_count: hist.total,
@@ -643,63 +982,337 @@ async function createServer() {
   });
 
   app.get('/api/settings', (_req: Request, res: Response) => {
-    res.json(userSettings);
+    autoSyncSystemProxy({ forceProbe: true });
+    res.json({
+      ...userSettings,
+      proxy_auto_synced: proxySyncState.auto_synced,
+      proxy_last_sync_at: proxySyncState.last_sync_at,
+    });
   });
 
   app.post('/api/settings', (req: Request, res: Response) => {
     try {
       const authToken = String(req.body?.auth_token || '').trim();
       const proxy = normalizeProxyUrl(String(req.body?.proxy || ''));
-      userSettings = { auth_token: authToken, proxy };
+      const rawMode = String(req.body?.proxy_mode || '').trim().toLowerCase();
+      let proxyMode: 'auto' | 'manual';
+      if (rawMode === 'auto' || rawMode === 'manual') {
+        proxyMode = rawMode;
+      } else {
+        const sysProbe = readSystemProxy(true);
+        proxyMode = proxy && sysProbe.enabled && sysProbe.proxy === proxy ? 'auto' : 'manual';
+      }
+
+      userSettings = { auth_token: authToken, proxy, proxy_mode: proxyMode };
       saveLocalUserSettings(userSettings);
+      if (proxyMode === 'auto') {
+        autoSyncSystemProxy({ forceProbe: true });
+      } else {
+        proxySyncState.auto_synced = false;
+      }
       res.json({
         ok: true,
         has_token: Boolean(userSettings.auth_token),
         has_proxy: Boolean(userSettings.proxy),
         proxy: userSettings.proxy,
+        proxy_mode: userSettings.proxy_mode,
+        proxy_auto_synced: proxySyncState.auto_synced,
       });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  app.get('/api/system-proxy', (_req: Request, res: Response) => {
-    if (process.platform === 'win32') {
-      try {
-        const regOut = execFileSync(
-          'reg',
-          ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
-          { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] },
-        );
-        const enabledMatch = regOut.match(/ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/i);
-        const serverMatch = regOut.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
-        if (enabledMatch && parseInt(enabledMatch[1], 16) === 1 && serverMatch) {
-          let rawProxy = serverMatch[1].trim();
-          if (rawProxy.includes('=') && rawProxy.includes(';')) {
-            const httpsPart = rawProxy.split(';').find((p) => p.toLowerCase().startsWith('https='));
-            const httpPart = rawProxy.split(';').find((p) => p.toLowerCase().startsWith('http='));
-            rawProxy = (httpsPart || httpPart || rawProxy.split(';')[0]).split('=')[1] || rawProxy;
-          }
-          const normalized = normalizeProxyUrl(rawProxy);
-          res.json({ enabled: true, proxy: normalized, detail: `已读取 Windows 系统代理: ${normalized}` });
-          return;
-        }
-        res.json({ enabled: false, proxy: '', detail: 'Windows 系统代理当前未开启' });
-        return;
-      } catch {
-        // fall through to env vars
-      }
-    }
-    const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '';
-    if (envProxy.trim()) {
-      const normalized = normalizeProxyUrl(envProxy);
-      res.json({ enabled: true, proxy: normalized, detail: `已读取环境代理: ${normalized}` });
+  app.get('/api/system-proxy', (req: Request, res: Response) => {
+    const apply = String(req.query.apply || '') === '1' || String(req.query.apply || '').toLowerCase() === 'true';
+    if (apply) {
+      const syncRes = autoSyncSystemProxy({ forceProbe: true, forceEnableAuto: true });
+      res.json({
+        enabled: syncRes.enabled,
+        proxy: syncRes.enabled ? syncRes.proxy : '',
+        detail: syncRes.detail,
+        applied: syncRes.synced,
+      });
       return;
     }
+    res.json(readSystemProxy(true));
+  });
+
+  const execFileAsync = promisify(execFile);
+  type TranslateLangCode = 'zh' | 'en' | 'ja' | 'ko';
+  const TRANSLATE_LANG_ORDER: TranslateLangCode[] = ['zh', 'en', 'ja', 'ko'];
+  const TRANSLATE_LANG_META: Record<TranslateLangCode, { label: string; google: string; mymemory: string }> = {
+    zh: { label: '中文', google: 'zh-CN', mymemory: 'zh-CN' },
+    en: { label: '英文', google: 'en', mymemory: 'en' },
+    ja: { label: '日文', google: 'ja', mymemory: 'ja' },
+    ko: { label: '韩文', google: 'ko', mymemory: 'ko' },
+  };
+
+  const TRANSLATE_CACHE_TTL_MS = 30 * 60 * 1000;
+  const TRANSLATE_CACHE_MAX = 1000;
+  const translateCache = new Map<string, { value: { text: string; provider: string }; expiresAt: number }>();
+
+  function detectTextLanguage(text: string): TranslateLangCode {
+    const s = (text || '').trim();
+    if (/[\u3040-\u30ff]/.test(s)) return 'ja';
+    if (/[\uac00-\ud7af\u1100-\u11ff]/.test(s)) return 'ko';
+    if (/[\u4e00-\u9fff]/.test(s)) return 'zh';
+    return 'en';
+  }
+
+  function formatTranslatedToken(translated: string, hasHash: boolean): string {
+    const cleaned = (translated || '').trim().replace(/\s+/g, ' ').replace(/^"+|"+$/g, '').trim();
+    if (!cleaned) return '';
+    if (hasHash) {
+      let body = cleaned.replace(/^#+/, '').trim();
+      body = body.replace(/['’`]/g, '');
+      body = body.replace(/[-–—.,!?;:/\\()\[\]{}"“”「」『』【】（）+&~·@#]+/g, ' ');
+      const parts = body.split(/\s+/).filter(Boolean);
+      const multi = parts.length > 1;
+      const joined = parts
+        .map((p) => {
+          const sanitized = p.replace(/[^\p{L}\p{N}_]/gu, '');
+          if (!sanitized) return '';
+          return multi && /^[a-zA-Z]/.test(sanitized)
+            ? sanitized[0].toUpperCase() + sanitized.slice(1)
+            : sanitized;
+        })
+        .filter(Boolean)
+        .join('');
+      return joined ? `#${joined}` : '';
+    }
+    const kw = cleaned.replace(/"/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!kw) return '';
+    return /\s+/.test(kw) ? `"${kw}"` : kw;
+  }
+
+  async function httpGetJsonWithOptionalProxy(url: string, proxyUrl = '', timeoutMs = 6000): Promise<unknown> {
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+    if (proxyUrl) {
+      const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+      const { stdout } = await execFileAsync(
+        curlBin,
+        ['-sS', '-m', String(Math.ceil(timeoutMs / 1000)), '--proxy', proxyUrl, '-A', ua, url],
+        { timeout: timeoutMs + 2000, maxBuffer: 1024 * 1024 },
+      );
+      return JSON.parse(stdout);
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        headers: { 'User-Agent': ua, Accept: 'application/json, text/plain, */*' },
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return await resp.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function translateSingleTerm(
+    query: string,
+    sourceLang: TranslateLangCode,
+    targetLang: TranslateLangCode,
+    proxyUrl: string,
+  ): Promise<{ text: string; provider: string }> {
+    const cacheKey = `${query.trim().toLowerCase()}|${sourceLang}|${targetLang}`;
+    const cached = translateCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ...cached.value };
+    }
+    if (cached) translateCache.delete(cacheKey);
+
+    const storeCache = (val: { text: string; provider: string }) => {
+      if (translateCache.size >= TRANSLATE_CACHE_MAX) {
+        const firstKey = translateCache.keys().next().value;
+        if (firstKey !== undefined) translateCache.delete(firstKey);
+      }
+      translateCache.set(cacheKey, { value: { ...val }, expiresAt: Date.now() + TRANSLATE_CACHE_TTL_MS });
+      return val;
+    };
+
+    const tlMeta = TRANSLATE_LANG_META[targetLang];
+    const slMeta = TRANSLATE_LANG_META[sourceLang];
+    const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tlMeta.google)}&dt=t&q=${encodeURIComponent(query)}`;
+
+    const candidates = proxyUrl ? [proxyUrl, ''] : [''];
+    for (const pxy of candidates) {
+      try {
+        const data = (await httpGetJsonWithOptionalProxy(gUrl, pxy, 5500)) as unknown[];
+        if (Array.isArray(data) && Array.isArray(data[0])) {
+          const translated = (data[0] as unknown[])
+            .map((seg) => (Array.isArray(seg) && seg[0] ? String(seg[0]) : ''))
+            .join('')
+            .trim();
+          if (translated) return storeCache({ text: translated, provider: 'google' });
+        }
+      } catch {
+        // try next candidate or fallback
+      }
+    }
+
+    if (slMeta.mymemory !== tlMeta.mymemory) {
+      const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(query)}&langpair=${encodeURIComponent(`${slMeta.mymemory}|${tlMeta.mymemory}`)}`;
+      for (const pxy of proxyUrl ? ['', proxyUrl] : ['']) {
+        try {
+          const data = (await httpGetJsonWithOptionalProxy(mmUrl, pxy, 6000)) as {
+            responseData?: { translatedText?: string };
+          };
+          const translated = String(data?.responseData?.translatedText || '').trim();
+          if (translated && !translated.toUpperCase().includes('MYMEMORY WARNING')) {
+            return storeCache({ text: translated, provider: 'mymemory' });
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    throw new Error(`无法翻译至${tlMeta.label}，请检查网络连接或代理设置`);
+  }
+
+  app.post('/api/translate', async (req: Request, res: Response) => {
+    const rawTerms: string[] = [];
+    if (Array.isArray(req.body?.terms)) {
+      for (const item of req.body.terms) {
+        const s = String(item || '').trim();
+        if (s) rawTerms.push(s);
+      }
+      if (rawTerms.length > 5) {
+        res.status(400).json({ detail: '单次最多支持同时翻译 5 个词条' });
+        return;
+      }
+    } else {
+      const single = String(req.body?.text || '').trim();
+      if (single) rawTerms.push(single);
+    }
+
+    if (rawTerms.length === 0) {
+      res.status(400).json({ detail: '请先输入要翻译的关键词或 #标签' });
+      return;
+    }
+
+    const reqSource = String(req.body?.source_lang || '').trim().toLowerCase() as TranslateLangCode;
+    const parsedTerms: Array<{
+      index: number;
+      source_text: string;
+      clean_query: string;
+      has_hash: boolean;
+      source_lang: TranslateLangCode;
+      source_label: string;
+      hashtag_token: string;
+      keyword_token: string;
+      token: string;
+    }> = [];
+
+    for (let idx = 0; idx < rawTerms.length; idx++) {
+      const rawTerm = rawTerms[idx];
+      if (rawTerm.length > 120) {
+        res.status(400).json({ detail: '单条翻译词条请控制在 120 个字符以内' });
+        return;
+      }
+      const hasHash = rawTerm.startsWith('#');
+      const cleanQuery = rawTerm.replace(/^#+/, '').trim().replace(/^"+|"+$/g, '').trim();
+      if (!cleanQuery) {
+        res.status(400).json({ detail: '请先输入有效的关键词或 #标签' });
+        return;
+      }
+      const termSl: TranslateLangCode = TRANSLATE_LANG_ORDER.includes(reqSource)
+        ? reqSource
+        : detectTextLanguage(cleanQuery);
+      parsedTerms.push({
+        index: idx,
+        source_text: rawTerm,
+        clean_query: cleanQuery,
+        has_hash: hasHash,
+        source_lang: termSl,
+        source_label: TRANSLATE_LANG_META[termSl].label,
+        hashtag_token: formatTranslatedToken(cleanQuery, true),
+        keyword_token: formatTranslatedToken(cleanQuery, false),
+        token: formatTranslatedToken(cleanQuery, hasHash),
+      });
+    }
+
+    autoSyncSystemProxy();
+    const proxyUrl = userSettings.proxy.trim();
+
+    const primarySourceLang = parsedTerms[0].source_lang;
+    const rawTargets = Array.isArray(req.body?.targets) ? req.body.targets : [];
+    const filteredTargets: TranslateLangCode[] = [];
+    for (const t of rawTargets) {
+      const code = String(t || '').trim().toLowerCase() as TranslateLangCode;
+      if (TRANSLATE_LANG_ORDER.includes(code) && !filteredTargets.includes(code)) {
+        filteredTargets.push(code);
+      }
+    }
+    const targets: TranslateLangCode[] =
+      filteredTargets.length > 0 ? filteredTargets : TRANSLATE_LANG_ORDER.filter((l) => l !== primarySourceLang);
+
+    const termOutputs = await Promise.all(
+      parsedTerms.map(async (termInfo) => {
+        const translations = await Promise.all(
+          targets.map(async (tl) => {
+            if (tl === termInfo.source_lang) {
+              return {
+                lang: tl,
+                label: TRANSLATE_LANG_META[tl].label,
+                text: termInfo.clean_query,
+                token: formatTranslatedToken(termInfo.clean_query, termInfo.has_hash),
+                hashtag_token: formatTranslatedToken(termInfo.clean_query, true),
+                keyword_token: formatTranslatedToken(termInfo.clean_query, false),
+                provider: 'source',
+                ok: true,
+              };
+            }
+            try {
+              const out = await translateSingleTerm(termInfo.clean_query, termInfo.source_lang, tl, proxyUrl);
+              return {
+                lang: tl,
+                label: TRANSLATE_LANG_META[tl].label,
+                text: out.text,
+                token: formatTranslatedToken(out.text, termInfo.has_hash),
+                hashtag_token: formatTranslatedToken(out.text, true),
+                keyword_token: formatTranslatedToken(out.text, false),
+                provider: out.provider,
+                ok: true,
+              };
+            } catch (err) {
+              return {
+                lang: tl,
+                label: TRANSLATE_LANG_META[tl].label,
+                text: '',
+                token: '',
+                hashtag_token: '',
+                keyword_token: '',
+                error: err instanceof Error ? err.message : String(err),
+                ok: false,
+              };
+            }
+          }),
+        );
+        return { ...termInfo, translations };
+      }),
+    );
+
+    const allTranslations = termOutputs.flatMap((t) => t.translations);
+    if (!allTranslations.some((r) => r.ok)) {
+      const firstErr = allTranslations.find((r) => r.error)?.error || '翻译服务暂时不可用，请检查网络或代理设置';
+      res.status(502).json({ detail: firstErr });
+      return;
+    }
+
+    const firstTerm = termOutputs[0];
     res.json({
-      enabled: false,
-      proxy: '',
-      detail: '未检测到开启的系统代理，请手动填写（如 http://127.0.0.1:7890）',
+      ok: true,
+      source_text: firstTerm.source_text,
+      clean_query: firstTerm.clean_query,
+      has_hash: firstTerm.has_hash,
+      source_lang: firstTerm.source_lang,
+      source_label: firstTerm.source_label,
+      translations: firstTerm.translations,
+      terms: termOutputs,
     });
   });
 
@@ -734,6 +1347,7 @@ async function createServer() {
       return;
     }
 
+    autoSyncSystemProxy({ forceProbe: true });
     const payload = (req.body || {}) as RunTaskPayload;
     let urls: string[];
     let resolvedDir = '';
@@ -818,6 +1432,7 @@ async function createServer() {
       res.status(409).json({ detail: '已有任务正在运行，请先停止当前任务。' });
       return;
     }
+    autoSyncSystemProxy({ forceProbe: true });
     const bin = findGalleryDlBinary();
     const cmd = [bin || 'gallery-dl', '-U'];
     if (userSettings.proxy) {
@@ -1010,6 +1625,7 @@ async function createServer() {
     });
   }
 
+  autoSyncSystemProxy({ forceProbe: true });
   await restoreTgSessionFromDisk();
   app.listen(PORT, HOST, () => {
     console.log(`Console server listening on http://${HOST}:${PORT}`);

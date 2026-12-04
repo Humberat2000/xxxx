@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse
+import urllib.request
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -59,17 +60,25 @@ def load_user_settings() -> Dict[str, str]:
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                raw_mode = str(data.get("proxy_mode") or "").strip().lower()
+                proxy_mode = "manual" if raw_mode == "manual" else "auto"
                 return {
                     "auth_token": str(data.get("auth_token") or "").strip(),
                     "proxy": str(data.get("proxy") or "").strip(),
+                    "proxy_mode": proxy_mode,
                 }
         except Exception:
             pass
-    return {"auth_token": "", "proxy": ""}
+    return {"auth_token": "", "proxy": "", "proxy_mode": "auto"}
 
 
 def save_user_settings(settings: Dict[str, str]) -> None:
-    SETTINGS_PATH.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    payload = {
+        "auth_token": str(settings.get("auth_token") or "").strip(),
+        "proxy": str(settings.get("proxy") or "").strip(),
+        "proxy_mode": "manual" if str(settings.get("proxy_mode") or "").strip().lower() == "manual" else "auto",
+    }
+    SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _strip_ext_lower(filename: str) -> str:
@@ -272,6 +281,12 @@ def delete_history_entry(line_index: Optional[int] = None, raw: Optional[str] = 
 user_settings: Dict[str, str] = load_user_settings()
 last_output_dir: Path = (APP_DIR / "downloads").resolve()
 
+proxy_sync_state: Dict[str, Any] = {
+    "auto_synced": False,
+    "last_sync_at": "",
+    "detail": "",
+}
+
 x_browser_state: Dict[str, Any] = {
     "mode": "split_windows",
     "token_synced": False,
@@ -375,6 +390,36 @@ def find_desktop_browser() -> Tuple[Optional[str], str]:
     return None, ""
 
 
+def _parse_windows_proxy_server(raw_server: str) -> str:
+    raw = (raw_server or "").strip()
+    if not raw:
+        return ""
+    if "=" in raw:
+        parts: Dict[str, str] = {}
+        for item in raw.split(";"):
+            if "=" in item:
+                k, v = item.split("=", 1)
+                key = k.strip().lower()
+                val = v.strip()
+                if key and val:
+                    parts[key] = val
+        chosen_key = ""
+        chosen_val = ""
+        for pref in ("https", "http", "socks", "socks5", "socks4"):
+            if pref in parts:
+                chosen_key = pref
+                chosen_val = parts[pref]
+                break
+        if not chosen_val and parts:
+            chosen_key, chosen_val = next(iter(parts.items()))
+        if chosen_val:
+            if "://" not in chosen_val and chosen_key.startswith("socks"):
+                scheme = "socks4" if chosen_key == "socks4" else "socks5"
+                chosen_val = f"{scheme}://{chosen_val}"
+            return normalize_proxy_url(chosen_val)
+    return normalize_proxy_url(raw)
+
+
 def read_windows_system_proxy() -> Dict[str, Any]:
     if sys.platform == "win32":
         try:
@@ -389,12 +434,9 @@ def read_windows_system_proxy() -> Dict[str, Any]:
                 except FileNotFoundError:
                     server_val = ""
             if int(enabled_val) == 1 and str(server_val).strip():
-                raw = str(server_val).strip()
-                if "=" in raw and ";" in raw:
-                    parts = dict(item.split("=", 1) for item in raw.split(";") if "=" in item)
-                    raw = parts.get("https") or parts.get("http") or next(iter(parts.values()), "")
-                norm = normalize_proxy_url(raw)
-                return {"enabled": True, "proxy": norm, "detail": f"已读取 Windows 系统代理: {norm}"}
+                norm = _parse_windows_proxy_server(str(server_val))
+                if norm:
+                    return {"enabled": True, "proxy": norm, "detail": f"已读取 Windows 系统代理: {norm}"}
             return {"enabled": False, "proxy": "", "detail": "Windows 系统代理当前未开启"}
         except Exception as exc:
             return {"enabled": False, "proxy": "", "detail": f"读取系统代理失败: {exc}"}
@@ -408,6 +450,54 @@ def read_windows_system_proxy() -> Dict[str, Any]:
             except Exception:
                 pass
     return {"enabled": False, "proxy": "", "detail": "未检测到开启的系统代理，请手动填写（如 http://127.0.0.1:7890）"}
+
+
+def auto_sync_system_proxy(force_enable_auto: bool = False) -> Dict[str, Any]:
+    if force_enable_auto:
+        user_settings["proxy_mode"] = "auto"
+
+    if user_settings.get("proxy_mode", "auto") == "manual":
+        proxy_sync_state["auto_synced"] = False
+        proxy_sync_state["detail"] = "当前使用手动设置的代理地址"
+        return {
+            "enabled": False,
+            "synced": False,
+            "proxy": user_settings.get("proxy", ""),
+            "detail": proxy_sync_state["detail"],
+        }
+
+    detected = read_windows_system_proxy()
+    if detected.get("enabled") and detected.get("proxy"):
+        new_proxy = str(detected["proxy"]).strip()
+        changed = (user_settings.get("proxy", "") != new_proxy) or (user_settings.get("proxy_mode") != "auto")
+        user_settings["proxy"] = new_proxy
+        user_settings["proxy_mode"] = "auto"
+        if changed or force_enable_auto:
+            save_user_settings(user_settings)
+        proxy_sync_state["auto_synced"] = True
+        if changed or not proxy_sync_state["last_sync_at"]:
+            proxy_sync_state["last_sync_at"] = now_hms()
+        proxy_sync_state["detail"] = str(detected.get("detail") or f"已自动读取系统代理: {new_proxy}")
+        return {
+            "enabled": True,
+            "synced": True,
+            "proxy": new_proxy,
+            "detail": proxy_sync_state["detail"],
+        }
+
+    if force_enable_auto:
+        save_user_settings(user_settings)
+    proxy_sync_state["auto_synced"] = False
+    proxy_sync_state["detail"] = str(detected.get("detail") or "系统代理当前未开启")
+    return {
+        "enabled": False,
+        "synced": False,
+        "proxy": user_settings.get("proxy", ""),
+        "detail": proxy_sync_state["detail"],
+    }
+
+
+auto_sync_system_proxy()
 
 
 def sanitize_filename_part(raw: str) -> str:
@@ -713,8 +803,11 @@ def build_search_url(payload: Dict[str, Any]) -> str:
         parts.append(f"({' OR '.join(langs)})")
     elif str(payload.get("lang") or "").strip():
         parts.append(str(payload["lang"]).strip())
-    if str(payload.get("media_filter") or "").strip():
-        parts.append(str(payload["media_filter"]).strip())
+    media_filter = str(payload.get("media_filter") or "").strip()
+    if media_filter:
+        parts.append(media_filter)
+    if media_filter == "filter:images" and payload.get("exclude_videos"):
+        parts.append("-filter:videos")
     if payload.get("exclude_replies", True):
         parts.append("-filter:replies")
     if payload.get("exclude_retweets", True):
@@ -744,33 +837,45 @@ def parse_tri_state(val: Any):
     return str(val)
 
 
+IMAGE_EXTENSIONS_FILTER = "('jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'jfif', 'bmp', 'heic')"
+VIDEO_EXTENSIONS_FILTER = "('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv', 'm3u8', 'mpd', 'gifv', '3gp', 'ogv')"
+
+
 def resolve_effective_media_mode(payload: Dict[str, Any]) -> Tuple[bool, bool]:
     is_links = payload.get("mode") == "links"
     tab_media = str(payload.get("links_media_filter" if is_links else "media_filter") or "").strip()
     adv_media = str(payload.get("media_type_filter") or "all").strip()
     videos_checked = bool(payload.get("videos", True))
 
-    images_only = (tab_media == "filter:images") or (adv_media == "images") or (not videos_checked)
-    videos_only = (not images_only) and ((tab_media == "filter:videos") or (adv_media == "videos"))
-    return images_only, videos_only
+    if tab_media == "filter:images":
+        return True, False
+    if tab_media == "filter:videos":
+        if adv_media == "images":
+            return True, False
+        return False, True
+
+    if adv_media == "images" or (not videos_checked and adv_media != "videos"):
+        return True, False
+    if adv_media == "videos":
+        return False, True
+    return False, False
 
 
 def build_gallery_dl_filter_expr(payload: Dict[str, Any], dedup: Optional[Dict[str, set]] = None) -> str:
     clauses: List[str] = []
     images_only, videos_only = resolve_effective_media_mode(payload)
     if images_only:
-        clauses.append("(extension or '').lower() not in ('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv')")
+        clauses.append(f"((extension or '').lower() in {IMAGE_EXTENSIONS_FILTER})")
     elif videos_only:
-        clauses.append("(extension or '').lower() in ('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv')")
+        clauses.append(f"((extension or '').lower() in {VIDEO_EXTENSIONS_FILTER})")
 
     if payload.get("mode") == "links":
         lkw = str(payload.get("links_keyword") or "").strip()
         if lkw:
-            tokens = [t.strip().strip('"') for t in re.split(r"[\s,，]+", lkw.strip("()")) if t.strip() and t.strip().upper() not in ("OR", "AND")]
-            if tokens:
-                is_or = " OR " in lkw.upper()
-                checks = [f"({repr(tok.lower())} in (content or '').lower())" for tok in tokens]
-                clauses.append(f"({' or '.join(checks) if is_or else ' and '.join(checks)})")
+            lkw_ast = parse_boolean_query_ast(lkw, "or" if re.search(r"\bOR\b", lkw, re.I) else "and")
+            lkw_expr = compile_gallery_dl_content_expr(lkw_ast)
+            if lkw_expr:
+                clauses.append(lkw_expr)
         llangs = [str(x).replace("lang:", "").strip().lower() for x in (payload.get("links_langs") or []) if str(x).strip()]
         if llangs:
             lang_tuple = ", ".join(repr(x) for x in llangs)
@@ -797,7 +902,7 @@ def build_twitter_config(payload: Dict[str, Any], settings: Dict[str, str], dedu
     raw_sizes = [s.strip() for s in str(payload.get("size_preset") or ",".join(DEFAULT_SIZES)).split(",") if s.strip()]
     sizes = raw_sizes or list(DEFAULT_SIZES)
     is_links = payload.get("mode") == "links"
-    images_only, _ = resolve_effective_media_mode(payload)
+    images_only, videos_only = resolve_effective_media_mode(payload)
 
     if is_links:
         retweets_val = False if payload.get("links_exclude_retweets") else (
@@ -817,7 +922,7 @@ def build_twitter_config(payload: Dict[str, Any], settings: Dict[str, str], dedu
         "conversations": bool(payload.get("conversations")),
         "pinned": bool(payload.get("pinned")),
         "ads": not bool(payload.get("filter_ads", True)),
-        "videos": False if images_only else bool(payload.get("videos", True)),
+        "videos": False if images_only else (True if videos_only else bool(payload.get("videos", True))),
         "size": sizes,
         "ratelimit": str(payload.get("ratelimit_strategy") or "wait"),
         "filename": str(payload.get("filename_template") or "").strip() or "{tweet_id}_{num}.{extension}",
@@ -942,6 +1047,7 @@ class TgManager:
             phone = str(data.get("phone_number") or "").strip()
             if api_id <= 0 or not api_hash or not sess:
                 return
+            auto_sync_system_proxy()
             proxy = parse_telethon_proxy(user_settings.get("proxy", ""))
             client = TelegramClient(StringSession(sess), api_id, api_hash, proxy=proxy)
             await client.connect()
@@ -1011,6 +1117,7 @@ class TgManager:
                 pass
             self.client = None
 
+        auto_sync_system_proxy()
         proxy = parse_telethon_proxy(user_settings.get("proxy", ""))
         client = TelegramClient(StringSession(""), api_id, api_hash_clean, proxy=proxy)
         try:
@@ -1219,18 +1326,249 @@ class TgManager:
 tg_mgr = TgManager()
 
 
-def parse_tg_tags(raw_input: Optional[str]) -> List[str]:
-    raw = (raw_input or "").strip()
-    if not raw:
+def tokenize_boolean_query(raw_input: Optional[str]) -> List[Tuple[str, str]]:
+    s = (raw_input or "").strip()
+    if not s:
         return []
-    if raw.startswith("(") and raw.endswith(")"):
-        raw = raw[1:-1]
-    tokens = []
-    for part in re.split(r"[\s,，]+", raw):
-        cleaned = part.strip().strip('"').strip()
-        if cleaned and cleaned.upper() not in ("OR", "AND"):
-            tokens.append(cleaned)
+    tokens: List[Tuple[str, str]] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch.isspace() or ch in (",", "，"):
+            i += 1
+            continue
+        if ch == "(":
+            tokens.append(("LPAREN", "("))
+            i += 1
+            continue
+        if ch == ")":
+            tokens.append(("RPAREN", ")"))
+            i += 1
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n and s[j] != '"':
+                j += 1
+            val = s[i + 1 : j].strip()
+            if val:
+                tokens.append(("TERM", val))
+            i = j + 1 if j < n else n
+            continue
+        j = i
+        while j < n and (not s[j].isspace()) and s[j] not in (",", "，", "(", ")", '"'):
+            j += 1
+        word = s[i:j].strip()
+        if word:
+            up = word.upper()
+            if up == "OR":
+                tokens.append(("OR", "OR"))
+            elif up == "AND":
+                tokens.append(("AND", "AND"))
+            else:
+                tokens.append(("TERM", word))
+        i = j
     return tokens
+
+
+def parse_boolean_query_ast(raw_input: Optional[str], default_logic: str = "and") -> Optional[Dict[str, Any]]:
+    tokens = tokenize_boolean_query(raw_input)
+    if not tokens:
+        return None
+    has_explicit_or = any(k == "OR" for k, _ in tokens)
+    lparen_count = sum(1 for k, _ in tokens if k == "LPAREN")
+    implicit_op = "or" if (default_logic == "or" and not has_explicit_or and lparen_count <= 1) else "and"
+    pos = 0
+    n = len(tokens)
+
+    def make_group(kind: str, items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        flat: List[Dict[str, Any]] = []
+        for it in items:
+            if not it:
+                continue
+            if it["type"] == kind:
+                flat.extend(it["children"])
+            else:
+                flat.append(it)
+        if not flat:
+            return None
+        if len(flat) == 1:
+            return flat[0]
+        return {"type": kind, "children": flat}
+
+    def parse_expr() -> Optional[Dict[str, Any]]:
+        return parse_or()
+
+    def parse_or() -> Optional[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        first = parse_and()
+        if first:
+            items.append(first)
+        while pos < n and tokens[pos][0] == "OR":
+            pos_inc()
+            nxt = parse_and()
+            if nxt:
+                items.append(nxt)
+        return make_group("or", items)
+
+    def pos_inc():
+        nonlocal pos
+        pos += 1
+
+    def parse_and() -> Optional[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        explicit_and = False
+        first = parse_primary()
+        if first:
+            items.append(first)
+        while pos < n:
+            tok_kind = tokens[pos][0]
+            if tok_kind in ("OR", "RPAREN"):
+                break
+            if tok_kind == "AND":
+                explicit_and = True
+                pos_inc()
+                nxt = parse_primary()
+                if nxt:
+                    items.append(nxt)
+                continue
+            nxt = parse_primary()
+            if nxt:
+                items.append(nxt)
+            else:
+                break
+        group_kind = "and" if explicit_and else implicit_op
+        return make_group(group_kind, items)
+
+    def parse_primary() -> Optional[Dict[str, Any]]:
+        nonlocal pos
+        if pos >= n:
+            return None
+        kind, val = tokens[pos]
+        if kind == "LPAREN":
+            pos += 1
+            inner = parse_expr()
+            if pos < n and tokens[pos][0] == "RPAREN":
+                pos += 1
+            return inner
+        if kind == "TERM":
+            pos += 1
+            return {"type": "term", "value": val}
+        if kind == "RPAREN":
+            return None
+        pos += 1
+        return None
+
+    top_parts: List[Dict[str, Any]] = []
+    while pos < n:
+        if tokens[pos][0] == "RPAREN":
+            pos += 1
+            continue
+        sub = parse_expr()
+        if sub:
+            top_parts.append(sub)
+        else:
+            pos += 1
+    return make_group(implicit_op, top_parts)
+
+
+def compile_gallery_dl_content_expr(node: Optional[Dict[str, Any]]) -> str:
+    if not node:
+        return ""
+    ntype = node.get("type")
+    if ntype == "term":
+        val = str(node.get("value") or "").lower()
+        return f"({repr(val)} in (content or '').lower())" if val else ""
+    children = [compile_gallery_dl_content_expr(c) for c in (node.get("children") or [])]
+    children = [c for c in children if c]
+    if not children:
+        return ""
+    if len(children) == 1:
+        return children[0]
+    joiner = " or " if ntype == "or" else " and "
+    return f"({joiner.join(children)})"
+
+
+def extract_tg_search_queries(node: Optional[Dict[str, Any]], max_queries: int = 8) -> List[str]:
+    if not node:
+        return []
+
+    def expand(cur: Dict[str, Any]) -> List[List[str]]:
+        ctype = cur.get("type")
+        if ctype == "term":
+            v = str(cur.get("value") or "").strip()
+            return [[v]] if v else []
+        children = cur.get("children") or []
+        if ctype == "or":
+            out: List[List[str]] = []
+            for ch in children:
+                out.extend(expand(ch))
+            return out
+        # and node: combine child query groups within max_queries budget
+        child_groups = [expand(ch) for ch in children]
+        child_groups = [cg for cg in child_groups if cg]
+        if not child_groups:
+            return []
+        acc: List[List[str]] = [[]]
+        overflowed = False
+        for cg in child_groups:
+            if len(acc) * len(cg) <= max_queries:
+                acc = [a + b for a in acc for b in cg]
+            else:
+                overflowed = True
+                break
+        if overflowed:
+            best = min(child_groups, key=len)
+            if len(best) <= max_queries:
+                return best
+            return best[:max_queries]
+        return acc
+
+    raw_groups = expand(node)
+    queries: List[str] = []
+    seen = set()
+    for grp in raw_groups:
+        parts = []
+        for t in grp:
+            clean_t = t.strip()
+            if clean_t and clean_t not in parts:
+                parts.append(clean_t)
+        q = " ".join(parts).strip()
+        if q and q.lower() not in seen:
+            seen.add(q.lower())
+            queries.append(q)
+    return queries
+
+
+def eval_boolean_query_ast(text: str, node: Optional[Dict[str, Any]]) -> bool:
+    if not node:
+        return True
+    norm = (text or "").lower()
+    if not norm:
+        return False
+
+    def walk(cur: Dict[str, Any]) -> bool:
+        ctype = cur.get("type")
+        if ctype == "term":
+            v = str(cur.get("value") or "").lower()
+            return (v in norm) if v else True
+        children = cur.get("children") or []
+        if not children:
+            return True
+        if ctype == "or":
+            return any(walk(c) for c in children)
+        return all(walk(c) for c in children)
+
+    return walk(node)
+
+
+def split_query_terms_preserve_quotes(raw_input: Optional[str]) -> List[str]:
+    tokens = tokenize_boolean_query(raw_input)
+    return [val for kind, val in tokens if kind == "TERM" and val]
+
+
+def parse_tg_tags(raw_input: Optional[str]) -> List[str]:
+    return split_query_terms_preserve_quotes(raw_input)
 
 
 def matches_tg_tags(text: str, tags: List[str], logic: str) -> bool:
@@ -1332,6 +1670,7 @@ def scan_existing_stems(folder: Path) -> set:
 
 @app.on_event("startup")
 async def on_startup() -> None:
+    auto_sync_system_proxy()
     await tg_mgr.restore_from_disk_if_present()
 
 
@@ -1353,6 +1692,7 @@ async def serve_index():
 
 @app.get("/api/health")
 async def api_health():
+    auto_sync_system_proxy()
     bin_path = find_gallery_dl_binary()
     browser_path, browser_name = find_desktop_browser()
     hist = load_history_index()
@@ -1363,6 +1703,9 @@ async def api_health():
         "exe_path": bin_path or "",
         "proxy": user_settings.get("proxy", ""),
         "has_proxy": bool(user_settings.get("proxy", "")),
+        "proxy_mode": user_settings.get("proxy_mode", "auto"),
+        "proxy_auto_synced": bool(proxy_sync_state.get("auto_synced")),
+        "proxy_last_sync_at": proxy_sync_state.get("last_sync_at", ""),
         "has_token": bool(user_settings.get("auth_token", "")),
         "is_windows": sys.platform == "win32",
         "history_count": hist["total"],
@@ -1460,7 +1803,12 @@ async def api_xbrowser_extension_token(req: Request):
 
 @app.get("/api/settings")
 async def api_get_settings():
-    return user_settings
+    auto_sync_system_proxy()
+    return {
+        **user_settings,
+        "proxy_auto_synced": bool(proxy_sync_state.get("auto_synced")),
+        "proxy_last_sync_at": proxy_sync_state.get("last_sync_at", ""),
+    }
 
 
 @app.post("/api/settings")
@@ -1469,22 +1817,306 @@ async def api_save_settings(req: Request):
     try:
         auth_token = str(body.get("auth_token") or "").strip()
         proxy = normalize_proxy_url(str(body.get("proxy") or ""))
+        req_mode = str(body.get("proxy_mode") or "").strip().lower()
+        if req_mode in ("auto", "manual"):
+            proxy_mode = req_mode
+        else:
+            sys_res = read_windows_system_proxy()
+            proxy_mode = "auto" if (proxy and sys_res.get("enabled") and sys_res.get("proxy") == proxy) else "manual"
+
         user_settings["auth_token"] = auth_token
         user_settings["proxy"] = proxy
+        user_settings["proxy_mode"] = proxy_mode
         save_user_settings(user_settings)
+        if proxy_mode == "auto":
+            auto_sync_system_proxy()
+        else:
+            proxy_sync_state["auto_synced"] = False
         return {
             "ok": True,
-            "has_token": bool(auth_token),
-            "has_proxy": bool(proxy),
-            "proxy": proxy,
+            "has_token": bool(user_settings.get("auth_token")),
+            "has_proxy": bool(user_settings.get("proxy")),
+            "proxy": user_settings.get("proxy", ""),
+            "proxy_mode": user_settings.get("proxy_mode", "auto"),
+            "proxy_auto_synced": bool(proxy_sync_state.get("auto_synced")),
         }
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/system-proxy")
-async def api_system_proxy():
+async def api_system_proxy(apply: bool = Query(False)):
+    if apply:
+        res = auto_sync_system_proxy(force_enable_auto=True)
+        return {
+            "enabled": res["enabled"],
+            "proxy": res["proxy"] if res["enabled"] else "",
+            "detail": res["detail"],
+            "applied": bool(res["synced"]),
+        }
     return read_windows_system_proxy()
+
+
+TRANSLATE_LANG_META: Dict[str, Dict[str, str]] = {
+    "zh": {"label": "中文", "google": "zh-CN", "mymemory": "zh-CN"},
+    "en": {"label": "英文", "google": "en", "mymemory": "en"},
+    "ja": {"label": "日文", "google": "ja", "mymemory": "ja"},
+    "ko": {"label": "韩文", "google": "ko", "mymemory": "ko"},
+}
+TRANSLATE_LANG_ORDER = ["zh", "en", "ja", "ko"]
+TRANSLATE_CACHE_TTL_SEC = 1800.0
+TRANSLATE_CACHE_MAX = 1000
+_translate_cache_lock = threading.Lock()
+_translate_cache: Dict[Tuple[str, str, str], Tuple[float, Dict[str, str]]] = {}
+
+
+def detect_text_language(text: str) -> str:
+    s = (text or "").strip()
+    if re.search(r"[\u3040-\u30ff]", s):
+        return "ja"
+    if re.search(r"[\uac00-\ud7af\u1100-\u11ff]", s):
+        return "ko"
+    if re.search(r"[\u4e00-\u9fff]", s):
+        return "zh"
+    return "en"
+
+
+def _http_get_json_sync(url: str, proxy_url: str = "", timeout_sec: float = 6.0) -> Any:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json, text/plain, */*",
+    }
+    if proxy_url and proxy_url.lower().startswith("socks"):
+        curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+        if curl_bin:
+            proc = subprocess.run(
+                [curl_bin, "-sS", "-m", str(int(timeout_sec)), "--proxy", proxy_url, "-A", headers["User-Agent"], url],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec + 2,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return json.loads(proc.stdout)
+            raise RuntimeError(proc.stderr.strip() or "SOCKS 代理请求失败")
+
+    req = urllib.request.Request(url, headers=headers)
+    if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+        with opener.open(req, timeout=timeout_sec) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _translate_single_sync(query: str, source_lang: str, target_lang: str, proxy_url: str) -> Dict[str, str]:
+    cache_key = (query.strip().lower(), source_lang, target_lang)
+    now = time.time()
+    with _translate_cache_lock:
+        cached = _translate_cache.get(cache_key)
+        if cached and cached[0] > now:
+            return dict(cached[1])
+        if cached:
+            _translate_cache.pop(cache_key, None)
+
+    meta_tl = TRANSLATE_LANG_META[target_lang]
+    meta_sl = TRANSLATE_LANG_META.get(source_lang, TRANSLATE_LANG_META["zh"])
+    g_url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={meta_tl['google']}&dt=t&q={quote(query)}"
+
+    def store_cache(res: Dict[str, str]) -> Dict[str, str]:
+        with _translate_cache_lock:
+            if len(_translate_cache) >= TRANSLATE_CACHE_MAX:
+                oldest_key = next(iter(_translate_cache), None)
+                if oldest_key is not None:
+                    _translate_cache.pop(oldest_key, None)
+            _translate_cache[cache_key] = (time.time() + TRANSLATE_CACHE_TTL_SEC, dict(res))
+        return res
+
+    proxy_candidates = [proxy_url, ""] if proxy_url else [""]
+    for pxy in proxy_candidates:
+        try:
+            data = _http_get_json_sync(g_url, pxy, timeout_sec=5.5)
+            if isinstance(data, list) and data and isinstance(data[0], list):
+                translated = "".join(str(seg[0]) for seg in data[0] if isinstance(seg, list) and seg and seg[0]).strip()
+                detected_raw = str(data[2]).lower() if len(data) > 2 and data[2] else ""
+                if translated:
+                    return store_cache({"text": translated, "provider": "google", "detected": detected_raw})
+        except Exception:
+            continue
+
+    mm_sl = meta_sl["mymemory"]
+    mm_tl = meta_tl["mymemory"]
+    if mm_sl != mm_tl:
+        mm_url = f"https://api.mymemory.translated.net/get?q={quote(query)}&langpair={quote(mm_sl + '|' + mm_tl)}"
+        for pxy in (["", proxy_url] if proxy_url else [""]):
+            try:
+                data = _http_get_json_sync(mm_url, pxy, timeout_sec=6.0)
+                if isinstance(data, dict):
+                    resp_data = data.get("responseData") or {}
+                    translated = str(resp_data.get("translatedText") or "").strip()
+                    if translated and "MYMEMORY WARNING" not in translated.upper():
+                        return store_cache({"text": translated, "provider": "mymemory", "detected": source_lang})
+            except Exception:
+                continue
+
+    raise RuntimeError(f"无法翻译至{meta_tl['label']}，请检查网络连接或代理设置")
+
+
+def _format_translated_token(translated: str, has_hash: bool) -> str:
+    cleaned = re.sub(r"\s+", " ", (translated or "").strip()).strip('"').strip()
+    if not cleaned:
+        return ""
+    if has_hash:
+        body = cleaned.lstrip("#").strip()
+        body = re.sub(r"['’`]", "", body)
+        body = re.sub(r"[-–—.,!?;:/\\()\[\]{}\"“”「」『』【】（）+&~·@#]+", " ", body)
+        parts = [p for p in re.split(r"\s+", body) if p]
+        multi = len(parts) > 1
+        camel_parts: List[str] = []
+        for p in parts:
+            sanitized = re.sub(r"[^\w]", "", p)
+            if not sanitized:
+                continue
+            if multi and sanitized.isascii() and sanitized[0].isalpha():
+                camel_parts.append(sanitized[0].upper() + sanitized[1:])
+            else:
+                camel_parts.append(sanitized)
+        camel = "".join(camel_parts)
+        return f"#{camel}" if camel else ""
+    cleaned_kw = re.sub(r"\s+", " ", cleaned.replace('"', " ")).strip()
+    if not cleaned_kw:
+        return ""
+    if re.search(r"\s+", cleaned_kw):
+        return f'"{cleaned_kw}"'
+    return cleaned_kw
+
+
+@app.post("/api/translate")
+async def api_translate(req: Request):
+    body = await req.json()
+    raw_terms_input = body.get("terms")
+    raw_terms: List[str] = []
+    if isinstance(raw_terms_input, list):
+        for item in raw_terms_input:
+            s = str(item or "").strip()
+            if s:
+                raw_terms.append(s)
+        if len(raw_terms) > 5:
+            raise HTTPException(status_code=400, detail="单次最多支持同时翻译 5 个词条")
+    else:
+        single = str(body.get("text") or "").strip()
+        if single:
+            raw_terms.append(single)
+
+    if not raw_terms:
+        raise HTTPException(status_code=400, detail="请先输入要翻译的关键词或 #标签")
+
+    req_source = str(body.get("source_lang") or "").strip().lower()
+    parsed_terms: List[Dict[str, Any]] = []
+    for idx, raw_term in enumerate(raw_terms):
+        if len(raw_term) > 120:
+            raise HTTPException(status_code=400, detail="单条翻译词条请控制在 120 个字符以内")
+        has_hash = raw_term.startswith("#")
+        clean_query = raw_term.lstrip("#").strip().strip('"').strip()
+        if not clean_query:
+            raise HTTPException(status_code=400, detail="请先输入有效的关键词或 #标签")
+        term_sl = req_source if req_source in TRANSLATE_LANG_META else detect_text_language(clean_query)
+        parsed_terms.append({
+            "index": idx,
+            "source_text": raw_term,
+            "clean_query": clean_query,
+            "has_hash": has_hash,
+            "source_lang": term_sl,
+            "source_label": TRANSLATE_LANG_META[term_sl]["label"],
+            "hashtag_token": _format_translated_token(clean_query, True),
+            "keyword_token": _format_translated_token(clean_query, False),
+            "token": _format_translated_token(clean_query, has_hash),
+        })
+
+    auto_sync_system_proxy()
+    proxy_url = user_settings.get("proxy", "").strip()
+
+    primary_source_lang = parsed_terms[0]["source_lang"]
+    raw_targets = body.get("targets")
+    if isinstance(raw_targets, list) and raw_targets:
+        targets = []
+        for t in raw_targets:
+            code = str(t).strip().lower()
+            if code in TRANSLATE_LANG_META and code not in targets:
+                targets.append(code)
+    else:
+        targets = [lang for lang in TRANSLATE_LANG_ORDER if lang != primary_source_lang]
+
+    if not targets:
+        targets = [lang for lang in TRANSLATE_LANG_ORDER if lang != primary_source_lang]
+
+    async def translate_term_item(term_info: Dict[str, Any]) -> Dict[str, Any]:
+        clean_q = term_info["clean_query"]
+        term_sl = term_info["source_lang"]
+        term_hash = term_info["has_hash"]
+
+        async def run_one(tl: str):
+            if tl == term_sl:
+                return {
+                    "lang": tl,
+                    "label": TRANSLATE_LANG_META[tl]["label"],
+                    "text": clean_q,
+                    "token": _format_translated_token(clean_q, term_hash),
+                    "hashtag_token": _format_translated_token(clean_q, True),
+                    "keyword_token": _format_translated_token(clean_q, False),
+                    "provider": "source",
+                    "ok": True,
+                }
+            try:
+                res = await asyncio.to_thread(_translate_single_sync, clean_q, term_sl, tl, proxy_url)
+                text_out = res["text"]
+                return {
+                    "lang": tl,
+                    "label": TRANSLATE_LANG_META[tl]["label"],
+                    "text": text_out,
+                    "token": _format_translated_token(text_out, term_hash),
+                    "hashtag_token": _format_translated_token(text_out, True),
+                    "keyword_token": _format_translated_token(text_out, False),
+                    "provider": res.get("provider", "google"),
+                    "ok": True,
+                }
+            except Exception as exc:
+                return {
+                    "lang": tl,
+                    "label": TRANSLATE_LANG_META[tl]["label"],
+                    "text": "",
+                    "token": "",
+                    "hashtag_token": "",
+                    "keyword_token": "",
+                    "error": str(exc),
+                    "ok": False,
+                }
+
+        term_results = await asyncio.gather(*(run_one(tl) for tl in targets))
+        return {
+            **term_info,
+            "translations": term_results,
+        }
+
+    term_outputs = await asyncio.gather(*(translate_term_item(t) for t in parsed_terms))
+    all_translations = [tr for t in term_outputs for tr in t["translations"]]
+    if not any(r.get("ok") for r in all_translations):
+        first_err = next((r.get("error") for r in all_translations if r.get("error")), "翻译服务暂时不可用，请检查网络或代理设置")
+        raise HTTPException(status_code=502, detail=first_err)
+
+    first_term = term_outputs[0]
+    return {
+        "ok": True,
+        "source_text": first_term["source_text"],
+        "clean_query": first_term["clean_query"],
+        "has_hash": first_term["has_hash"],
+        "source_lang": first_term["source_lang"],
+        "source_label": first_term["source_label"],
+        "translations": first_term["translations"],
+        "terms": term_outputs,
+    }
 
 
 @app.post("/api/open-folder")
@@ -1512,6 +2144,7 @@ async def api_run_x(req: Request):
     if not bin_path:
         raise HTTPException(status_code=400, detail="未找到 gallery-dl.exe，请将 gallery-dl.exe 放到本程序同级目录或系统 PATH 中。")
 
+    auto_sync_system_proxy()
     payload = await req.json()
     try:
         urls = resolve_target_urls(payload)
@@ -1580,6 +2213,7 @@ async def api_update_core():
     bin_path = find_gallery_dl_binary()
     if not bin_path:
         raise HTTPException(status_code=400, detail="未找到 gallery-dl.exe，请先下载 gallery-dl.exe 放到同级目录。")
+    auto_sync_system_proxy()
     cmd = [bin_path, "-U"]
     if user_settings.get("proxy", "").strip():
         cmd.extend(["--proxy", normalize_proxy_url(user_settings["proxy"])])
@@ -1755,8 +2389,11 @@ async def api_tg_run(req: Request):
         else "single"
     )
     type_filter = payload.get("type_filter") if payload.get("type_filter") in ("group", "channel") else "all"
-    tags = parse_tg_tags(payload.get("tags_input"))
+    raw_tags_input = str(payload.get("tags_input") or "").strip()
+    tags = parse_tg_tags(raw_tags_input)
     tag_logic = "or" if payload.get("tag_logic") == "or" else "and"
+    tag_ast = parse_boolean_query_ast(raw_tags_input, tag_logic)
+    tg_search_queries = extract_tg_search_queries(tag_ast) if tag_ast else []
     media_type = payload.get("media_type") if payload.get("media_type") in ("photos", "videos") else "all"
 
     limit_raw = payload.get("message_limit", 200)
@@ -1823,7 +2460,7 @@ async def api_tg_run(req: Request):
         target_query = target_val
         target_label = disp
 
-    header_cmd = f'telegram-dl --target "{target_label}" --media {media_type} --tags "{" ".join(tags) or "ALL"}" --limit {"all" if message_limit == 0 else message_limit}{" --simulate" if simulate else ""}'
+    header_cmd = f'telegram-dl --target "{target_label}" --media {media_type} --tags "{raw_tags_input or "ALL"}" --limit {"all" if message_limit == 0 else message_limit}{" --simulate" if simulate else ""}'
 
     async def tg_runner(stop_ev: threading.Event):
         client = tg_mgr.client
@@ -1867,18 +2504,18 @@ async def api_tg_run(req: Request):
                         anchors.append((mid, gid_key))
 
             if tags:
-                queries = tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)]
+                queries = tg_search_queries or (tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)])
                 for q in queries:
                     if stop_ev.is_set():
                         break
+                    q_count = 0
                     async for m in client.iter_messages(entity, limit=per_limit, search=q, filter=tl_filter):
                         if stop_ev.is_set():
                             break
                         rec(m)
-                        if per_limit and len(local_by_id) >= per_limit:
+                        q_count += 1
+                        if per_limit and q_count >= per_limit:
                             break
-                    if per_limit and len(local_by_id) >= per_limit:
-                        break
                 if not stop_ev.is_set() and anchors:
                     matched_gids = {g for _, g in anchors}
                     cand_ids = sorted({mid + d for mid, _ in anchors for d in range(-9, 10) if mid + d > 0 and (mid + d) not in local_by_id})
@@ -1919,12 +2556,13 @@ async def api_tg_run(req: Request):
 
         if source_mode == "dialog" and dialog_scope == "all_chats":
             if tags:
-                queries = tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)]
-                task_manager.append_log(f"正在通过 Telegram「我的聊天」全局检索「{(' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
+                queries = tg_search_queries or (tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)])
+                task_manager.append_log(f"正在通过 Telegram「我的聊天」全局检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
                 global_anchors: List[Tuple[Any, str, int, str, str, str]] = []
                 for q in queries:
                     if stop_ev.is_set():
                         break
+                    q_count = 0
                     async for m in client.iter_messages(None, limit=iter_limit, search=q, filter=tl_filter):
                         if stop_ev.is_set():
                             break
@@ -1945,6 +2583,7 @@ async def api_tg_run(req: Request):
                         ukey = f"{cid}_{m.id}"
                         if ukey not in collected:
                             collected[ukey] = {"msg": m, "chatIdStr": cid, "chatTitle": ctitle, "chatUsername": cuser}
+                        q_count += 1
                         gid = getattr(m, "grouped_id", None)
                         if gid is not None:
                             gkey = f"{cid}_{gid}"
@@ -1954,10 +2593,8 @@ async def api_tg_run(req: Request):
                             peer_ent = getattr(m, "input_chat", None) or tg_mgr.entity_map.get(cid)
                             if peer_ent:
                                 global_anchors.append((peer_ent, cid, int(m.id), gkey, ctitle, cuser))
-                        if message_limit > 0 and len(collected) >= message_limit:
+                        if message_limit > 0 and q_count >= message_limit:
                             break
-                    if message_limit > 0 and len(collected) >= message_limit:
-                        break
 
                 if not stop_ev.is_set() and global_anchors:
                     by_chat: Dict[str, List[Tuple[Any, str, int, str, str, str]]] = {}
@@ -2018,7 +2655,7 @@ async def api_tg_run(req: Request):
             ctitle = str(getattr(ent, "title", None) or getattr(ent, "username", None) or target_label)
             cuser = str(getattr(ent, "username", None) or "")
             if tags:
-                task_manager.append_log(f"正在通过 Telegram「看此聊天」服务端检索「{(' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
+                task_manager.append_log(f"正在通过 Telegram「看此聊天」服务端检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
             else:
                 task_manager.append_log(f"开始拉取群组「{ctitle}」最新媒体消息（{limit_desc}）...")
             await scan_entity(ent, cid, ctitle, cuser, iter_limit)
@@ -2043,7 +2680,7 @@ async def api_tg_run(req: Request):
             gid = getattr(msg, "grouped_id", None)
             gkey = f"{cid}_{gid}" if gid is not None else ""
             text = own_text if own_text.strip() else (album_captions.get(gkey, "") if gkey else "")
-            if not matches_tg_tags(text, tags, tag_logic):
+            if not (eval_boolean_query_ast(text, tag_ast) if tag_ast else matches_tg_tags(text, tags, tag_logic)):
                 continue
 
             kind, ext = classify_tg_media(msg)

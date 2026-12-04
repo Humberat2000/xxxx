@@ -194,15 +194,212 @@ function maskPhone(phone: string): string {
   return `${trimmed.slice(0, 3)}****${trimmed.slice(-4)}`;
 }
 
+type TgBooleanNode =
+  | { type: 'term'; value: string }
+  | { type: 'and' | 'or'; children: TgBooleanNode[] };
+
+function tokenizeTgBooleanQuery(rawInput: string | undefined): Array<{ kind: 'LPAREN' | 'RPAREN' | 'OR' | 'AND' | 'TERM'; value: string }> {
+  const s = (rawInput || '').trim();
+  if (!s) return [];
+  const tokens: Array<{ kind: 'LPAREN' | 'RPAREN' | 'OR' | 'AND' | 'TERM'; value: string }> = [];
+  let i = 0;
+  const n = s.length;
+  while (i < n) {
+    const ch = s[i];
+    if (/\s/.test(ch) || ch === ',' || ch === '，') {
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      tokens.push({ kind: 'LPAREN', value: '(' });
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ kind: 'RPAREN', value: ')' });
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < n && s[j] !== '"') j += 1;
+      const val = s.slice(i + 1, j).trim();
+      if (val) tokens.push({ kind: 'TERM', value: val });
+      i = j < n ? j + 1 : n;
+      continue;
+    }
+    let j = i;
+    while (j < n && !/\s/.test(s[j]) && s[j] !== ',' && s[j] !== '，' && s[j] !== '(' && s[j] !== ')' && s[j] !== '"') {
+      j += 1;
+    }
+    const word = s.slice(i, j).trim();
+    if (word) {
+      const up = word.toUpperCase();
+      if (up === 'OR') tokens.push({ kind: 'OR', value: 'OR' });
+      else if (up === 'AND') tokens.push({ kind: 'AND', value: 'AND' });
+      else tokens.push({ kind: 'TERM', value: word });
+    }
+    i = j;
+  }
+  return tokens;
+}
+
+function parseTgBooleanAst(rawInput: string | undefined, defaultLogic: 'and' | 'or' = 'and'): TgBooleanNode | null {
+  const tokens = tokenizeTgBooleanQuery(rawInput);
+  if (!tokens.length) return null;
+  const hasExplicitOr = tokens.some((t) => t.kind === 'OR');
+  const lparenCount = tokens.filter((t) => t.kind === 'LPAREN').length;
+  const implicitOp: 'and' | 'or' = defaultLogic === 'or' && !hasExplicitOr && lparenCount <= 1 ? 'or' : 'and';
+  let pos = 0;
+
+  const makeGroup = (kind: 'and' | 'or', items: Array<TgBooleanNode | null>): TgBooleanNode | null => {
+    const flat: TgBooleanNode[] = [];
+    for (const it of items) {
+      if (!it) continue;
+      if (it.type === kind) flat.push(...it.children);
+      else flat.push(it);
+    }
+    if (!flat.length) return null;
+    if (flat.length === 1) return flat[0];
+    return { type: kind, children: flat };
+  };
+
+  const parsePrimary = (): TgBooleanNode | null => {
+    if (pos >= tokens.length) return null;
+    const tok = tokens[pos];
+    if (tok.kind === 'LPAREN') {
+      pos += 1;
+      const inner = parseOr();
+      if (pos < tokens.length && tokens[pos].kind === 'RPAREN') pos += 1;
+      return inner;
+    }
+    if (tok.kind === 'TERM') {
+      pos += 1;
+      return { type: 'term', value: tok.value };
+    }
+    if (tok.kind === 'RPAREN') return null;
+    pos += 1;
+    return null;
+  };
+
+  const parseAnd = (): TgBooleanNode | null => {
+    const items: Array<TgBooleanNode | null> = [];
+    let explicitAnd = false;
+    items.push(parsePrimary());
+    while (pos < tokens.length) {
+      const k = tokens[pos].kind;
+      if (k === 'OR' || k === 'RPAREN') break;
+      if (k === 'AND') {
+        explicitAnd = true;
+        pos += 1;
+        items.push(parsePrimary());
+        continue;
+      }
+      const nxt = parsePrimary();
+      if (nxt) items.push(nxt);
+      else break;
+    }
+    return makeGroup(explicitAnd ? 'and' : implicitOp, items);
+  };
+
+  const parseOr = (): TgBooleanNode | null => {
+    const items: Array<TgBooleanNode | null> = [];
+    items.push(parseAnd());
+    while (pos < tokens.length && tokens[pos].kind === 'OR') {
+      pos += 1;
+      items.push(parseAnd());
+    }
+    return makeGroup('or', items);
+  };
+
+  const top: Array<TgBooleanNode | null> = [];
+  while (pos < tokens.length) {
+    if (tokens[pos].kind === 'RPAREN') {
+      pos += 1;
+      continue;
+    }
+    const sub = parseOr();
+    if (sub) top.push(sub);
+    else pos += 1;
+  }
+  return makeGroup(implicitOp, top);
+}
+
+function extractTgSearchQueries(node: TgBooleanNode | null, maxQueries = 8): string[] {
+  if (!node) return [];
+  const expand = (cur: TgBooleanNode): string[][] => {
+    if (cur.type === 'term') {
+      const v = cur.value.trim();
+      return v ? [[v]] : [];
+    }
+    if (cur.type === 'or') {
+      const out: string[][] = [];
+      for (const ch of cur.children) out.push(...expand(ch));
+      return out;
+    }
+    const childGroups = cur.children.map((ch) => expand(ch)).filter((g) => g.length > 0);
+    if (!childGroups.length) return [];
+    let acc: string[][] = [[]];
+    let overflowed = false;
+    for (const cg of childGroups) {
+      if (acc.length * cg.length <= maxQueries) {
+        const next: string[][] = [];
+        for (const a of acc) {
+          for (const b of cg) next.push([...a, ...b]);
+        }
+        acc = next;
+      } else {
+        overflowed = true;
+        break;
+      }
+    }
+    if (overflowed) {
+      let best = childGroups[0];
+      for (const cg of childGroups) {
+        if (cg.length < best.length) best = cg;
+      }
+      return best.slice(0, maxQueries);
+    }
+    return acc;
+  };
+
+  const rawGroups = expand(node);
+  const queries: string[] = [];
+  const seen = new Set<string>();
+  for (const grp of rawGroups) {
+    const parts: string[] = [];
+    for (const t of grp) {
+      const cleanT = t.trim();
+      if (cleanT && !parts.includes(cleanT)) parts.push(cleanT);
+    }
+    const q = parts.join(' ').trim();
+    if (q && !seen.has(q.toLowerCase())) {
+      seen.add(q.toLowerCase());
+      queries.push(q);
+    }
+  }
+  return queries;
+}
+
+function evalTgBooleanAst(text: string, node: TgBooleanNode | null): boolean {
+  if (!node) return true;
+  const norm = (text || '').toLowerCase();
+  if (!norm) return false;
+  const walk = (cur: TgBooleanNode): boolean => {
+    if (cur.type === 'term') {
+      const v = cur.value.toLowerCase();
+      return v ? norm.includes(v) : true;
+    }
+    if (!cur.children.length) return true;
+    return cur.type === 'or' ? cur.children.some(walk) : cur.children.every(walk);
+  };
+  return walk(node);
+}
+
 function parseTelegramTags(rawInput: string | undefined): string[] {
-  const raw = (rawInput || '').trim();
-  if (!raw) return [];
-  const unwrapped =
-    raw.startsWith('(') && raw.endsWith(')') ? raw.slice(1, -1) : raw;
-  return unwrapped
-    .split(/[\s,，]+/)
-    .map((t) => t.replace(/^"+|"+$/g, '').trim())
-    .filter((t) => t && t.toUpperCase() !== 'OR' && t.toUpperCase() !== 'AND');
+  return tokenizeTgBooleanQuery(rawInput)
+    .filter((t) => t.kind === 'TERM' && t.value)
+    .map((t) => t.value);
 }
 
 function matchesTagFilter(text: string, tags: string[], logic: 'and' | 'or'): boolean {
@@ -838,8 +1035,11 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
   const typeFilter: 'all' | 'group' | 'channel' =
     payload.type_filter === 'group' || payload.type_filter === 'channel' ? payload.type_filter : 'all';
 
-  const tags = parseTelegramTags(payload.tags_input);
+  const rawTagsInput = (payload.tags_input || '').trim();
+  const tags = parseTelegramTags(rawTagsInput);
   const tagLogic: 'and' | 'or' = payload.tag_logic === 'or' ? 'or' : 'and';
+  const tagAst = parseTgBooleanAst(rawTagsInput, tagLogic);
+  const tgSearchQueries = tagAst ? extractTgSearchQueries(tagAst) : [];
   const mediaType: 'all' | 'photos' | 'videos' =
     payload.media_type === 'photos' || payload.media_type === 'videos' ? payload.media_type : 'all';
   const limitRaw = payload.message_limit !== undefined ? Number(payload.message_limit) : 200;
@@ -928,7 +1128,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
   }
 
   const client = tgState.client;
-  const headerCmd = `telegram-dl --target "${targetLabel}" --media ${mediaType} --tags "${tags.join(' ') || 'ALL'}" --limit ${messageLimit === 0 ? 'all' : messageLimit}${simulate ? ' --simulate' : ''}`;
+  const headerCmd = `telegram-dl --target "${targetLabel}" --media ${mediaType} --tags "${rawTagsInput || 'ALL'}" --limit ${messageLimit === 0 ? 'all' : messageLimit}${simulate ? ' --simulate' : ''}`;
 
   taskManager.startAsyncTask(
     simulate ? 'simulate' : 'download',
@@ -985,15 +1185,16 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         };
 
         if (tags.length > 0) {
-          const searchQueries = tagLogic === 'or' && tags.length > 1 ? tags : [tags.join(' ')];
+          const searchQueries = tgSearchQueries.length ? tgSearchQueries : (tagLogic === 'or' && tags.length > 1 ? tags : [tags.join(' ')]);
           for (const q of searchQueries) {
             if (signal.aborted) break;
+            let qCount = 0;
             for await (const msg of client.iterMessages(entity, { search: q, limit: perChatLimit, filter: tlFilter })) {
               if (signal.aborted) break;
               recordLocal(msg);
-              if (perChatLimit && localById.size >= perChatLimit) break;
+              qCount += 1;
+              if (perChatLimit && qCount >= perChatLimit) break;
             }
-            if (perChatLimit && localById.size >= perChatLimit) break;
           }
 
           if (!signal.aborted && albumAnchors.length > 0) {
@@ -1049,12 +1250,13 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
 
       if (sourceMode === 'dialog' && dialogScope === 'all_chats') {
         if (tags.length > 0) {
-          const searchQueries = tagLogic === 'or' && tags.length > 1 ? tags : [tags.join(' ')];
-          log(`正在通过 Telegram「我的聊天」全局检索「${tags.join(tagLogic === 'or' ? ' OR ' : ' ')}」（${limitDesc}）...`);
+          const searchQueries = tgSearchQueries.length ? tgSearchQueries : (tagLogic === 'or' && tags.length > 1 ? tags : [tags.join(' ')]);
+          log(`正在通过 Telegram「我的聊天」全局检索「${rawTagsInput || tags.join(tagLogic === 'or' ? ' OR ' : ' ')}」（${limitDesc}）...`);
           const globalAlbumAnchors: Array<{ entity: Api.TypeEntityLike; chatIdStr: string; id: number; gidKey: string; chatTitle: string; chatUsername: string }> = [];
 
           for (const q of searchQueries) {
             if (signal.aborted) break;
+            let qCount = 0;
             for await (const msg of client.iterMessages(undefined, { search: q, limit: iterLimit, filter: tlFilter })) {
               if (signal.aborted) break;
               if (!msg.isGroup && !msg.isChannel) continue;
@@ -1073,6 +1275,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
               if (!collectedMap.has(uniqueKey)) {
                 collectedMap.set(uniqueKey, { msg, chatIdStr, chatTitle, chatUsername });
               }
+              qCount += 1;
               const msgText = String(msg.message || '').trim();
               if (msg.groupedId != null) {
                 const gidKey = `${chatIdStr}_${String(msg.groupedId)}`;
@@ -1084,9 +1287,8 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
                   globalAlbumAnchors.push({ entity: peerEntity, chatIdStr, id: idNum, gidKey, chatTitle, chatUsername });
                 }
               }
-              if (messageLimit > 0 && collectedMap.size >= messageLimit) break;
+              if (messageLimit > 0 && qCount >= messageLimit) break;
             }
-            if (messageLimit > 0 && collectedMap.size >= messageLimit) break;
           }
 
           // Expand albums grouped by chat
@@ -1186,7 +1388,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         const chatUsername = String(entityObj.username || '');
 
         if (tags.length > 0) {
-          log(`正在通过 Telegram「看此聊天」服务端检索「${tags.join(tagLogic === 'or' ? ' OR ' : ' ')}」（${limitDesc}）...`);
+          log(`正在通过 Telegram「看此聊天」服务端检索「${rawTagsInput || tags.join(tagLogic === 'or' ? ' OR ' : ' ')}」（${limitDesc}）...`);
         } else {
           log(`开始拉取群组「${chatTitle}」最新媒体消息（${limitDesc}）...`);
         }
@@ -1250,7 +1452,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           : gidKey
             ? albumCaptions.get(gidKey) || ''
             : '';
-        if (!matchesTagFilter(text, tags, tagLogic)) {
+        if (!(tagAst ? evalTgBooleanAst(text, tagAst) : matchesTagFilter(text, tags, tagLogic))) {
           continue;
         }
 
