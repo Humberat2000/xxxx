@@ -118,7 +118,7 @@
             class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/70 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
             <i data-lucide="refresh-cw" class="w-4 h-4"></i>
-            <span class="hidden sm:inline">更新内核 (-U)</span>
+            <span class="hidden sm:inline">更新内核</span>
             <span class="sm:hidden">更新</span>
           </button>
 
@@ -200,7 +200,7 @@
               <i data-lucide="key-round" class="w-4 h-4"></i>
             </span>
             <div class="min-w-0">
-              <div class="text-xs text-slate-500 dark:text-slate-400">X 登录凭证 (auth_token)</div>
+              <div class="text-xs text-slate-500 dark:text-slate-400">X 登录凭证</div>
               <div id="health-token-text" class="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
                 检测中...
               </div>
@@ -407,9 +407,9 @@
                 id="search-media"
                 class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
               >
-                <option value="filter:images">仅图片 (filter:images)</option>
-                <option value="filter:videos">仅视频 (filter:videos)</option>
-                <option value="filter:media">图片 + 视频 (filter:media)</option>
+                <option value="filter:images">仅图片</option>
+                <option value="filter:videos">仅视频</option>
+                <option value="filter:media">图片 + 视频</option>
                 <option value="">不限类型</option>
               </select>
             </div>
@@ -444,7 +444,7 @@
                 checked
                 class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
               />
-              <span>排除评论区回复 <code class="font-mono text-xs text-slate-500 dark:text-slate-400">(-filter:replies)</code></span>
+              <span>排除评论区回复</span>
             </label>
 
             <label class="inline-flex items-center gap-2 cursor-pointer select-none text-sm text-slate-700 dark:text-slate-300">
@@ -454,14 +454,14 @@
                 checked
                 class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
               />
-              <span>排除纯转发 <code class="font-mono text-xs text-slate-500 dark:text-slate-400">(-filter:nativeretweets)</code></span>
+              <span>排除纯转发</span>
             </label>
           </div>
 
           <!-- Real-time Query Preview -->
           <div class="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-medium text-slate-500 dark:text-slate-400">实时生成的 X 搜索语法与链接（默认按最新排序 &amp;f=live）</span>
+              <span class="text-xs font-medium text-slate-500 dark:text-slate-400">实时生成的 X 搜索语法与链接（默认按最新排序）</span>
               <div class="flex flex-wrap items-center gap-2.5 shrink-0">
                 <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0">
                   <input
@@ -508,7 +508,7 @@
         <div id="panel-links" role="tabpanel" aria-labelledby="tab-btn-links" class="hidden pt-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              支持推文、博主主页、喜欢 (<code class="font-mono text-xs">/likes</code>)、书签 (<code class="font-mono text-xs">/i/bookmarks</code>)、列表、标签页及搜索页链接。
+              支持推文、博主主页、喜欢、书签、列表、标签页及搜索页链接。
             </p>
             <div class="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 shrink-0">
               <button
@@ -523,7 +523,7 @@
                 type="button"
                 class="px-3 py-1 text-xs font-medium rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap"
               >
-                多行批量 (-i)
+                多行批量
               </button>
             </div>
           </div>
@@ -564,6 +564,143 @@
               id="batch-links-preview"
               class="hidden max-h-36 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 divide-y divide-slate-200/70 dark:divide-slate-800"
             ></div>
+          </div>
+
+          <!-- Optional Filters for Direct Links (downloads everything if left untouched) -->
+          <div class="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="text-xs font-medium text-slate-700 dark:text-slate-300">
+                链接内附加筛选 <span class="font-normal text-slate-500 dark:text-slate-400">（全部不选/留空 = 下载所贴链接内的全部内容）</span>
+              </div>
+              <button
+                id="btn-reset-links-filters"
+                type="button"
+                class="text-xs font-medium text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0"
+              >
+                清空筛选（全部下载）
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label for="links-keyword" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  关键词 / #标签
+                </label>
+                <input
+                  id="links-keyword"
+                  type="text"
+                  placeholder="留空全部下载，如 #beta 或 #恋足"
+                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-1.5">
+                  <span class="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    语言筛选（可叠加）
+                  </span>
+                  <span id="links-lang-summary" class="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                    不限语言
+                  </span>
+                </div>
+                <div id="links-lang-group" role="group" aria-label="链接语言筛选" class="grid grid-cols-4 gap-1.5">
+                  <label class="cursor-pointer select-none">
+                    <input type="checkbox" name="links-lang-opt" value="lang:zh" data-label="中文" class="sr-only peer" />
+                    <span class="h-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 peer-checked:border-blue-500 peer-checked:bg-blue-50 dark:peer-checked:bg-blue-950/60 peer-checked:text-blue-700 dark:peer-checked:text-blue-300 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 transition-colors">
+                      中文
+                    </span>
+                  </label>
+                  <label class="cursor-pointer select-none">
+                    <input type="checkbox" name="links-lang-opt" value="lang:en" data-label="英文" class="sr-only peer" />
+                    <span class="h-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 peer-checked:border-blue-500 peer-checked:bg-blue-50 dark:peer-checked:bg-blue-950/60 peer-checked:text-blue-700 dark:peer-checked:text-blue-300 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 transition-colors">
+                      英文
+                    </span>
+                  </label>
+                  <label class="cursor-pointer select-none">
+                    <input type="checkbox" name="links-lang-opt" value="lang:ja" data-label="日文" class="sr-only peer" />
+                    <span class="h-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 peer-checked:border-blue-500 peer-checked:bg-blue-50 dark:peer-checked:bg-blue-950/60 peer-checked:text-blue-700 dark:peer-checked:text-blue-300 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 transition-colors">
+                      日文
+                    </span>
+                  </label>
+                  <label class="cursor-pointer select-none">
+                    <input type="checkbox" name="links-lang-opt" value="lang:ko" data-label="韩文" class="sr-only peer" />
+                    <span class="h-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 peer-checked:border-blue-500 peer-checked:bg-blue-50 dark:peer-checked:bg-blue-950/60 peer-checked:text-blue-700 dark:peer-checked:text-blue-300 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 transition-colors">
+                      韩文
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label for="links-media" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  内容类型
+                </label>
+                <select
+                  id="links-media"
+                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                >
+                  <option value="" selected>不限（图片+视频）</option>
+                  <option value="filter:images">仅图片</option>
+                  <option value="filter:videos">仅视频</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Zero-API Local Keyword / Hashtag Recommendations for Direct Links -->
+            <div
+              id="links-keyword-suggest-bar"
+              class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 space-y-2"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span id="links-keyword-suggest-hint" class="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  热门起始词（点击填入关键词）：
+                </span>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap shrink-0">
+                  <input
+                    id="links-opt-keyword-or"
+                    type="checkbox"
+                    class="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>多词用 OR 匹配</span>
+                </label>
+              </div>
+              <div id="links-keyword-suggest-list" class="flex flex-wrap gap-1.5"></div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-6">
+              <label class="inline-flex items-center gap-2 cursor-pointer select-none text-sm text-slate-700 dark:text-slate-300">
+                <input
+                  id="links-exclude-replies"
+                  type="checkbox"
+                  class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                />
+                <span>排除评论区回复</span>
+              </label>
+
+              <label class="inline-flex items-center gap-2 cursor-pointer select-none text-sm text-slate-700 dark:text-slate-300">
+                <input
+                  id="links-exclude-retweets"
+                  type="checkbox"
+                  class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                />
+                <span>排除纯转发</span>
+              </label>
+            </div>
+
+            <!-- Real-time Direct Link Execution Preview (never rewrites to search URL) -->
+            <div class="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-4 space-y-2">
+              <div class="text-xs font-medium text-slate-500 dark:text-slate-400">
+                实际执行预览（直接抓取你贴上的目标链接，不生成搜索链接）
+              </div>
+              <div class="text-xs font-mono text-blue-600 dark:text-blue-400 break-all">
+                <span class="text-slate-400 select-none">目标链接：</span>
+                <span id="preview-links-target">（请先在上方粘贴 X / Twitter 链接）</span>
+              </div>
+              <div class="text-xs font-mono text-slate-800 dark:text-slate-200 break-all">
+                <span class="text-slate-400 select-none">附加筛选：</span>
+                <span id="preview-links-filter" class="font-medium">无筛选（下载该链接内的全部内容）</span>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -619,7 +756,7 @@
                 />
                 <div>
                   <div class="text-sm font-medium text-slate-900 dark:text-slate-100">平铺放进同一个文件夹（推荐搜索使用）</div>
-                  <div class="text-xs text-slate-500 dark:text-slate-400">不按作者建子目录 (-D)，所有图片视频直接放在上方目录里</div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">不按作者建子目录，所有图片视频直接放在上方目录里</div>
                 </div>
               </label>
 
@@ -632,7 +769,7 @@
                 />
                 <div>
                   <div class="text-sm font-medium text-slate-900 dark:text-slate-100">按作者自动建文件夹</div>
-                  <div class="text-xs text-slate-500 dark:text-slate-400">保留 twitter/作者名 子目录 (-d)，适合博主全量归档</div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">保留 twitter/作者名 子目录，适合博主全量归档</div>
                 </div>
               </label>
             </div>
@@ -672,14 +809,14 @@
                   value="json"
                   class="mt-0.5 text-blue-600 focus:ring-blue-500"
                 />
-                <div class="text-sm text-slate-800 dark:text-slate-200">保存原始 .json 元数据 (--write-metadata)</div>
+                <div class="text-sm text-slate-800 dark:text-slate-200">保存原始 .json 元数据</div>
               </label>
             </div>
           </div>
         </div>
 
-        <!-- Incremental archive toggle -->
-        <div class="pt-1">
+        <!-- Incremental archive & filename-stem deduplication toggles -->
+        <div class="pt-1 flex flex-wrap gap-x-8 gap-y-3">
           <label class="inline-flex items-center gap-2.5 cursor-pointer select-none">
             <input
               id="opt-use-archive"
@@ -688,9 +825,22 @@
               class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
             />
             <span class="text-sm font-medium text-slate-800 dark:text-slate-200">
-              开启本地去重记录 <code class="font-mono text-xs text-slate-500 dark:text-slate-400">(--download-archive)</code>
+              开启本地去重记录
             </span>
-            <span class="text-xs text-slate-500 dark:text-slate-400">自动跳过已下载文件，支持增量更新</span>
+            <span class="text-xs text-slate-500 dark:text-slate-400">自动记录已下推文，下次同链接续下时直接跳过</span>
+          </label>
+
+          <label class="inline-flex items-center gap-2.5 cursor-pointer select-none">
+            <input
+              id="opt-skip-by-name"
+              type="checkbox"
+              checked
+              class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+            />
+            <span class="text-sm font-medium text-slate-800 dark:text-slate-200">
+              按文件夹已有文件名跳过
+            </span>
+            <span class="text-xs text-slate-500 dark:text-slate-400">扫描保存目录内已有文件名字，不管图片或视频格式，同名自动跳过</span>
           </label>
         </div>
 
@@ -721,7 +871,7 @@
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
                   <label for="adv-retweets" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    转发推文 (retweets)
+                    转发推文
                   </label>
                   <select
                     id="adv-retweets"
@@ -729,13 +879,13 @@
                   >
                     <option value="false" selected>不下载（默认）</option>
                     <option value="true">全部下载</option>
-                    <option value="original">按原作者归档 (original)</option>
+                    <option value="original">按原作者归档</option>
                   </select>
                 </div>
 
                 <div>
                   <label for="adv-replies" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    回复推文 (replies)
+                    回复推文
                   </label>
                   <select
                     id="adv-replies"
@@ -743,13 +893,13 @@
                   >
                     <option value="false" selected>不下载（默认）</option>
                     <option value="true">全部下载</option>
-                    <option value="self">仅作者自回复串推 (self)</option>
+                    <option value="self">仅作者自回复串推</option>
                   </select>
                 </div>
 
                 <div>
                   <label for="adv-include" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    主页抓取范围 (include)
+                    主页抓取范围
                   </label>
                   <select
                     id="adv-include"
@@ -765,15 +915,15 @@
 
                 <div>
                   <label for="adv-size" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    图片清晰度 (size)
+                    图片清晰度
                   </label>
                   <select
                     id="adv-size"
                     class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   >
-                    <option value="orig,4096x4096,large,medium" selected>原图优先 (orig → 4K → large)</option>
+                    <option value="orig,4096x4096,large,medium" selected>原图优先</option>
                     <option value="orig">仅 orig 原图</option>
-                    <option value="large,medium">标准高清 (large → medium)</option>
+                    <option value="large,medium">标准高清</option>
                   </select>
                 </div>
               </div>
@@ -781,23 +931,23 @@
               <div class="flex flex-wrap gap-x-6 gap-y-2.5 text-sm text-slate-700 dark:text-slate-300">
                 <label class="inline-flex items-center gap-2 cursor-pointer">
                   <input id="adv-quoted" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
-                  <span>下载引用推文里的原图 (quoted)</span>
+                  <span>下载引用推文里的原图</span>
                 </label>
                 <label class="inline-flex items-center gap-2 cursor-pointer">
                   <input id="adv-conversations" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
-                  <span>展开完整对话串 (conversations)</span>
+                  <span>展开完整对话串</span>
                 </label>
                 <label class="inline-flex items-center gap-2 cursor-pointer">
                   <input id="adv-pinned" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
-                  <span>包含置顶推文 (pinned)</span>
+                  <span>包含置顶推文</span>
                 </label>
                 <label class="inline-flex items-center gap-2 cursor-pointer">
                   <input id="adv-filter-ads" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
-                  <span>过滤推广广告 (ads=false)</span>
+                  <span>过滤推广广告</span>
                 </label>
                 <label class="inline-flex items-center gap-2 cursor-pointer">
                   <input id="adv-videos" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
-                  <span>允许下载视频 (videos)</span>
+                  <span>允许下载视频</span>
                 </label>
               </div>
             </div>
@@ -818,14 +968,14 @@
                     class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   >
                     <option value="all" selected>全部格式</option>
-                    <option value="images">仅图片 (jpg/png/webp)</option>
-                    <option value="videos">仅视频 (mp4)</option>
+                    <option value="images">仅图片</option>
+                    <option value="videos">仅视频</option>
                   </select>
                 </div>
 
                 <div class="sm:col-span-2">
                   <label for="adv-custom-filter" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    高级过滤表达式 (--filter)
+                    高级过滤表达式
                   </label>
                   <input
                     id="adv-custom-filter"
@@ -837,7 +987,7 @@
 
                 <div>
                   <label for="adv-filesize-min" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    最小体积 (--filesize-min)
+                    最小体积
                   </label>
                   <input
                     id="adv-filesize-min"
@@ -849,7 +999,7 @@
 
                 <div>
                   <label for="adv-filesize-max" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    最大体积 (--filesize-max)
+                    最大体积
                   </label>
                   <input
                     id="adv-filesize-max"
@@ -862,7 +1012,7 @@
 
               <div class="max-w-xs">
                 <label for="adv-range" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  下载数量上限 (--range)
+                  下载数量上限
                 </label>
                 <input
                   id="adv-range"
@@ -911,7 +1061,7 @@
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div>
                   <label for="adv-abort-after" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    连续跳过停止 (-A)
+                    连续跳过停止
                   </label>
                   <input
                     id="adv-abort-after"
@@ -925,7 +1075,7 @@
 
                 <div>
                   <label for="adv-sleep-request" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    请求间隔秒 (--sleep-request)
+                    请求间隔秒
                   </label>
                   <input
                     id="adv-sleep-request"
@@ -938,7 +1088,7 @@
 
                 <div>
                   <label for="adv-sleep" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    文件下载间隔秒 (--sleep)
+                    文件下载间隔秒
                   </label>
                   <input
                     id="adv-sleep"
@@ -950,7 +1100,7 @@
 
                 <div>
                   <label for="adv-rate-limit" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    下载限速 (-r)
+                    下载限速
                   </label>
                   <input
                     id="adv-rate-limit"
@@ -962,7 +1112,7 @@
 
                 <div class="sm:col-span-2 lg:col-span-2">
                   <label for="adv-ratelimit-strategy" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    触发限流策略 (ratelimit)
+                    触发限流策略
                   </label>
                   <select
                     id="adv-ratelimit-strategy"
@@ -977,15 +1127,15 @@
               <div class="flex flex-wrap gap-x-6 gap-y-2.5 text-sm text-slate-700 dark:text-slate-300">
                 <label class="inline-flex items-center gap-2 cursor-pointer">
                   <input id="adv-sync-mtime" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
-                  <span>文件修改时间同步为发帖时间 (mtime)</span>
+                  <span>文件修改时间同步为发帖时间</span>
                 </label>
                 <label class="inline-flex items-center gap-2 cursor-pointer">
                   <input id="adv-windows-filenames" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
-                  <span>Windows 文件名安全化 (--windows-filenames)</span>
+                  <span>Windows 文件名安全化</span>
                 </label>
                 <label class="inline-flex items-center gap-2 cursor-pointer">
                   <input id="adv-no-skip" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
-                  <span>强制覆盖重下 (--no-skip)</span>
+                  <span>强制覆盖重下</span>
                 </label>
               </div>
             </div>
@@ -1259,7 +1409,8 @@
           mode: 'search', // 'search' | 'links'
           batchMode: false,
           running: false,
-          backendAvailable: true,
+          backendAvailable: false,
+          backendChecked: false,
           logOffset: 0,
           pollTimer: null,
           healthTimer: null,
@@ -1295,15 +1446,69 @@
           container.innerHTML = '<i data-lucide="' + iconName + '" class="w-4 h-4"></i>';
         }
 
+        function formatApiError(err, actionLabel) {
+          var prefix = actionLabel ? actionLabel + '：' : '';
+          if (!err) return prefix + '未知错误';
+          var msg = err.message || String(err);
+          if (msg === 'BACKEND_UNAVAILABLE' || err.code === 'BACKEND_UNAVAILABLE') {
+            if (err.status && err.status >= 500) {
+              return (
+                prefix +
+                '本地服务返回异常 (HTTP ' +
+                err.status +
+                ')' +
+                (err.snippet ? '：' + err.snippet : '，请查看黑框终端中的错误输出。')
+              );
+            }
+            if (window.location.protocol === 'file:') {
+              return (
+                prefix +
+                '当前直接双击打开了 index.html 文件，无法连接本地下载服务。请双击「启动.bat」启动本地服务。'
+              );
+            }
+            return (
+              prefix +
+              '未连接到本地 Python 下载服务（当前处于预览模式、启动.bat 黑框已关闭，或 8765 端口被旧版进程/其他程序占用）。请关闭占用 8765 端口的旧黑框后重新双击「启动.bat」。'
+            );
+          }
+          if (
+            err.name === 'TypeError' ||
+            msg.indexOf('Failed to fetch') !== -1 ||
+            msg.indexOf('NetworkError') !== -1 ||
+            msg.indexOf('Load failed') !== -1
+          ) {
+            return (
+              prefix +
+              '无法连接到本地服务 (' +
+              window.location.origin +
+              ')，请确认「启动.bat」黑框正在运行中。'
+            );
+          }
+          return prefix + msg;
+        }
+
         async function apiJson(url, options) {
           var res = await fetch(url, options || {});
           var contentType = (res.headers.get('content-type') || '').toLowerCase();
           if (!contentType.includes('application/json')) {
-            throw new Error('BACKEND_UNAVAILABLE');
+            var rawText = '';
+            try {
+              rawText = (await res.text()).replace(/\s+/g, ' ').trim();
+            } catch (e) {}
+            var snippet = '';
+            if (rawText && rawText.charAt(0) !== '<') {
+              snippet = rawText.slice(0, 160);
+            }
+            var err = new Error('BACKEND_UNAVAILABLE');
+            err.code = 'BACKEND_UNAVAILABLE';
+            err.status = res.status;
+            err.contentType = contentType;
+            err.snippet = snippet;
+            throw err;
           }
           var data = await res.json();
           if (!res.ok) {
-            throw new Error(data.detail || '请求失败');
+            throw new Error(data.detail || '请求失败 (HTTP ' + res.status + ')');
           }
           return data;
         }
@@ -1465,7 +1670,7 @@
             }
             await loadHealth();
           } catch (err) {
-            appendLocalLog('打开 Chrome X 窗口失败：' + err.message, 'error');
+            appendLocalLog('打开 Chrome X 窗口失败：' + formatApiError(err), 'error');
           }
         }
 
@@ -1522,7 +1727,7 @@
             return { ok: true, via: res.fallback ? 'fallback' : 'cdp', url: cleaned };
           } catch (err) {
             if (!opts.autoTriggered) {
-              appendLocalLog('跳转 X 页面失败：' + err.message, 'error');
+              appendLocalLog('跳转 X 页面失败：' + formatApiError(err), 'error');
             }
             return { ok: false, reason: err.message };
           }
@@ -1548,7 +1753,7 @@
             appendLocalLog(res.detail, res.synced ? 'success' : 'warn');
             await loadHealth();
           } catch (err) {
-            appendLocalLog('同步 Token 失败：' + err.message, 'error');
+            appendLocalLog('同步 Token 失败：' + formatApiError(err), 'error');
           }
         }
 
@@ -1577,7 +1782,13 @@
         async function loadHealth() {
           try {
             var data = await apiJson('/api/health');
+            if (!data || (data.app_id !== 'x-gallery-dl-console' && typeof data.exe_found !== 'boolean')) {
+              var mismatchErr = new Error('BACKEND_UNAVAILABLE');
+              mismatchErr.code = 'BACKEND_UNAVAILABLE';
+              throw mismatchErr;
+            }
             state.backendAvailable = true;
+            state.backendChecked = true;
             el('static-preview-notice').classList.add('hidden');
 
             if (data.exe_found) {
@@ -1618,12 +1829,9 @@
             }
 
             updateXBrowserUI(xb);
-
-            if (!state.healthTimer) {
-              state.healthTimer = setInterval(loadHealth, 2500);
-            }
           } catch (err) {
             state.backendAvailable = false;
+            state.backendChecked = true;
             el('static-preview-notice').classList.remove('hidden');
             setIcon('health-exe-icon', 'alert-circle', 'text-rose-600 dark:text-rose-400');
             el('health-exe-text').textContent = '未连接本地服务';
@@ -1640,6 +1848,9 @@
             el('xbrowser-status-text').textContent = '界面预览模式（通过 启动.bat 启动自动分屏）';
             updateSplitModeButtons(state.xBrowserMode);
           } finally {
+            if (!state.healthTimer) {
+              state.healthTimer = setInterval(loadHealth, 2500);
+            }
             refreshIcons();
           }
         }
@@ -1701,7 +1912,7 @@
             }
           } catch (err) {
             fb.className = 'mt-1.5 text-xs text-rose-600 dark:text-rose-400';
-            fb.textContent = err.message;
+            fb.textContent = formatApiError(err);
           }
         });
 
@@ -1709,6 +1920,9 @@
           e.preventDefault();
           var authToken = el('modal-auth-token').value.trim();
           var proxy = el('modal-proxy').value.trim();
+          if (!state.backendChecked) {
+            await loadHealth();
+          }
           if (!state.backendAvailable) {
             closeSettingsModal();
             appendLocalLog('界面预览模式：设置未写入磁盘，请在本地服务中保存。', 'warn');
@@ -1727,7 +1941,7 @@
             var fb = el('modal-proxy-feedback');
             fb.classList.remove('hidden');
             fb.className = 'mt-1.5 text-xs text-rose-600 dark:text-rose-400';
-            fb.textContent = err.message;
+            fb.textContent = formatApiError(err);
           }
         });
 
@@ -1761,6 +1975,7 @@
 
           el('btn-link-single').className = !isBatch ? activeCls : inactiveCls;
           el('btn-link-batch').className = isBatch ? activeCls : inactiveCls;
+          if (typeof updateLinksPreview === 'function') updateLinksPreview();
         }
 
         el('tab-btn-search').addEventListener('click', function () {
@@ -1776,38 +1991,38 @@
           setBatchMode(true);
         });
 
-        function getSelectedLangs() {
+        function getSelectedLangs(inputName) {
           var langs = [];
-          document.querySelectorAll('input[name="search-lang-opt"]:checked').forEach(function (cb) {
+          document.querySelectorAll('input[name="' + (inputName || 'search-lang-opt') + '"]:checked').forEach(function (cb) {
             if (cb.value) langs.push(cb.value);
           });
           return langs;
         }
 
-        function setSelectedLangs(values) {
+        function setSelectedLangs(values, inputName, summaryId) {
           var set = {};
           (values || []).forEach(function (v) {
             set[v] = true;
           });
-          document.querySelectorAll('input[name="search-lang-opt"]').forEach(function (cb) {
+          document.querySelectorAll('input[name="' + (inputName || 'search-lang-opt') + '"]').forEach(function (cb) {
             cb.checked = Boolean(set[cb.value]);
           });
-          updateLangSummary();
+          updateLangSummary(inputName, summaryId);
         }
 
-        function updateLangSummary() {
+        function updateLangSummary(inputName, summaryId) {
           var labels = [];
-          document.querySelectorAll('input[name="search-lang-opt"]:checked').forEach(function (cb) {
+          document.querySelectorAll('input[name="' + (inputName || 'search-lang-opt') + '"]:checked').forEach(function (cb) {
             labels.push(cb.getAttribute('data-label') || cb.value);
           });
-          var summaryEl = el('search-lang-summary');
+          var summaryEl = el(summaryId || 'search-lang-summary');
           if (summaryEl) {
             summaryEl.textContent = labels.length ? labels.join(' + ') : '不限语言';
           }
         }
 
         function buildLangQueryExpr() {
-          var langs = getSelectedLangs();
+          var langs = getSelectedLangs('search-lang-opt');
           if (!langs.length) return '';
           if (langs.length === 1) return langs[0];
           return '(' + langs.join(' OR ') + ')';
@@ -1960,8 +2175,8 @@
           };
         }
 
-        function toggleKeywordToken(tag) {
-          var input = el('search-keyword');
+        function toggleKeywordTokenFor(tag, cfg) {
+          var input = el(cfg.inputId);
           var tokens = splitKeywordTokens(input.value);
           var existingIdx = tokens.findIndex(function (t) {
             return t.toLowerCase() === tag.toLowerCase();
@@ -1971,7 +2186,7 @@
           } else {
             tokens.push(tag);
           }
-          var useOr = el('opt-keyword-or').checked;
+          var useOr = el(cfg.orId).checked;
           if (!tokens.length) {
             input.value = '';
           } else if (tokens.length === 1) {
@@ -1981,27 +2196,27 @@
           } else {
             input.value = tokens.join(' ');
           }
-          renderKeywordSuggestions();
-          scheduleAutoSearchSync(250);
+          renderKeywordSuggestionsFor(cfg);
+          if (typeof cfg.onChange === 'function') cfg.onChange();
         }
 
-        function reformatKeywordTokensByOrMode() {
-          var input = el('search-keyword');
+        function reformatKeywordTokensByOrModeFor(cfg) {
+          var input = el(cfg.inputId);
           var tokens = splitKeywordTokens(input.value);
           if (tokens.length <= 1) return;
-          input.value = el('opt-keyword-or').checked ? '(' + tokens.join(' OR ') + ')' : tokens.join(' ');
-          renderKeywordSuggestions();
-          scheduleAutoSearchSync(200);
+          input.value = el(cfg.orId).checked ? '(' + tokens.join(' OR ') + ')' : tokens.join(' ');
+          renderKeywordSuggestionsFor(cfg);
+          if (typeof cfg.onChange === 'function') cfg.onChange();
         }
 
-        function renderKeywordSuggestions() {
-          var raw = el('search-keyword').value;
+        function renderKeywordSuggestionsFor(cfg) {
+          var raw = el(cfg.inputId).value;
           var activeTokens = splitKeywordTokens(raw).map(function (t) {
             return t.toLowerCase();
           });
           var data = computeKeywordSuggestions(raw);
-          el('keyword-suggest-hint').textContent = data.hint;
-          var list = el('keyword-suggest-list');
+          el(cfg.hintId).textContent = data.hint;
+          var list = el(cfg.listId);
           list.innerHTML = '';
           data.items.forEach(function (tag) {
             var isSelected = activeTokens.indexOf(tag.toLowerCase()) !== -1;
@@ -2012,10 +2227,89 @@
               : 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0';
             btn.textContent = (isSelected ? '✓ ' : '+ ') + tag;
             btn.addEventListener('click', function () {
-              toggleKeywordToken(tag);
+              toggleKeywordTokenFor(tag, cfg);
             });
             list.appendChild(btn);
           });
+        }
+
+        var SEARCH_SUGGEST_CFG = {
+          inputId: 'search-keyword',
+          hintId: 'keyword-suggest-hint',
+          listId: 'keyword-suggest-list',
+          orId: 'opt-keyword-or',
+          onChange: function () {
+            scheduleAutoSearchSync(250);
+          },
+        };
+
+        var LINKS_SUGGEST_CFG = {
+          inputId: 'links-keyword',
+          hintId: 'links-keyword-suggest-hint',
+          listId: 'links-keyword-suggest-list',
+          orId: 'links-opt-keyword-or',
+          onChange: function () {
+            updateLinksPreview();
+          },
+        };
+
+        function renderKeywordSuggestions() {
+          renderKeywordSuggestionsFor(SEARCH_SUGGEST_CFG);
+        }
+
+        function renderLinksKeywordSuggestions() {
+          renderKeywordSuggestionsFor(LINKS_SUGGEST_CFG);
+        }
+
+        function getLinksTargetUrls() {
+          if (state.batchMode) {
+            return el('input-batch-urls')
+              .value.split(/\r?\n/)
+              .map(function (s) {
+                return s.trim();
+              })
+              .filter(Boolean);
+          }
+          var single = el('input-single-url').value.trim();
+          return single ? [single] : [];
+        }
+
+        function updateLinksPreview() {
+          var urls = getLinksTargetUrls();
+          var targetEl = el('preview-links-target');
+          if (targetEl) {
+            if (!urls.length) {
+              targetEl.textContent = '（请先在上方粘贴 X / Twitter 链接）';
+            } else if (urls.length === 1) {
+              targetEl.textContent = urls[0];
+            } else {
+              targetEl.textContent = urls[0] + ' 等共 ' + urls.length + ' 条链接';
+            }
+          }
+
+          var filterParts = [];
+          var kw = el('links-keyword').value.trim();
+          var langs = [];
+          document.querySelectorAll('input[name="links-lang-opt"]:checked').forEach(function (cb) {
+            langs.push(cb.getAttribute('data-label') || cb.value);
+          });
+          var media = el('links-media').value;
+          var exReplies = el('links-exclude-replies').checked;
+          var exRetweets = el('links-exclude-retweets').checked;
+
+          if (kw) filterParts.push('含关键词: ' + kw);
+          if (langs.length) filterParts.push('语言: ' + langs.join(' + '));
+          if (media === 'filter:images') filterParts.push('仅图片');
+          else if (media === 'filter:videos') filterParts.push('仅视频');
+          if (exReplies) filterParts.push('排除评论区回复');
+          if (exRetweets) filterParts.push('排除纯转发');
+
+          var filterEl = el('preview-links-filter');
+          if (filterEl) {
+            filterEl.textContent = filterParts.length
+              ? filterParts.join(' · ')
+              : '无筛选（下载该链接内的全部内容）';
+          }
         }
 
         function buildSearchQueryParts() {
@@ -2164,11 +2458,13 @@
           }
         });
 
-        el('opt-keyword-or').addEventListener('change', reformatKeywordTokensByOrMode);
+        el('opt-keyword-or').addEventListener('change', function () {
+          reformatKeywordTokensByOrModeFor(SEARCH_SUGGEST_CFG);
+        });
 
         document.querySelectorAll('input[name="search-lang-opt"]').forEach(function (cb) {
           cb.addEventListener('change', function () {
-            updateLangSummary();
+            updateLangSummary('search-lang-opt', 'search-lang-summary');
             scheduleAutoSearchSync(120);
           });
         });
@@ -2181,6 +2477,37 @@
           el(id).addEventListener('change', function () {
             scheduleAutoSearchSync(120);
           });
+        });
+
+        el('links-keyword').addEventListener('input', function () {
+          renderLinksKeywordSuggestions();
+          updateLinksPreview();
+        });
+        el('links-opt-keyword-or').addEventListener('change', function () {
+          reformatKeywordTokensByOrModeFor(LINKS_SUGGEST_CFG);
+        });
+        document.querySelectorAll('input[name="links-lang-opt"]').forEach(function (cb) {
+          cb.addEventListener('change', function () {
+            updateLangSummary('links-lang-opt', 'links-lang-summary');
+            updateLinksPreview();
+          });
+        });
+        [
+          'links-media',
+          'links-exclude-replies',
+          'links-exclude-retweets',
+        ].forEach(function (id) {
+          el(id).addEventListener('change', updateLinksPreview);
+        });
+        el('btn-reset-links-filters').addEventListener('click', function () {
+          el('links-keyword').value = '';
+          el('links-opt-keyword-or').checked = false;
+          setSelectedLangs([], 'links-lang-opt', 'links-lang-summary');
+          el('links-media').value = '';
+          el('links-exclude-replies').checked = false;
+          el('links-exclude-retweets').checked = false;
+          renderLinksKeywordSuggestions();
+          updateLinksPreview();
         });
 
         el('btn-open-search-in-x').addEventListener('click', function () {
@@ -2241,7 +2568,11 @@
           });
         }
 
-        el('input-batch-urls').addEventListener('input', renderBatchLinksPreview);
+        el('input-single-url').addEventListener('input', updateLinksPreview);
+        el('input-batch-urls').addEventListener('input', function () {
+          renderBatchLinksPreview();
+          updateLinksPreview();
+        });
 
         // ---------------- Step 2: Folder, Caption, Advanced ----------------
         function setRadioValue(name, val) {
@@ -2284,7 +2615,7 @@
               appendLocalLog(res.message + '：' + res.path, 'info');
             }
           } catch (err) {
-            appendLocalLog('打开文件夹失败：' + err.message, 'error');
+            appendLocalLog(formatApiError(err, '打开文件夹失败'), 'error');
           }
         });
 
@@ -2318,7 +2649,9 @@
             setRadioValue('folder_mode', 'author');
             setRadioValue('caption_mode', 'txt');
             el('opt-use-archive').checked = true;
-            el('adv-media-type').value = 'images';
+            el('links-media').value = 'filter:images';
+            el('adv-media-type').value = 'all';
+            updateLinksPreview();
             el('input-single-url').focus();
             if (el('input-single-url').value.trim()) {
               el('input-single-url').select();
@@ -2369,16 +2702,22 @@
             keyword: el('search-keyword').value.trim(),
             author: el('search-author').value.trim(),
             lang: buildLangQueryExpr(),
-            langs: getSelectedLangs(),
+            langs: getSelectedLangs('search-lang-opt'),
             media_filter: el('search-media').value,
             exclude_replies: el('search-exclude-replies').checked,
             exclude_retweets: el('search-exclude-retweets').checked,
             urls: urls,
             batch_mode: state.batchMode,
+            links_keyword: el('links-keyword').value.trim(),
+            links_langs: getSelectedLangs('links-lang-opt'),
+            links_media_filter: el('links-media').value,
+            links_exclude_replies: el('links-exclude-replies').checked,
+            links_exclude_retweets: el('links-exclude-retweets').checked,
             output_dir: el('input-output-dir').value.trim() || './downloads',
             folder_mode: getRadioValue('folder_mode', 'flat'),
             caption_mode: getRadioValue('caption_mode', 'txt'),
             use_archive: el('opt-use-archive').checked,
+            skip_existing_by_name: el('opt-skip-by-name').checked,
             retweets: el('adv-retweets').value,
             replies: el('adv-replies').value,
             quoted: el('adv-quoted').checked,
@@ -2625,6 +2964,10 @@
             return;
           }
 
+          if (!state.backendChecked) {
+            await loadHealth();
+          }
+
           if (!state.backendAvailable) {
             var targetDesc =
               payload.mode === 'search' ? el('preview-search-url').textContent : payload.urls.join(', ');
@@ -2654,7 +2997,10 @@
           } catch (err) {
             setRunningUI(false);
             updateStatusText('error');
-            appendLocalLog(err.message, 'error');
+            if ((err && err.code === 'BACKEND_UNAVAILABLE' && (!err.status || err.status < 500)) || (err && err.name === 'TypeError')) {
+              await loadHealth();
+            }
+            appendLocalLog(formatApiError(err, '启动任务失败'), 'error');
           }
         }
 
@@ -2668,7 +3014,7 @@
               await apiJson('/api/stop', { method: 'POST' });
               await pollStatus();
             } catch (err) {
-              appendLocalLog('停止任务失败：' + err.message, 'error');
+              appendLocalLog(formatApiError(err, '停止任务失败'), 'error');
             }
             return;
           }
@@ -2676,8 +3022,11 @@
         });
 
         el('btn-update-core').addEventListener('click', async function () {
+          if (!state.backendChecked) {
+            await loadHealth();
+          }
           if (!state.backendAvailable) {
-            appendLocalLog('界面预览模式：请在启动本地后端后点击更新内核 (-U)。', 'warn');
+            appendLocalLog('界面预览模式：请在启动本地后端后点击更新内核。', 'warn');
             return;
           }
           if (state.running) {
@@ -2695,13 +3044,19 @@
           } catch (err) {
             setRunningUI(false);
             updateStatusText('error');
-            appendLocalLog(err.message, 'error');
+            if ((err && err.code === 'BACKEND_UNAVAILABLE' && (!err.status || err.status < 500)) || (err && err.name === 'TypeError')) {
+              await loadHealth();
+            }
+            appendLocalLog(formatApiError(err, '更新内核失败'), 'error');
           }
         });
 
         // Initial setup
-        updateLangSummary();
+        updateLangSummary('search-lang-opt', 'search-lang-summary');
+        updateLangSummary('links-lang-opt', 'links-lang-summary');
         renderKeywordSuggestions();
+        renderLinksKeywordSuggestions();
+        updateLinksPreview();
         state.lastAutoSyncedUrl = updateSearchPreview() || '';
         refreshIcons();
         probeExtensionBridge();

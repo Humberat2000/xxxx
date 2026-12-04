@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -28,10 +28,23 @@ INDEX_HTML_PATH = BASE_DIR / "index.html"
 SETTINGS_FILE = BASE_DIR / "user_settings.json"
 RUNTIME_CONFIG_FILE = BASE_DIR / "runtime_config.json"
 RUNTIME_URLS_FILE = BASE_DIR / "runtime_urls.txt"
+RUNTIME_SKIP_STEMS_FILE = BASE_DIR / "runtime_skip_stems.txt"
 X_BROWSER_PROFILE_DIR = BASE_DIR / "x_browser_profile"
 
 DEFAULT_SIZES = ["orig", "4096x4096", "large", "medium"]
 FILE_LINE_RE = re.compile(r"^[^\[\]#\s].+\.[a-zA-Z0-9]{2,5}$")
+IGNORED_SCAN_EXTS = {
+    ".txt",
+    ".json",
+    ".sqlite3",
+    ".sqlite",
+    ".db",
+    ".part",
+    ".tmp",
+    ".crdownload",
+    ".aria2",
+    ".log",
+}
 
 
 class SettingsPayload(BaseModel):
@@ -70,11 +83,17 @@ class RunTaskPayload(BaseModel):
     # Links mode fields
     urls: list[str] = Field(default_factory=list)
     batch_mode: bool = False
+    links_keyword: str = ""
+    links_langs: list[str] = Field(default_factory=list)
+    links_media_filter: str = ""
+    links_exclude_replies: bool = False
+    links_exclude_retweets: bool = False
     # Step 2 core options
     output_dir: str = "./downloads"
     folder_mode: Literal["flat", "author"] = "flat"
     caption_mode: Literal["none", "txt", "json"] = "txt"
     use_archive: bool = True
+    skip_existing_by_name: bool = True
     # Advanced group 1: X content scope
     retweets: Literal["false", "true", "original"] = "false"
     replies: Literal["false", "true", "self"] = "false"
@@ -302,9 +321,24 @@ def build_twitter_config(payload: RunTaskPayload, settings: dict[str, str]) -> d
     if not sizes:
         sizes = list(DEFAULT_SIZES)
 
+    if payload.mode == "links":
+        retweets_val: bool | str = (
+            False
+            if payload.links_exclude_retweets
+            else (_parse_tri_state(payload.retweets) if payload.retweets in ("true", "original") else True)
+        )
+        replies_val: bool | str = (
+            False
+            if payload.links_exclude_replies
+            else (_parse_tri_state(payload.replies) if payload.replies in ("true", "self") else True)
+        )
+    else:
+        retweets_val = _parse_tri_state(payload.retweets)
+        replies_val = _parse_tri_state(payload.replies)
+
     twitter_cfg: dict[str, Any] = {
-        "retweets": _parse_tri_state(payload.retweets),
-        "replies": _parse_tri_state(payload.replies),
+        "retweets": retweets_val,
+        "replies": replies_val,
         "quoted": bool(payload.quoted),
         "conversations": bool(payload.conversations),
         "pinned": bool(payload.pinned),
@@ -347,22 +381,263 @@ def build_twitter_config(payload: RunTaskPayload, settings: dict[str, str]) -> d
     return {"extractor": {"twitter": twitter_cfg}}
 
 
-def build_filter_expression(media_type_filter: str, custom_filter: str) -> str:
+def _tokenize_keyword_query(raw: str) -> list[str]:
+    tokens: list[str] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch in ("(", ")"):
+            tokens.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            end = raw.find('"', i + 1)
+            if end == -1:
+                tokens.append(raw[i:].strip('"'))
+                break
+            tokens.append(raw[i : end + 1])
+            i = end + 1
+            continue
+        start = i
+        while i < n and not raw[i].isspace() and raw[i] not in ("(", ")"):
+            if raw[i] == '"':
+                end = raw.find('"', i + 1)
+                if end == -1:
+                    i = n
+                    break
+                i = end + 1
+            else:
+                i += 1
+        tokens.append(raw[start:i])
+    return [t for t in tokens if t]
+
+
+def _term_to_filter_expr(term: str) -> str:
+    negated = False
+    cleaned = term.strip()
+    if cleaned.startswith("-") and len(cleaned) > 1:
+        negated = True
+        cleaned = cleaned[1:].strip()
+
+    if len(cleaned) >= 2 and cleaned.startswith('"') and cleaned.endswith('"'):
+        cleaned = cleaned[1:-1]
+
+    lower = cleaned.lower()
+    if not lower:
+        return ""
+
+    if lower.startswith("min_faves:") and lower.split(":", 1)[1].isdigit():
+        num = int(lower.split(":", 1)[1])
+        return f"(locals().get('favorite_count') or 0) >= {num}"
+    if lower.startswith("min_retweets:") and lower.split(":", 1)[1].isdigit():
+        num = int(lower.split(":", 1)[1])
+        return f"(locals().get('retweet_count') or 0) >= {num}"
+
+    op = "not in" if negated else "in"
+    return f"({repr(lower)} {op} (locals().get('content') or '').lower())"
+
+
+def build_keyword_filter_expression(raw_keyword: str) -> str:
+    raw = (raw_keyword or "").strip()
+    if not raw:
+        return ""
+    tokens = _tokenize_keyword_query(raw)
+    if not tokens:
+        return ""
+
+    pos = 0
+
+    def parse_or() -> str:
+        nonlocal pos
+        parts = [parse_and()]
+        while pos < len(tokens) and tokens[pos] == "OR":
+            pos += 1
+            rhs = parse_and()
+            if rhs:
+                parts.append(rhs)
+        valid = [p for p in parts if p]
+        if not valid:
+            return ""
+        if len(valid) == 1:
+            return valid[0]
+        return "(" + " or ".join(valid) + ")"
+
+    def parse_and() -> str:
+        nonlocal pos
+        parts: list[str] = []
+        while pos < len(tokens) and tokens[pos] not in (")", "OR"):
+            atom = parse_atom()
+            if atom:
+                parts.append(atom)
+        if not parts:
+            return ""
+        if len(parts) == 1:
+            return parts[0]
+        return "(" + " and ".join(parts) + ")"
+
+    def parse_atom() -> str:
+        nonlocal pos
+        if pos >= len(tokens):
+            return ""
+        tok = tokens[pos]
+        if tok == "(":
+            pos += 1
+            inner = parse_or()
+            if pos < len(tokens) and tokens[pos] == ")":
+                pos += 1
+            return inner
+        if tok == ")":
+            pos += 1
+            return ""
+        pos += 1
+        return _term_to_filter_expr(tok)
+
+    return parse_or()
+
+
+def build_links_filter_clauses(payload: RunTaskPayload) -> list[str]:
+    if payload.mode != "links":
+        return []
+    clauses: list[str] = []
+
+    kw_expr = build_keyword_filter_expression(payload.links_keyword)
+    if kw_expr:
+        clauses.append(kw_expr)
+
+    lang_codes: list[str] = []
+    for item in payload.links_langs or []:
+        code = (item or "").strip().lower()
+        if code.startswith("lang:"):
+            code = code[5:].strip()
+        if code and code not in lang_codes:
+            lang_codes.append(code)
+    if len(lang_codes) == 1:
+        clauses.append(f"locals().get('lang') == {repr(lang_codes[0])}")
+    elif len(lang_codes) > 1:
+        clauses.append(f"locals().get('lang') in {repr(tuple(lang_codes))}")
+
+    media_f = (payload.links_media_filter or "").strip()
+    if media_f == "filter:images":
+        clauses.append("locals().get('extension', '') in ('jpg','jpeg','png','webp','gif')")
+    elif media_f == "filter:videos":
+        clauses.append("locals().get('extension', '') in ('mp4','m4v','mov')")
+
+    if payload.links_exclude_replies:
+        clauses.append("not locals().get('reply_id')")
+    if payload.links_exclude_retweets:
+        clauses.append("not locals().get('retweet_id')")
+
+    return clauses
+
+
+def build_filter_expression(
+    media_type_filter: str,
+    custom_filter: str,
+    extra_clauses: list[str] | None = None,
+) -> str:
     clauses: list[str] = []
     if media_type_filter == "images":
         clauses.append("extension in ('jpg','jpeg','png','webp')")
     elif media_type_filter == "videos":
         clauses.append("extension == 'mp4'")
 
+    for extra in extra_clauses or []:
+        cleaned = (extra or "").strip()
+        if cleaned:
+            clauses.append(cleaned)
+
     custom = custom_filter.strip()
     if custom:
         clauses.append(custom)
 
-    if len(clauses) == 2:
-        return f"({clauses[0]}) and ({clauses[1]})"
+    if len(clauses) > 1:
+        return " and ".join(f"({c})" for c in clauses)
     if len(clauses) == 1:
         return clauses[0]
     return ""
+
+
+def scan_existing_file_stems(output_dir: Path) -> list[str]:
+    if not output_dir.exists():
+        return []
+    stems: set[str] = set()
+    try:
+        for entry in output_dir.rglob("*"):
+            if not entry.is_file():
+                continue
+            if entry.suffix.lower() in IGNORED_SCAN_EXTS:
+                continue
+            stem = entry.stem.strip().lower()
+            if stem:
+                stems.add(stem)
+    except OSError:
+        return []
+    return sorted(stems)
+
+
+def derive_stem_template(filename_template: str) -> str:
+    tpl = (filename_template or "{tweet_id}_{num}.{extension}").strip()
+    if tpl.endswith(".{extension}"):
+        return tpl[: -len(".{extension}")]
+    if tpl.endswith("{extension}"):
+        return tpl[: -len("{extension}")].rstrip(".")
+    cleaned = re.sub(r"\.?\{extension(?::[^}]*)?\}", "", tpl).strip(".")
+    return cleaned or "{tweet_id}_{num}"
+
+
+def build_stem_expr(filename_template: str, windows_filenames: bool = True) -> str:
+    stem_tpl = derive_stem_template(filename_template)
+    if stem_tpl == "{tweet_id}_{num}":
+        raw_expr = "(f\"{locals().get('tweet_id')}_{locals().get('num') or 1}\" if locals().get('tweet_id') else '')"
+    elif stem_tpl == "{author[name]}_{tweet_id}_{num}":
+        raw_expr = (
+            "(f\"{(locals().get('author') or {}).get('name', '')}_"
+            "{locals().get('tweet_id')}_{locals().get('num') or 1}\" "
+            "if locals().get('tweet_id') else '')"
+        )
+    elif stem_tpl == "{date:%Y%m%d}_{author[name]}_{tweet_id}_{num}":
+        raw_expr = (
+            "(f\"{locals().get('date').strftime('%Y%m%d') if hasattr(locals().get('date'), 'strftime') else ''}_"
+            "{(locals().get('author') or {}).get('name', '')}_"
+            "{locals().get('tweet_id')}_{locals().get('num') or 1}\" "
+            "if locals().get('tweet_id') else '')"
+        )
+    else:
+        req_keys = sorted(set(re.findall(r"\{([a-zA-Z_][a-zA-Z0-9_]*)", stem_tpl)))
+        req_tuple = repr(tuple(req_keys))
+        raw_expr = (
+            f"({repr(stem_tpl)}.format_map(locals()) "
+            f"if all(k in locals() for k in {req_tuple}) else '')"
+        )
+
+    if windows_filenames:
+        return f"(__import__('re').sub(r'[<>:\"/\\\\|?*]', '_', {raw_expr}).lower() if {raw_expr} else '')"
+    return f"({raw_expr}.lower() if {raw_expr} else '')"
+
+
+def build_skip_by_name_filter_clause(
+    stems_file: Path,
+    filename_template: str,
+    windows_filenames: bool = True,
+    cache_key: str = "",
+) -> str:
+    stem_expr = build_stem_expr(filename_template, windows_filenames=windows_filenames)
+    stems_path_repr = repr(str(stems_file))
+    key_repr = repr(cache_key or str(stems_file))
+    cache_expr = (
+        "(getattr(__import__('builtins'), '_gdl_skip_stems_cache', None) "
+        f"if getattr(__import__('builtins'), '_gdl_skip_stems_key', None) == {key_repr} "
+        "else ("
+        f"setattr(__import__('builtins'), '_gdl_skip_stems_key', {key_repr}), "
+        "setattr(__import__('builtins'), '_gdl_skip_stems_cache', "
+        f"frozenset((lambda _f: (_f.read().splitlines(), _f.close())[0])(open({stems_path_repr}, encoding='utf-8'))))"
+        ") and getattr(__import__('builtins'), '_gdl_skip_stems_cache'))"
+    )
+    return f"({stem_expr} not in {cache_expr})"
 
 
 def build_cli_args(
@@ -373,6 +648,7 @@ def build_cli_args(
     urls: list[str],
     output_dir: Path,
     urls_path: Path | None = None,
+    extra_filter_clauses: list[str] | None = None,
 ) -> list[str]:
     args: list[str] = [exe_path, "-c", str(config_path)]
 
@@ -397,7 +673,14 @@ def build_cli_args(
     if payload.windows_filenames:
         args.append("--windows-filenames")
 
-    filter_expr = build_filter_expression(payload.media_type_filter, payload.custom_filter)
+    extra_clauses = build_links_filter_clauses(payload)
+    if extra_filter_clauses:
+        extra_clauses.extend(extra_filter_clauses)
+    filter_expr = build_filter_expression(
+        payload.media_type_filter,
+        payload.custom_filter,
+        extra_clauses=extra_clauses,
+    )
     if filter_expr:
         args.extend(["--filter", filter_expr])
 
@@ -498,6 +781,7 @@ class TaskManager:
         task_type: str,
         simulate: bool = False,
         display_cmd: str = "",
+        pre_logs: list[str] | None = None,
     ) -> None:
         with self._lock:
             if self.status == "running" and self.process is not None and self.process.poll() is None:
@@ -511,6 +795,9 @@ class TaskManager:
 
         if display_cmd:
             self._append_log(f"执行命令: {display_cmd}", "cmd")
+        for msg in pre_logs or []:
+            if msg:
+                self._append_log(msg, "info")
 
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
@@ -1198,7 +1485,46 @@ async def lifespan(_app: FastAPI):
         x_browser_manager.stop_watcher()
 
 
+def check_local_port(port: int = 8765, host: str = "127.0.0.1") -> int:
+    """Return 0 if port is free, 10 if our console is already running, 20 if occupied by another app."""
+    listening = False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.6)
+        if probe.connect_ex((host, port)) == 0:
+            listening = True
+
+    if not listening:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as binder:
+            try:
+                binder.bind((host, port))
+                return 0
+            except OSError:
+                listening = True
+
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(f"http://{host}:{port}/api/health", method="GET")
+        with opener.open(req, timeout=1.5) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(body)
+            if isinstance(data, dict) and (
+                data.get("app_id") == "x-gallery-dl-console" or "exe_found" in data
+            ):
+                return 10
+    except Exception:
+        pass
+    return 20 if listening else 0
+
+
 app = FastAPI(title="gallery-dl X/Twitter 控制台", version="1.0.0", lifespan=lifespan)
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"本地服务端内部异常 ({type(exc).__name__}): {exc}"},
+    )
 
 
 @app.get("/")
@@ -1220,6 +1546,7 @@ def get_health() -> dict[str, Any]:
     settings = load_settings()
     return {
         "ok": True,
+        "app_id": "x-gallery-dl-console",
         "exe_found": exe_path is not None,
         "exe_path": exe_path or "",
         "proxy": settings["proxy"],
@@ -1336,28 +1663,57 @@ def run_task(payload: RunTaskPayload) -> dict[str, Any]:
 
     settings = load_settings()
     output_dir = resolve_output_dir(payload.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"创建或访问保存目录失败 ({output_dir}): {exc}") from exc
 
-    config_data = build_twitter_config(payload, settings)
-    RUNTIME_CONFIG_FILE.write_text(
-        json.dumps(config_data, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    pre_logs: list[str] = []
+    extra_filter_clauses: list[str] = []
+    try:
+        config_data = build_twitter_config(payload, settings)
+        RUNTIME_CONFIG_FILE.write_text(
+            json.dumps(config_data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
 
-    urls_path: Path | None = None
-    if payload.batch_mode or len(urls) > 1:
-        RUNTIME_URLS_FILE.write_text("\n".join(urls) + "\n", encoding="utf-8")
-        urls_path = RUNTIME_URLS_FILE
+        urls_path: Path | None = None
+        if payload.batch_mode or len(urls) > 1:
+            RUNTIME_URLS_FILE.write_text("\n".join(urls) + "\n", encoding="utf-8")
+            urls_path = RUNTIME_URLS_FILE
 
-    cmd = build_cli_args(
-        exe_path=exe_path,
-        payload=payload,
-        settings=settings,
-        config_path=RUNTIME_CONFIG_FILE,
-        urls=urls,
-        output_dir=output_dir,
-        urls_path=urls_path,
-    )
+        if payload.skip_existing_by_name and not payload.no_skip:
+            existing_stems = scan_existing_file_stems(output_dir)
+            if existing_stems:
+                RUNTIME_SKIP_STEMS_FILE.write_text(
+                    "\n".join(existing_stems) + "\n",
+                    encoding="utf-8",
+                )
+                cache_key = f"{time.time_ns()}_{len(existing_stems)}"
+                extra_filter_clauses.append(
+                    build_skip_by_name_filter_clause(
+                        RUNTIME_SKIP_STEMS_FILE,
+                        payload.filename_template,
+                        windows_filenames=payload.windows_filenames,
+                        cache_key=cache_key,
+                    )
+                )
+                pre_logs.append(
+                    f"已开启按文件名去重（忽略格式）：扫描目录发现 {len(existing_stems)} 个已有文件，同名文件将自动跳过。"
+                )
+
+        cmd = build_cli_args(
+            exe_path=exe_path,
+            payload=payload,
+            settings=settings,
+            config_path=RUNTIME_CONFIG_FILE,
+            urls=urls,
+            output_dir=output_dir,
+            urls_path=urls_path,
+            extra_filter_clauses=extra_filter_clauses,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"生成运行配置失败: {exc}") from exc
 
     display_cmd = subprocess.list2cmdline(cmd) if sys.platform == "win32" else " ".join(cmd)
     task_type = "simulate" if payload.simulate else "download"
@@ -1367,6 +1723,7 @@ def run_task(payload: RunTaskPayload) -> dict[str, Any]:
             task_type=task_type,
             simulate=payload.simulate,
             display_cmd=display_cmd,
+            pre_logs=pre_logs,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1393,12 +1750,17 @@ def update_core() -> dict[str, Any]:
         cmd.extend(["--proxy", normalize_proxy_url(settings["proxy"])])
 
     display_cmd = subprocess.list2cmdline(cmd) if sys.platform == "win32" else " ".join(cmd)
-    task_manager.start_process(
-        cmd=cmd,
-        task_type="update",
-        simulate=False,
-        display_cmd=display_cmd,
-    )
+    try:
+        task_manager.start_process(
+            cmd=cmd,
+            task_type="update",
+            simulate=False,
+            display_cmd=display_cmd,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"启动内核更新进程失败: {exc}") from exc
     return {"ok": True, "task_type": "update", "command": display_cmd}
 
 

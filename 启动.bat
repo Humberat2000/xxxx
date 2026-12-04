@@ -71,6 +71,11 @@ echo 稍后请将 gallery-dl.exe 放到本文件夹中。
 echo.
 
 :START_SERVER
+%PY_CMD% -c "import app, sys; sys.exit(app.check_local_port(8765))"
+if %errorlevel%==10 goto :PORT_ALREADY_OURS
+if %errorlevel%==20 goto :PORT_OCCUPIED_OTHER
+
+:LAUNCH_UVICORN
 echo [3/3] 正在启动本地服务并用 Chrome 打开控制台...
 echo 地址: http://127.0.0.1:8765 （运行期间请勿关闭本黑框）
 echo.
@@ -82,6 +87,30 @@ echo.
 echo 服务已停止运行（退出码: %errorlevel%）。
 pause
 exit /b 0
+
+:PORT_ALREADY_OURS
+echo [提示] 检测到控制台服务已在 http://127.0.0.1:8765 运行中（端口 8765 已被已有黑框占用）。
+echo.
+set "PORT_ACTION="
+set /p "PORT_ACTION=直接按回车用 Chrome 打开当前控制台；输入 R 并回车可关闭旧服务后重启最新版: "
+if /i "%PORT_ACTION%"=="R" (
+    echo 正在关闭旧版后台进程...
+    for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8765" ^| findstr /I "LISTENING"') do if not "%%a"=="0" taskkill /F /PID %%a >nul 2>&1
+    timeout /t 1 /nobreak >nul
+    goto :LAUNCH_UVICORN
+)
+%PY_CMD% -c "import app; app.open_in_regular_chrome('http://127.0.0.1:8765')"
+exit /b 0
+
+:PORT_OCCUPIED_OTHER
+echo [错误] 端口 8765 已被其他程序占用，导致本地服务无法启动！
+echo 以下为占用 8765 端口的进程信息（最后一列为 PID）：
+netstat -ano | findstr ":8765"
+echo.
+echo 请先关闭占用 8765 端口的程序（否则网页也会提示未连接到本地下载服务），然后重新双击 启动.bat。
+echo.
+pause
+exit /b 1
 
 :NO_APP
 echo [错误] 当前目录下找不到 app.py！
