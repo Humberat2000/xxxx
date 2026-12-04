@@ -1,0 +1,2718 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>X / Twitter 媒体下载控制台 (gallery-dl GUI)</title>
+    <meta
+      name="description"
+      content="面向新手与进阶用户的本地可视化 gallery-dl 控制台，支持 X 条件搜索构建、批量链接下载、文案归档与实时日志监控。"
+    />
+    <meta property="og:title" content="X / Twitter 媒体下载控制台 (gallery-dl GUI)" />
+    <meta
+      property="og:description"
+      content="面向新手与进阶用户的本地可视化 gallery-dl 控制台，支持 X 条件搜索构建、批量链接下载、文案归档与实时日志监控。"
+    />
+    <meta property="og:type" content="website" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: [
+                '"Plus Jakarta Sans"',
+                '"Noto Sans SC"',
+                '-apple-system',
+                'BlinkMacSystemFont',
+                '"Segoe UI"',
+                '"PingFang SC"',
+                '"Microsoft YaHei"',
+                'sans-serif',
+              ],
+              mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+            },
+          },
+        },
+      };
+    </script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+      html {
+        scroll-behavior: smooth;
+      }
+      .tabular-nums {
+        font-variant-numeric: tabular-nums;
+      }
+      /* Custom thin scrollbar for dark terminal log */
+      .log-scroll::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      .log-scroll::-webkit-scrollbar-track {
+        background: rgba(15, 23, 42, 0.5);
+      }
+      .log-scroll::-webkit-scrollbar-thumb {
+        background: rgba(100, 116, 139, 0.5);
+        border-radius: 9999px;
+      }
+      .log-scroll::-webkit-scrollbar-thumb:hover {
+        background: rgba(148, 163, 184, 0.7);
+      }
+    </style>
+    <script>
+      // Sync initial dark mode before first paint to prevent flash
+      (function () {
+        try {
+          var savedTheme = localStorage.getItem('gdl_ui_theme');
+          if (savedTheme === 'dark') {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body
+    class="min-h-screen bg-[#F6F7F9] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 font-sans antialiased transition-colors duration-200"
+  >
+    <!-- Top Bar -->
+    <header
+      class="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md"
+    >
+      <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-3 min-w-0">
+          <div
+            class="w-9 h-9 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 flex items-center justify-center shrink-0 shadow-sm"
+            aria-hidden="true"
+          >
+            <i data-lucide="download-cloud" class="w-5 h-5"></i>
+          </div>
+          <div class="min-w-0">
+            <h1 class="text-base sm:text-lg font-semibold tracking-tight text-slate-900 dark:text-white truncate">
+              X / Twitter 媒体下载控制台
+            </h1>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <button
+            id="btn-open-settings"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/70 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <i data-lucide="settings" class="w-4 h-4"></i>
+            <span class="hidden sm:inline">Token 与代理设置</span>
+            <span class="sm:hidden">设置</span>
+          </button>
+
+          <button
+            id="btn-update-core"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/70 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+            <span class="hidden sm:inline">更新内核 (-U)</span>
+            <span class="sm:hidden">更新</span>
+          </button>
+
+          <button
+            id="btn-toggle-theme"
+            type="button"
+            aria-label="切换深色或浅色模式"
+            title="切换深色/浅色模式"
+            class="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/70 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <i id="icon-theme-moon" data-lucide="moon" class="w-4 h-4 dark:hidden"></i>
+            <i id="icon-theme-sun" data-lucide="sun" class="w-4 h-4 hidden dark:block"></i>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      <!-- Top Health Check Bar -->
+      <section
+        aria-label="运行环境状态体检"
+        class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs font-medium text-slate-500 dark:text-slate-400">
+            运行环境体检（使用前请确认以下三项准备就绪）
+          </div>
+          <button
+            id="btn-refresh-health"
+            type="button"
+            class="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition-colors whitespace-nowrap shrink-0"
+          >
+            <i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i>
+            <span>重新检测</span>
+          </button>
+        </div>
+
+        <div class="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <!-- Badge 1: gallery-dl.exe -->
+          <div
+            id="health-exe-card"
+            class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40"
+          >
+            <span id="health-exe-icon" class="shrink-0 text-slate-400">
+              <i data-lucide="cpu" class="w-4 h-4"></i>
+            </span>
+            <div class="min-w-0">
+              <div class="text-xs text-slate-500 dark:text-slate-400">gallery-dl.exe 内核</div>
+              <div id="health-exe-text" class="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
+                检测中...
+              </div>
+            </div>
+          </div>
+
+          <!-- Badge 2: Proxy -->
+          <button
+            id="health-proxy-btn"
+            type="button"
+            class="text-left flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/80 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <span id="health-proxy-icon" class="shrink-0 text-slate-400">
+              <i data-lucide="globe" class="w-4 h-4"></i>
+            </span>
+            <div class="min-w-0">
+              <div class="text-xs text-slate-500 dark:text-slate-400">网络代理</div>
+              <div id="health-proxy-text" class="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
+                检测中...
+              </div>
+            </div>
+          </button>
+
+          <!-- Badge 3: auth_token -->
+          <button
+            id="health-token-btn"
+            type="button"
+            class="text-left flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/80 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <span id="health-token-icon" class="shrink-0 text-slate-400">
+              <i data-lucide="key-round" class="w-4 h-4"></i>
+            </span>
+            <div class="min-w-0">
+              <div class="text-xs text-slate-500 dark:text-slate-400">X 登录凭证 (auth_token)</div>
+              <div id="health-token-text" class="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
+                检测中...
+              </div>
+            </div>
+          </button>
+        </div>
+
+        <div class="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2 min-w-0 text-xs">
+            <span class="text-slate-500 dark:text-slate-400 shrink-0">X 分屏窗口：</span>
+            <span id="xbrowser-status-text" class="font-medium text-slate-700 dark:text-slate-200 truncate">
+              等待连接本地服务
+            </span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              id="btn-split-windows"
+              type="button"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <i data-lucide="columns-2" class="w-3.5 h-3.5"></i>
+              <span>左右并排分屏</span>
+            </button>
+
+            <button
+              id="btn-dual-tabs"
+              type="button"
+              title="在同一浏览器窗口开双标签页，配合 Chrome 拆分视图使用"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <i data-lucide="panel-left" class="w-3.5 h-3.5"></i>
+              <span>同窗双标签（拆分视图）</span>
+            </button>
+
+            <button
+              id="btn-sync-token-now"
+              type="button"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <i data-lucide="refresh-ccw" class="w-3.5 h-3.5"></i>
+              <span>同步 Token</span>
+            </button>
+
+            <button
+              id="btn-extension-guide"
+              type="button"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <i data-lucide="puzzle" class="w-3.5 h-3.5"></i>
+              <span>拆分视图插件</span>
+            </button>
+          </div>
+        </div>
+
+        <p
+          id="static-preview-notice"
+          class="hidden mt-3 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 rounded-xl px-3.5 py-2"
+        >
+          当前为界面预览模式（未连接本地 Python 服务）。在 Windows 上双击 <code class="font-mono">启动.bat</code> 即可用 Chrome 打开并启用拆分视图联动、Token 同步与真实下载。
+        </p>
+      </section>
+
+      <!-- Quick Presets Bar -->
+      <section aria-label="快捷示范预设" class="flex flex-wrap items-center gap-2.5">
+        <span class="text-xs font-medium text-slate-500 dark:text-slate-400 mr-1">新手快捷预设：</span>
+
+        <button
+          type="button"
+          data-preset="zh_beta"
+          class="preset-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 shadow-sm"
+        >
+          <span>✨ 中文 #beta 图文（平铺）</span>
+        </button>
+
+        <button
+          type="button"
+          data-preset="author_archive"
+          class="preset-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 shadow-sm"
+        >
+          <span>👤 博主图片全量归档</span>
+        </button>
+
+        <button
+          type="button"
+          data-preset="video_batch"
+          class="preset-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 shadow-sm"
+        >
+          <span>🎬 纯视频批量下载</span>
+        </button>
+      </section>
+
+      <!-- Step 1: What to download -->
+      <section
+        aria-labelledby="step1-heading"
+        class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm"
+      >
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
+          <div>
+            <div class="text-xs font-semibold text-blue-600 dark:text-blue-400 tracking-wide">第 1 步</div>
+            <h2 id="step1-heading" class="mt-0.5 text-lg font-semibold text-slate-900 dark:text-white">
+              你要下载什么？
+            </h2>
+          </div>
+
+          <!-- Two-option Segmented Tab -->
+          <div
+            role="tablist"
+            aria-label="下载来源方式"
+            class="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-950 self-start sm:self-auto border border-slate-200/70 dark:border-slate-800"
+          >
+            <button
+              id="tab-btn-search"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              aria-controls="panel-search"
+              class="px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
+            >
+              按条件搜着下
+            </button>
+            <button
+              id="tab-btn-links"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-links"
+              class="px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              直接贴链接下
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab A: Search Builder -->
+        <div id="panel-search" role="tabpanel" aria-labelledby="tab-btn-search" class="pt-5 space-y-5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label for="search-keyword" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                关键词 / #标签
+              </label>
+              <input
+                id="search-keyword"
+                type="text"
+                placeholder="例如 #beta、#M男 或 #恋足"
+                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <label for="search-author" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                指定作者（可选）
+              </label>
+              <input
+                id="search-author"
+                type="text"
+                placeholder="用户名，如 elonmusk"
+                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1.5">
+                <span class="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  语言筛选（可叠加）
+                </span>
+                <span id="search-lang-summary" class="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                  不限语言
+                </span>
+              </div>
+              <div id="search-lang-group" role="group" aria-label="语言筛选" class="grid grid-cols-4 gap-1.5">
+                <label class="cursor-pointer select-none">
+                  <input type="checkbox" name="search-lang-opt" value="lang:zh" data-label="中文" class="sr-only peer" />
+                  <span class="h-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 peer-checked:border-blue-500 peer-checked:bg-blue-50 dark:peer-checked:bg-blue-950/60 peer-checked:text-blue-700 dark:peer-checked:text-blue-300 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 transition-colors">
+                    中文
+                  </span>
+                </label>
+                <label class="cursor-pointer select-none">
+                  <input type="checkbox" name="search-lang-opt" value="lang:en" data-label="英文" class="sr-only peer" />
+                  <span class="h-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 peer-checked:border-blue-500 peer-checked:bg-blue-50 dark:peer-checked:bg-blue-950/60 peer-checked:text-blue-700 dark:peer-checked:text-blue-300 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 transition-colors">
+                    英文
+                  </span>
+                </label>
+                <label class="cursor-pointer select-none">
+                  <input type="checkbox" name="search-lang-opt" value="lang:ja" data-label="日文" class="sr-only peer" />
+                  <span class="h-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 peer-checked:border-blue-500 peer-checked:bg-blue-50 dark:peer-checked:bg-blue-950/60 peer-checked:text-blue-700 dark:peer-checked:text-blue-300 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 transition-colors">
+                    日文
+                  </span>
+                </label>
+                <label class="cursor-pointer select-none">
+                  <input type="checkbox" name="search-lang-opt" value="lang:ko" data-label="韩文" class="sr-only peer" />
+                  <span class="h-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 peer-checked:border-blue-500 peer-checked:bg-blue-50 dark:peer-checked:bg-blue-950/60 peer-checked:text-blue-700 dark:peer-checked:text-blue-300 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 transition-colors">
+                    韩文
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label for="search-media" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                内容类型
+              </label>
+              <select
+                id="search-media"
+                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              >
+                <option value="filter:images">仅图片 (filter:images)</option>
+                <option value="filter:videos">仅视频 (filter:videos)</option>
+                <option value="filter:media">图片 + 视频 (filter:media)</option>
+                <option value="">不限类型</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Zero-API Local Keyword / Hashtag Recommendations -->
+          <div
+            id="keyword-suggest-bar"
+            class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 space-y-2"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span id="keyword-suggest-hint" class="text-xs font-medium text-slate-600 dark:text-slate-300">
+                关联词推荐（点击添加到关键词）：
+              </span>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap shrink-0">
+                <input
+                  id="opt-keyword-or"
+                  type="checkbox"
+                  class="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                />
+                <span>多词用 OR 匹配</span>
+              </label>
+            </div>
+            <div id="keyword-suggest-list" class="flex flex-wrap gap-1.5"></div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-6">
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none text-sm text-slate-700 dark:text-slate-300">
+              <input
+                id="search-exclude-replies"
+                type="checkbox"
+                checked
+                class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+              />
+              <span>排除评论区回复 <code class="font-mono text-xs text-slate-500 dark:text-slate-400">(-filter:replies)</code></span>
+            </label>
+
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none text-sm text-slate-700 dark:text-slate-300">
+              <input
+                id="search-exclude-retweets"
+                type="checkbox"
+                checked
+                class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+              />
+              <span>排除纯转发 <code class="font-mono text-xs text-slate-500 dark:text-slate-400">(-filter:nativeretweets)</code></span>
+            </label>
+          </div>
+
+          <!-- Real-time Query Preview -->
+          <div class="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-medium text-slate-500 dark:text-slate-400">实时生成的 X 搜索语法与链接（默认按最新排序 &amp;f=live）</span>
+              <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+                <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0">
+                  <input
+                    id="opt-auto-sync-search"
+                    type="checkbox"
+                    checked
+                    class="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>实时联动右侧 X</span>
+                </label>
+                <button
+                  id="btn-open-search-in-x"
+                  type="button"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+                  <span>在右侧 X 打开</span>
+                </button>
+                <button
+                  id="btn-copy-search-url"
+                  type="button"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                  <span id="copy-url-label">复制链接</span>
+                </button>
+              </div>
+            </div>
+            <div class="text-xs font-mono text-slate-800 dark:text-slate-200 break-all">
+              <span class="text-slate-400 select-none">查询语法：</span>
+              <span id="preview-search-query" class="font-medium">filter:images -filter:replies -filter:nativeretweets</span>
+            </div>
+            <div class="text-xs font-mono text-blue-600 dark:text-blue-400 break-all">
+              <span class="text-slate-400 select-none">目标链接：</span>
+              <span id="preview-search-url">https://x.com/search?q=filter%3Aimages%20-filter%3Areplies%20-filter%3Anativeretweets&amp;f=live</span>
+            </div>
+            <div id="search-sync-status" class="text-xs text-slate-500 dark:text-slate-400">
+              已开启实时联动：修改关键词停顿 0.8 秒或切换筛选项后，将自动在右侧 X 搜索。
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab B: Direct Links -->
+        <div id="panel-links" role="tabpanel" aria-labelledby="tab-btn-links" class="hidden pt-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+              支持推文、博主主页、喜欢 (<code class="font-mono text-xs">/likes</code>)、书签 (<code class="font-mono text-xs">/i/bookmarks</code>)、列表、标签页及搜索页链接。
+            </p>
+            <div class="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 shrink-0">
+              <button
+                id="btn-link-single"
+                type="button"
+                class="px-3 py-1 text-xs font-medium rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm whitespace-nowrap"
+              >
+                单条链接
+              </button>
+              <button
+                id="btn-link-batch"
+                type="button"
+                class="px-3 py-1 text-xs font-medium rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap"
+              >
+                多行批量 (-i)
+              </button>
+            </div>
+          </div>
+
+          <div id="wrap-single-link">
+            <label for="input-single-url" class="sr-only">X / Twitter 链接</label>
+            <div class="flex flex-col sm:flex-row gap-2.5">
+              <input
+                id="input-single-url"
+                type="url"
+                placeholder="粘贴链接，例如 https://x.com/用户名/media 或 https://x.com/用户名/status/123456789"
+                class="flex-1 px-4 py-3 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+              <button
+                id="btn-open-single-in-x"
+                type="button"
+                class="inline-flex items-center justify-center gap-1.5 px-4 py-3 text-xs sm:text-sm font-medium rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors whitespace-nowrap shrink-0"
+              >
+                <i data-lucide="external-link" class="w-4 h-4"></i>
+                <span>在右侧 X 打开</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="wrap-batch-links" class="hidden space-y-2.5">
+            <label for="input-batch-urls" class="sr-only">批量 X / Twitter 链接（每行一条）</label>
+            <textarea
+              id="input-batch-urls"
+              rows="5"
+              placeholder="每行粘贴一条链接，后端将自动生成临时清单通过 -i 参数批量下载：&#10;https://x.com/user1/media&#10;https://x.com/user2/status/1234567890&#10;https://x.com/i/bookmarks"
+              class="w-full px-4 py-3 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+            ></textarea>
+            <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              <span>已识别 <span id="batch-url-count" class="font-semibold text-slate-800 dark:text-slate-200">0</span> 条有效链接</span>
+              <span>点击下方任意链接可直接跳转右侧 X 查看</span>
+            </div>
+            <div
+              id="batch-links-preview"
+              class="hidden max-h-36 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 divide-y divide-slate-200/70 dark:divide-slate-800"
+            ></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Step 2: Where & How to save -->
+      <section
+        aria-labelledby="step2-heading"
+        class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-6"
+      >
+        <div class="pb-4 border-b border-slate-100 dark:border-slate-800">
+          <div class="text-xs font-semibold text-blue-600 dark:text-blue-400 tracking-wide">第 2 步</div>
+          <h2 id="step2-heading" class="mt-0.5 text-lg font-semibold text-slate-900 dark:text-white">
+            下载到哪、怎么保存？
+          </h2>
+        </div>
+
+        <!-- Output directory -->
+        <div>
+          <label for="input-output-dir" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+            保存目录
+          </label>
+          <div class="flex flex-col sm:flex-row gap-2.5">
+            <input
+              id="input-output-dir"
+              type="text"
+              value="./downloads"
+              placeholder="./downloads 或 D:\TwitterDownloads"
+              class="flex-1 px-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+            />
+            <button
+              id="btn-open-folder"
+              type="button"
+              class="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <i data-lucide="folder-open" class="w-4 h-4"></i>
+              <span>打开文件夹</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Folder Mode & Caption Mode -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div>
+            <div class="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">文件夹分类模式</div>
+            <div class="space-y-2">
+              <label class="flex items-start gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors">
+                <input
+                  type="radio"
+                  name="folder_mode"
+                  value="flat"
+                  checked
+                  class="mt-0.5 text-blue-600 focus:ring-blue-500"
+                />
+                <div>
+                  <div class="text-sm font-medium text-slate-900 dark:text-slate-100">平铺放进同一个文件夹（推荐搜索使用）</div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">不按作者建子目录 (-D)，所有图片视频直接放在上方目录里</div>
+                </div>
+              </label>
+
+              <label class="flex items-start gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors">
+                <input
+                  type="radio"
+                  name="folder_mode"
+                  value="author"
+                  class="mt-0.5 text-blue-600 focus:ring-blue-500"
+                />
+                <div>
+                  <div class="text-sm font-medium text-slate-900 dark:text-slate-100">按作者自动建文件夹</div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">保留 twitter/作者名 子目录 (-d)，适合博主全量归档</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <div class="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">推文文案保存模式</div>
+            <div class="space-y-2">
+              <label class="flex items-start gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors">
+                <input
+                  type="radio"
+                  name="caption_mode"
+                  value="none"
+                  class="mt-0.5 text-blue-600 focus:ring-blue-500"
+                />
+                <div class="text-sm text-slate-800 dark:text-slate-200">不保存文案（仅下载媒体文件）</div>
+              </label>
+
+              <label class="flex items-start gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors">
+                <input
+                  type="radio"
+                  name="caption_mode"
+                  value="txt"
+                  checked
+                  class="mt-0.5 text-blue-600 focus:ring-blue-500"
+                />
+                <div>
+                  <div class="text-sm font-medium text-slate-900 dark:text-slate-100">保存干净 .txt 文案</div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">包含作者、时间、原推链接与正文内容</div>
+                </div>
+              </label>
+
+              <label class="flex items-start gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors">
+                <input
+                  type="radio"
+                  name="caption_mode"
+                  value="json"
+                  class="mt-0.5 text-blue-600 focus:ring-blue-500"
+                />
+                <div class="text-sm text-slate-800 dark:text-slate-200">保存原始 .json 元数据 (--write-metadata)</div>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Incremental archive toggle -->
+        <div class="pt-1">
+          <label class="inline-flex items-center gap-2.5 cursor-pointer select-none">
+            <input
+              id="opt-use-archive"
+              type="checkbox"
+              checked
+              class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+            />
+            <span class="text-sm font-medium text-slate-800 dark:text-slate-200">
+              开启本地去重记录 <code class="font-mono text-xs text-slate-500 dark:text-slate-400">(--download-archive)</code>
+            </span>
+            <span class="text-xs text-slate-500 dark:text-slate-400">自动跳过已下载文件，支持增量更新</span>
+          </label>
+        </div>
+
+        <!-- Collapsible Advanced Settings -->
+        <div class="border-t border-slate-200 dark:border-slate-800 pt-4">
+          <button
+            id="btn-toggle-advanced"
+            type="button"
+            aria-expanded="false"
+            aria-controls="advanced-panel"
+            class="w-full flex items-center justify-between gap-3 py-2 text-left text-sm font-medium text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-lg"
+          >
+            <span class="inline-flex items-center gap-2">
+              <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+              <span>展开更多高级筛选与防封控设置</span>
+              <span class="text-xs font-normal text-slate-400">（已配置好安全默认值，新手可跳过）</span>
+            </span>
+            <i id="advanced-chevron" data-lucide="chevron-down" class="w-4 h-4 transition-transform duration-200"></i>
+          </button>
+
+          <div id="advanced-panel" class="hidden pt-5 space-y-6">
+            <!-- Group 1: X Content Scope -->
+            <div class="space-y-4">
+              <h3 class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                1. X 内容范围
+              </h3>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label for="adv-retweets" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    转发推文 (retweets)
+                  </label>
+                  <select
+                    id="adv-retweets"
+                    class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="false" selected>不下载（默认）</option>
+                    <option value="true">全部下载</option>
+                    <option value="original">按原作者归档 (original)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label for="adv-replies" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    回复推文 (replies)
+                  </label>
+                  <select
+                    id="adv-replies"
+                    class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="false" selected>不下载（默认）</option>
+                    <option value="true">全部下载</option>
+                    <option value="self">仅作者自回复串推 (self)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label for="adv-include" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    主页抓取范围 (include)
+                  </label>
+                  <select
+                    id="adv-include"
+                    class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="default" selected>默认不覆盖</option>
+                    <option value="timeline">timeline（时间线）</option>
+                    <option value="media">media（媒体标签页）</option>
+                    <option value="tweets">tweets（推文）</option>
+                    <option value="likes">likes（喜欢）</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label for="adv-size" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    图片清晰度 (size)
+                  </label>
+                  <select
+                    id="adv-size"
+                    class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="orig,4096x4096,large,medium" selected>原图优先 (orig → 4K → large)</option>
+                    <option value="orig">仅 orig 原图</option>
+                    <option value="large,medium">标准高清 (large → medium)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-x-6 gap-y-2.5 text-sm text-slate-700 dark:text-slate-300">
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input id="adv-quoted" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
+                  <span>下载引用推文里的原图 (quoted)</span>
+                </label>
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input id="adv-conversations" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
+                  <span>展开完整对话串 (conversations)</span>
+                </label>
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input id="adv-pinned" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
+                  <span>包含置顶推文 (pinned)</span>
+                </label>
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input id="adv-filter-ads" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
+                  <span>过滤推广广告 (ads=false)</span>
+                </label>
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input id="adv-videos" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
+                  <span>允许下载视频 (videos)</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Group 2: Media File Filter -->
+            <div class="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
+              <h3 class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                2. 媒体文件过滤
+              </h3>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                <div>
+                  <label for="adv-media-type" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    媒体格式过滤
+                  </label>
+                  <select
+                    id="adv-media-type"
+                    class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="all" selected>全部格式</option>
+                    <option value="images">仅图片 (jpg/png/webp)</option>
+                    <option value="videos">仅视频 (mp4)</option>
+                  </select>
+                </div>
+
+                <div class="sm:col-span-2">
+                  <label for="adv-custom-filter" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    高级过滤表达式 (--filter)
+                  </label>
+                  <input
+                    id="adv-custom-filter"
+                    type="text"
+                    placeholder="可留空，示例: width >= 1080"
+                    class="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:font-sans placeholder:text-slate-400"
+                  />
+                </div>
+
+                <div>
+                  <label for="adv-filesize-min" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    最小体积 (--filesize-min)
+                  </label>
+                  <input
+                    id="adv-filesize-min"
+                    type="text"
+                    placeholder="如 100k"
+                    class="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:font-sans placeholder:text-slate-400"
+                  />
+                </div>
+
+                <div>
+                  <label for="adv-filesize-max" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    最大体积 (--filesize-max)
+                  </label>
+                  <input
+                    id="adv-filesize-max"
+                    type="text"
+                    placeholder="如 50M"
+                    class="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:font-sans placeholder:text-slate-400"
+                  />
+                </div>
+              </div>
+
+              <div class="max-w-xs">
+                <label for="adv-range" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  下载数量上限 (--range)
+                </label>
+                <input
+                  id="adv-range"
+                  type="text"
+                  placeholder="留空不限，示例: 1-50"
+                  class="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:font-sans placeholder:text-slate-400"
+                />
+              </div>
+            </div>
+
+            <!-- Group 3: Naming, Archive & Anti-Ban -->
+            <div class="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
+              <h3 class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                3. 命名、去重进阶与防封控
+              </h3>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label for="adv-filename-select" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    文件名模板
+                  </label>
+                  <select
+                    id="adv-filename-select"
+                    class="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="{tweet_id}_{num}.{extension}" selected>{tweet_id}_{num}.{extension}</option>
+                    <option value="{author[name]}_{tweet_id}_{num}.{extension}">{author[name]}_{tweet_id}_{num}.{extension}</option>
+                    <option value="{date:%Y%m%d}_{author[name]}_{tweet_id}_{num}.{extension}">{date:%Y%m%d}_{author[name]}_{tweet_id}_{num}.{extension}</option>
+                    <option value="custom">自定义模板...</option>
+                  </select>
+                </div>
+
+                <div id="wrap-custom-filename" class="hidden">
+                  <label for="adv-filename-custom" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    自定义文件名模板
+                  </label>
+                  <input
+                    id="adv-filename-custom"
+                    type="text"
+                    value="{tweet_id}_{num}.{extension}"
+                    class="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div>
+                  <label for="adv-abort-after" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    连续跳过停止 (-A)
+                  </label>
+                  <input
+                    id="adv-abort-after"
+                    type="number"
+                    min="0"
+                    value="0"
+                    class="w-full px-3 py-2 text-xs sm:text-sm font-mono tabular-nums rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                  <p class="mt-1 text-[11px] text-slate-400">0 为不限制，推荐填 10</p>
+                </div>
+
+                <div>
+                  <label for="adv-sleep-request" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    请求间隔秒 (--sleep-request)
+                  </label>
+                  <input
+                    id="adv-sleep-request"
+                    type="text"
+                    value="1.0"
+                    placeholder="1.0"
+                    class="w-full px-3 py-2 text-xs sm:text-sm font-mono tabular-nums rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label for="adv-sleep" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    文件下载间隔秒 (--sleep)
+                  </label>
+                  <input
+                    id="adv-sleep"
+                    type="text"
+                    placeholder="可留空，如 0.5"
+                    class="w-full px-3 py-2 text-xs sm:text-sm font-mono tabular-nums rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:font-sans placeholder:text-slate-400"
+                  />
+                </div>
+
+                <div>
+                  <label for="adv-rate-limit" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    下载限速 (-r)
+                  </label>
+                  <input
+                    id="adv-rate-limit"
+                    type="text"
+                    placeholder="可留空，如 2M"
+                    class="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:font-sans placeholder:text-slate-400"
+                  />
+                </div>
+
+                <div class="sm:col-span-2 lg:col-span-2">
+                  <label for="adv-ratelimit-strategy" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    触发限流策略 (ratelimit)
+                  </label>
+                  <select
+                    id="adv-ratelimit-strategy"
+                    class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="wait" selected>wait（自动等待恢复，防封控推荐）</option>
+                    <option value="abort">abort（立即停止任务）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-x-6 gap-y-2.5 text-sm text-slate-700 dark:text-slate-300">
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input id="adv-sync-mtime" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
+                  <span>文件修改时间同步为发帖时间 (mtime)</span>
+                </label>
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input id="adv-windows-filenames" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
+                  <span>Windows 文件名安全化 (--windows-filenames)</span>
+                </label>
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input id="adv-no-skip" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600" />
+                  <span>强制覆盖重下 (--no-skip)</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Step 3: Execute & Real-time Monitor -->
+      <section
+        aria-labelledby="step3-heading"
+        class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-5"
+      >
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div class="text-xs font-semibold text-blue-600 dark:text-blue-400 tracking-wide">第 3 步</div>
+            <h2 id="step3-heading" class="mt-0.5 text-lg font-semibold text-slate-900 dark:text-white">
+              执行与实时监控
+            </h2>
+          </div>
+
+          <!-- Action Buttons -->
+          <div class="flex flex-wrap items-center gap-3">
+            <button
+              id="btn-simulate"
+              type="button"
+              class="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <i data-lucide="search" class="w-4 h-4"></i>
+              <span>试运行预览（不下载文件）</span>
+            </button>
+
+            <button
+              id="btn-primary-action"
+              type="button"
+              class="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
+            >
+              <span id="wrap-icon-primary-action" class="inline-flex"><i data-lucide="rocket" class="w-4 h-4"></i></span>
+              <span id="label-primary-action">开始下载</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Status & Stats Strip -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 p-3.5">
+          <div>
+            <div class="text-xs text-slate-500 dark:text-slate-400">运行状态</div>
+            <div id="stat-status" class="mt-0.5 text-sm font-semibold text-slate-800 dark:text-slate-100">空闲</div>
+          </div>
+          <div>
+            <div class="text-xs text-slate-500 dark:text-slate-400">已下载 / 命中</div>
+            <div id="stat-downloaded" class="mt-0.5 text-sm font-semibold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+              0
+            </div>
+          </div>
+          <div>
+            <div class="text-xs text-slate-500 dark:text-slate-400">已跳过</div>
+            <div id="stat-skipped" class="mt-0.5 text-sm font-semibold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+              0
+            </div>
+          </div>
+          <div>
+            <div class="text-xs text-slate-500 dark:text-slate-400">错误数</div>
+            <div id="stat-errors" class="mt-0.5 text-sm font-semibold font-mono tabular-nums text-rose-600 dark:text-rose-400">
+              0
+            </div>
+          </div>
+        </div>
+
+        <!-- Captured X Links Quick-Jump Bar -->
+        <div
+          id="captured-links-bar"
+          class="hidden rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2"
+        >
+          <div class="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <span class="font-medium">已识别的原推 / X 链接（点击直接跳转右侧 X 窗口）</span>
+            <button
+              id="btn-clear-captured"
+              type="button"
+              class="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+            >
+              清空列表
+            </button>
+          </div>
+          <div id="captured-links-list" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <!-- Terminal Log Viewer -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span>实时执行日志（含原推 ID 或链接的行可直接点「↗ 原推」跳转）</span>
+            <div class="flex items-center gap-4">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input id="opt-autoscroll" type="checkbox" checked class="w-3.5 h-3.5 rounded text-blue-600" />
+                <span>自动滚到底部</span>
+              </label>
+              <button
+                id="btn-clear-logs"
+                type="button"
+                class="hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+              >
+                清空画面
+              </button>
+            </div>
+          </div>
+
+          <div
+            id="log-console"
+            aria-live="polite"
+            class="log-scroll h-72 overflow-y-auto rounded-xl bg-slate-950 text-slate-200 border border-slate-800 p-4 font-mono text-xs leading-relaxed space-y-1.5"
+          >
+            <div class="text-slate-500">准备就绪。选择上方预设或填写条件后，点击「试运行预览」或「开始下载」。</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Settings Modal (Token & Proxy) -->
+    <div
+      id="settings-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-modal-title"
+      class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+    >
+      <div class="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+          <h3 id="settings-modal-title" class="text-base font-semibold text-slate-900 dark:text-white">
+            Token 与代理设置
+          </h3>
+          <button
+            id="btn-close-settings"
+            type="button"
+            aria-label="关闭设置弹窗"
+            class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <form id="settings-form" class="p-6 space-y-5">
+          <!-- auth_token -->
+          <div>
+            <label for="modal-auth-token" class="block text-sm font-medium text-slate-800 dark:text-slate-200 mb-1.5">
+              X 账号 auth_token
+            </label>
+            <div class="relative">
+              <input
+                id="modal-auth-token"
+                type="password"
+                autocomplete="off"
+                placeholder="粘贴你的 X auth_token（搜索/年龄限制/书签必填）"
+                class="w-full pr-10 pl-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+              <button
+                id="btn-toggle-token-visibility"
+                type="button"
+                aria-label="显示或隐藏 auth_token"
+                class="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <i id="icon-token-eye" data-lucide="eye" class="w-4 h-4"></i>
+              </button>
+            </div>
+            <p class="mt-2 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              获取方法：浏览器登录 <code class="font-mono">x.com</code> → 按 <code class="font-mono">F12</code> → Application (应用) → Cookies → 复制 <code class="font-mono">auth_token</code> 的值。配置仅保存在本地 <code class="font-mono">user_settings.json</code>。
+            </p>
+          </div>
+
+          <!-- Proxy -->
+          <div>
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <label for="modal-proxy" class="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                本地代理地址
+              </label>
+              <button
+                id="btn-read-system-proxy"
+                type="button"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+              >
+                <i data-lucide="radar" class="w-3.5 h-3.5"></i>
+                <span>一键读取 Windows 系统代理</span>
+              </button>
+            </div>
+            <input
+              id="modal-proxy"
+              type="text"
+              placeholder="例如 http://127.0.0.1:7890"
+              class="w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+            />
+            <p id="modal-proxy-feedback" class="hidden mt-1.5 text-xs"></p>
+          </div>
+
+          <div class="pt-2 flex items-center justify-end gap-2.5">
+            <button
+              id="btn-cancel-settings"
+              type="button"
+              class="px-4 py-2 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+            >
+              取消
+            </button>
+            <button
+              id="btn-save-settings"
+              type="submit"
+              class="px-5 py-2 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+            >
+              保存设置
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Chrome Split View Extension Guide Modal -->
+    <div
+      id="extension-guide-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="extension-guide-title"
+      class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+    >
+      <div class="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+          <h3 id="extension-guide-title" class="text-base font-semibold text-slate-900 dark:text-white">
+            连接你当前的 Chrome 拆分视图（3 步安装联动插件）
+          </h3>
+          <button
+            id="btn-close-extension-guide"
+            type="button"
+            aria-label="关闭插件指引弹窗"
+            class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <div class="p-6 space-y-4 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+          <p class="text-xs text-slate-500 dark:text-slate-400">
+            安装后可直接在你平时已登录 X 的 Chrome 拆分视图里实时联动搜索并自动同步 <code class="font-mono">auth_token</code>，无需重启或重新登录。
+          </p>
+          <ol class="list-decimal list-inside space-y-2.5">
+            <li>
+              在 Chrome 地址栏打开 <code class="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">chrome://extensions</code>
+            </li>
+            <li>
+              打开右上角的「<strong class="font-semibold text-slate-900 dark:text-white">开发者模式</strong>」开关
+            </li>
+            <li>
+              点击左上角「<strong class="font-semibold text-slate-900 dark:text-white">加载已解压的扩展程序</strong>」，选择本软件文件夹里的 <code class="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">chrome_extension</code> 文件夹，随后刷新本页面即可。
+            </li>
+          </ol>
+          <div class="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-3 text-xs text-slate-600 dark:text-slate-400">
+            提示：把控制台和 <code class="font-mono">x.com</code> 标签页放到 Chrome 拆分视图左右两侧后，你在左侧改条件，右侧 X 会原地自动刷新搜索，且不抢走打字光标。
+          </div>
+          <div class="flex justify-end pt-1">
+            <button
+              id="btn-done-extension-guide"
+              type="button"
+              class="px-4 py-2 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+            >
+              知道了
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        'use strict';
+
+        var state = {
+          mode: 'search', // 'search' | 'links'
+          batchMode: false,
+          running: false,
+          backendAvailable: true,
+          logOffset: 0,
+          pollTimer: null,
+          healthTimer: null,
+          advancedOpen: false,
+          tokenVisible: false,
+          xBrowserMode: 'split_windows',
+          cdpWindowOpen: false,
+          extensionConnected: false,
+          extensionHasXTab: false,
+          extensionLastSyncAt: '',
+          extensionReqSeq: 0,
+          extensionPending: {},
+          autoSyncSearch: true,
+          searchSyncTimer: null,
+          lastAutoSyncedUrl: '',
+          capturedLinks: [],
+        };
+
+        var el = function (id) {
+          return document.getElementById(id);
+        };
+
+        function refreshIcons() {
+          if (window.lucide && typeof window.lucide.createIcons === 'function') {
+            window.lucide.createIcons();
+          }
+        }
+
+        function setIcon(containerId, iconName, colorClass) {
+          var container = el(containerId);
+          if (!container) return;
+          container.className = 'shrink-0 ' + colorClass;
+          container.innerHTML = '<i data-lucide="' + iconName + '" class="w-4 h-4"></i>';
+        }
+
+        async function apiJson(url, options) {
+          var res = await fetch(url, options || {});
+          var contentType = (res.headers.get('content-type') || '').toLowerCase();
+          if (!contentType.includes('application/json')) {
+            throw new Error('BACKEND_UNAVAILABLE');
+          }
+          var data = await res.json();
+          if (!res.ok) {
+            throw new Error(data.detail || '请求失败');
+          }
+          return data;
+        }
+
+        // ---------------- Theme Toggle ----------------
+        el('btn-toggle-theme').addEventListener('click', function () {
+          var isDark = document.documentElement.classList.toggle('dark');
+          try {
+            localStorage.setItem('gdl_ui_theme', isDark ? 'dark' : 'light');
+          } catch (e) {}
+        });
+
+        // ---------------- Chrome Split View Extension Bridge + CDP Controls ----------------
+        function sendExtensionBridgeMessage(type, payload, timeoutMs) {
+          return new Promise(function (resolve, reject) {
+            var requestId = 'req_' + (++state.extensionReqSeq) + '_' + Date.now();
+            var timer = setTimeout(function () {
+              delete state.extensionPending[requestId];
+              reject(new Error('EXTENSION_TIMEOUT'));
+            }, timeoutMs || 1500);
+
+            state.extensionPending[requestId] = function (data) {
+              clearTimeout(timer);
+              resolve(data);
+            };
+
+            window.postMessage(
+              Object.assign({ source: 'x_console_page', type: type, requestId: requestId }, payload || {}),
+              window.location.origin
+            );
+          });
+        }
+
+        window.addEventListener('message', function (event) {
+          if (event.source !== window || !event.data || event.data.source !== 'x_split_bridge') {
+            return;
+          }
+          var msg = event.data;
+          if (msg.type === 'BRIDGE_READY') {
+            probeExtensionBridge();
+            return;
+          }
+          if (msg.requestId && state.extensionPending[msg.requestId]) {
+            var resolver = state.extensionPending[msg.requestId];
+            delete state.extensionPending[msg.requestId];
+            resolver(msg);
+          }
+        });
+
+        async function probeExtensionBridge() {
+          try {
+            var resp = await sendExtensionBridgeMessage('PING', {}, 1200);
+            if (resp && resp.ok) {
+              state.extensionConnected = true;
+              state.extensionHasXTab = Boolean(resp.hasXTab);
+              state.extensionLastSyncAt = resp.lastSyncAt || '';
+              updateXBrowserUI(null);
+              return true;
+            }
+          } catch (e) {}
+          return false;
+        }
+
+        function updateSplitModeButtons(mode) {
+          state.xBrowserMode = mode || 'split_windows';
+          var isSplit = state.xBrowserMode === 'split_windows';
+          var activeCls =
+            'inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+          var idleCls =
+            'inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+          el('btn-split-windows').className = isSplit ? activeCls : idleCls;
+          el('btn-dual-tabs').className = !isSplit ? activeCls : idleCls;
+        }
+
+        function updateXBrowserUI(xb) {
+          var statusEl = el('xbrowser-status-text');
+          if (xb) {
+            state.cdpWindowOpen = Boolean(xb.window_open);
+            updateSplitModeButtons(xb.mode);
+          }
+
+          if (state.extensionConnected) {
+            var xTabHint = state.extensionHasXTab ? '已绑定同窗 X 标签页 · 实时联动中' : '已连接（点击联动将打开 X 标签页）';
+            statusEl.textContent = 'Chrome 拆分视图插件' + xTabHint;
+            statusEl.className = 'font-medium text-emerald-700 dark:text-emerald-300 truncate';
+            return;
+          }
+
+          if (!xb) return;
+          if (!xb.browser_found) {
+            statusEl.textContent = '未检测到 Chrome / Edge（将降级用系统浏览器打开）';
+            statusEl.className = 'font-medium text-amber-700 dark:text-amber-300 truncate';
+            return;
+          }
+          if (xb.window_open) {
+            var modeText = xb.mode === 'dual_tabs' ? '同窗双标签' : '左右分屏';
+            var syncText = xb.token_synced ? ' · Token 已自动同步' : ' · 请登录 X 将自动同步 Token';
+            statusEl.textContent = xb.browser_name + ' ' + modeText + '运行中' + syncText;
+            statusEl.className = 'font-medium text-emerald-700 dark:text-emerald-300 truncate';
+          } else {
+            statusEl.textContent = '未连接插件（可点右侧「拆分视图插件」或一键拉起分屏）';
+            statusEl.className = 'font-medium text-slate-700 dark:text-slate-200 truncate';
+          }
+        }
+
+        async function launchSplitWorkspace(mode) {
+          updateSplitModeButtons(mode);
+          var currentXUrl = updateSearchPreview() || 'https://x.com';
+
+          if (state.extensionConnected) {
+            try {
+              var msgType = mode === 'dual_tabs' ? 'DUAL_TABS' : 'SPLIT_WINDOWS';
+              var payload = { url: currentXUrl };
+              if (mode === 'split_windows') {
+                payload.screenBounds = {
+                  availLeft: typeof window.screen.availLeft === 'number' ? window.screen.availLeft : 0,
+                  availTop: typeof window.screen.availTop === 'number' ? window.screen.availTop : 0,
+                  availWidth: window.screen.availWidth || window.innerWidth * 2,
+                  availHeight: window.screen.availHeight || window.innerHeight,
+                };
+              }
+              var extRes = await sendExtensionBridgeMessage(msgType, payload, 3000);
+              if (extRes && extRes.ok) {
+                state.extensionHasXTab = true;
+                updateXBrowserUI(null);
+                appendLocalLog(extRes.detail || '已在你当前已登录的 Chrome 中完成分屏排布。', 'success');
+                return;
+              }
+            } catch (e) {}
+          }
+
+          if (!state.backendAvailable) {
+            appendLocalLog(
+              '界面预览模式：在 Windows 本地通过 启动.bat 运行后，将直接用你已登录的 Chrome 打开 X' +
+                (mode === 'dual_tabs' ? '相邻标签页（配合拆分视图）。' : '独立分屏窗口。'),
+              'info'
+            );
+            return;
+          }
+          try {
+            var res = await apiJson('/api/x-browser/launch', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                mode: mode,
+                x_url: currentXUrl,
+                console_url: window.location.origin,
+              }),
+            });
+            if (res.message) {
+              appendLocalLog(res.message, 'info');
+            } else {
+              appendLocalLog(
+                mode === 'dual_tabs'
+                  ? '已在你当前已登录的 Chrome 打开控制台与 X 标签页（可直接在标签栏右键添加到 Chrome 拆分视图）。'
+                  : '已用你当前已登录的 Chrome 打开并排 X 窗口。',
+                'success'
+              );
+            }
+            await loadHealth();
+          } catch (err) {
+            appendLocalLog('打开 Chrome X 窗口失败：' + err.message, 'error');
+          }
+        }
+
+        async function openInXBrowser(targetUrl, options) {
+          var opts = options || {};
+          var cleaned = (targetUrl || '').trim();
+          if (!cleaned) {
+            if (!opts.autoTriggered) {
+              appendLocalLog('请先输入或生成有效链接后再跳转。', 'warn');
+            }
+            return { ok: false, reason: 'EMPTY_URL' };
+          }
+
+          if (state.extensionConnected) {
+            try {
+              var extRes = await sendExtensionBridgeMessage('NAVIGATE_X', { url: cleaned }, 2000);
+              if (extRes && extRes.ok) {
+                state.extensionHasXTab = true;
+                if (!opts.quietLog) {
+                  appendLocalLog('右侧 Chrome 拆分视图已同步至：' + cleaned, 'info');
+                }
+                return { ok: true, via: 'extension', url: cleaned };
+              }
+            } catch (e) {}
+          }
+
+          if (!state.backendAvailable) {
+            if (opts.autoTriggered) {
+              return { ok: false, reason: 'NO_BRIDGE' };
+            }
+            window.open(cleaned, 'x_console_target', 'noopener');
+            appendLocalLog('界面预览模式：已尝试在新标签页打开 ' + cleaned, 'simulate');
+            return { ok: true, via: 'window_open', url: cleaned };
+          }
+
+          if (opts.autoTriggered && !state.cdpWindowOpen) {
+            return { ok: false, reason: 'NO_BRIDGE' };
+          }
+
+          try {
+            var res = await apiJson('/api/x-browser/navigate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url: cleaned }),
+            });
+            if (!opts.quietLog) {
+              if (res.fallback) {
+                appendLocalLog('已用系统默认浏览器打开：' + cleaned, 'info');
+              } else {
+                appendLocalLog('右侧 X 窗口已跳转至：' + cleaned, 'info');
+              }
+            }
+            await loadHealth();
+            return { ok: true, via: res.fallback ? 'fallback' : 'cdp', url: cleaned };
+          } catch (err) {
+            if (!opts.autoTriggered) {
+              appendLocalLog('跳转 X 页面失败：' + err.message, 'error');
+            }
+            return { ok: false, reason: err.message };
+          }
+        }
+
+        async function syncTokenNow() {
+          if (state.extensionConnected) {
+            try {
+              var extRes = await sendExtensionBridgeMessage('SYNC_TOKEN', {}, 2500);
+              if (extRes) {
+                appendLocalLog(extRes.detail || '已完成 Token 检查', extRes.synced ? 'success' : 'warn');
+                await loadHealth();
+                return;
+              }
+            } catch (e) {}
+          }
+          if (!state.backendAvailable) {
+            appendLocalLog('界面预览模式：本地运行后将自动读取右侧 X 窗口的 auth_token。', 'warn');
+            return;
+          }
+          try {
+            var res = await apiJson('/api/x-browser/sync-token', { method: 'POST' });
+            appendLocalLog(res.detail, res.synced ? 'success' : 'warn');
+            await loadHealth();
+          } catch (err) {
+            appendLocalLog('同步 Token 失败：' + err.message, 'error');
+          }
+        }
+
+        function openExtensionGuide() {
+          el('extension-guide-modal').classList.remove('hidden');
+        }
+        function closeExtensionGuide() {
+          el('extension-guide-modal').classList.add('hidden');
+        }
+
+        el('btn-split-windows').addEventListener('click', function () {
+          launchSplitWorkspace('split_windows');
+        });
+        el('btn-dual-tabs').addEventListener('click', function () {
+          launchSplitWorkspace('dual_tabs');
+        });
+        el('btn-sync-token-now').addEventListener('click', syncTokenNow);
+        el('btn-extension-guide').addEventListener('click', openExtensionGuide);
+        el('btn-close-extension-guide').addEventListener('click', closeExtensionGuide);
+        el('btn-done-extension-guide').addEventListener('click', closeExtensionGuide);
+        el('extension-guide-modal').addEventListener('click', function (e) {
+          if (e.target === el('extension-guide-modal')) closeExtensionGuide();
+        });
+
+        // ---------------- Health & Settings ----------------
+        async function loadHealth() {
+          try {
+            var data = await apiJson('/api/health');
+            state.backendAvailable = true;
+            el('static-preview-notice').classList.add('hidden');
+
+            if (data.exe_found) {
+              setIcon('health-exe-icon', 'check-circle-2', 'text-emerald-600 dark:text-emerald-400');
+              el('health-exe-text').textContent = '已就绪';
+              el('health-exe-text').className = 'text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300 truncate';
+              el('health-exe-card').title = data.exe_path;
+            } else {
+              setIcon('health-exe-icon', 'x-circle', 'text-rose-600 dark:text-rose-400');
+              el('health-exe-text').textContent = '未找到（请放到同级目录）';
+              el('health-exe-text').className = 'text-xs sm:text-sm font-medium text-rose-700 dark:text-rose-300 truncate';
+            }
+
+            if (data.has_proxy) {
+              setIcon('health-proxy-icon', 'check-circle-2', 'text-emerald-600 dark:text-emerald-400');
+              el('health-proxy-text').textContent = data.proxy;
+              el('health-proxy-text').className = 'text-xs sm:text-sm font-medium font-mono text-emerald-700 dark:text-emerald-300 truncate';
+            } else {
+              setIcon('health-proxy-icon', 'alert-triangle', 'text-amber-600 dark:text-amber-400');
+              el('health-proxy-text').textContent = '未设置（点击去设置）';
+              el('health-proxy-text').className = 'text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 truncate';
+            }
+
+            var xb = data.x_browser || null;
+            if (data.has_token) {
+              setIcon('health-token-icon', 'check-circle-2', 'text-emerald-600 dark:text-emerald-400');
+              el('health-token-text').textContent =
+                xb && xb.token_synced && xb.last_sync_at ? '已自动同步 (' + xb.last_sync_at + ')' : '已保存';
+              el('health-token-text').className = 'text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300 truncate';
+            } else if (xb && xb.window_open) {
+              setIcon('health-token-icon', 'alert-triangle', 'text-amber-600 dark:text-amber-400');
+              el('health-token-text').textContent = '请在右侧登录 X（将自动同步）';
+              el('health-token-text').className = 'text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 truncate';
+            } else {
+              setIcon('health-token-icon', 'alert-triangle', 'text-amber-600 dark:text-amber-400');
+              el('health-token-text').textContent = '未填写（点击设置或登录右侧 X）';
+              el('health-token-text').className = 'text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 truncate';
+            }
+
+            updateXBrowserUI(xb);
+
+            if (!state.healthTimer) {
+              state.healthTimer = setInterval(loadHealth, 2500);
+            }
+          } catch (err) {
+            state.backendAvailable = false;
+            el('static-preview-notice').classList.remove('hidden');
+            setIcon('health-exe-icon', 'alert-circle', 'text-rose-600 dark:text-rose-400');
+            el('health-exe-text').textContent = '未连接本地服务';
+            el('health-exe-text').className = 'text-xs sm:text-sm font-medium text-rose-700 dark:text-rose-300 truncate';
+
+            setIcon('health-proxy-icon', 'alert-triangle', 'text-amber-600 dark:text-amber-400');
+            el('health-proxy-text').textContent = '未设置（点击去设置）';
+            el('health-proxy-text').className = 'text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 truncate';
+
+            setIcon('health-token-icon', 'alert-triangle', 'text-amber-600 dark:text-amber-400');
+            el('health-token-text').textContent = '未填写（点击设置）';
+            el('health-token-text').className = 'text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300 truncate';
+
+            el('xbrowser-status-text').textContent = '界面预览模式（通过 启动.bat 启动自动分屏）';
+            updateSplitModeButtons(state.xBrowserMode);
+          } finally {
+            refreshIcons();
+          }
+        }
+
+        el('btn-refresh-health').addEventListener('click', loadHealth);
+
+        // ---------------- Settings Modal ----------------
+        async function openSettingsModal() {
+          el('modal-proxy-feedback').classList.add('hidden');
+          el('settings-modal').classList.remove('hidden');
+          if (state.backendAvailable) {
+            try {
+              var s = await apiJson('/api/settings');
+              el('modal-auth-token').value = s.auth_token || '';
+              el('modal-proxy').value = s.proxy || '';
+            } catch (e) {}
+          }
+        }
+
+        function closeSettingsModal() {
+          el('settings-modal').classList.add('hidden');
+        }
+
+        el('btn-open-settings').addEventListener('click', openSettingsModal);
+        el('health-proxy-btn').addEventListener('click', openSettingsModal);
+        el('health-token-btn').addEventListener('click', openSettingsModal);
+        el('btn-close-settings').addEventListener('click', closeSettingsModal);
+        el('btn-cancel-settings').addEventListener('click', closeSettingsModal);
+        el('settings-modal').addEventListener('click', function (e) {
+          if (e.target === el('settings-modal')) closeSettingsModal();
+        });
+
+        el('btn-toggle-token-visibility').addEventListener('click', function () {
+          state.tokenVisible = !state.tokenVisible;
+          var input = el('modal-auth-token');
+          input.type = state.tokenVisible ? 'text' : 'password';
+          var btn = el('btn-toggle-token-visibility');
+          btn.innerHTML = '<i data-lucide="' + (state.tokenVisible ? 'eye-off' : 'eye') + '" class="w-4 h-4"></i>';
+          refreshIcons();
+        });
+
+        el('btn-read-system-proxy').addEventListener('click', async function () {
+          var fb = el('modal-proxy-feedback');
+          fb.classList.remove('hidden');
+          if (!state.backendAvailable) {
+            fb.className = 'mt-1.5 text-xs text-amber-600 dark:text-amber-400';
+            fb.textContent = '界面预览模式下无法读取 Windows 注册表，请通过 启动.bat 运行后使用。';
+            return;
+          }
+          try {
+            var res = await apiJson('/api/system-proxy');
+            if (res.enabled && res.proxy) {
+              el('modal-proxy').value = res.proxy;
+              fb.className = 'mt-1.5 text-xs text-emerald-600 dark:text-emerald-400';
+              fb.textContent = res.detail;
+            } else {
+              fb.className = 'mt-1.5 text-xs text-amber-600 dark:text-amber-400';
+              fb.textContent = res.detail || '未检测到开启的系统代理';
+            }
+          } catch (err) {
+            fb.className = 'mt-1.5 text-xs text-rose-600 dark:text-rose-400';
+            fb.textContent = err.message;
+          }
+        });
+
+        el('settings-form').addEventListener('submit', async function (e) {
+          e.preventDefault();
+          var authToken = el('modal-auth-token').value.trim();
+          var proxy = el('modal-proxy').value.trim();
+          if (!state.backendAvailable) {
+            closeSettingsModal();
+            appendLocalLog('界面预览模式：设置未写入磁盘，请在本地服务中保存。', 'warn');
+            return;
+          }
+          try {
+            await apiJson('/api/settings', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ auth_token: authToken, proxy: proxy }),
+            });
+            closeSettingsModal();
+            await loadHealth();
+            appendLocalLog('已保存 Token 与代理设置到 user_settings.json。', 'success');
+          } catch (err) {
+            var fb = el('modal-proxy-feedback');
+            fb.classList.remove('hidden');
+            fb.className = 'mt-1.5 text-xs text-rose-600 dark:text-rose-400';
+            fb.textContent = err.message;
+          }
+        });
+
+        // ---------------- Step 1: Tabs & Search Preview ----------------
+        function setMode(newMode) {
+          state.mode = newMode;
+          var isSearch = newMode === 'search';
+          el('panel-search').classList.toggle('hidden', !isSearch);
+          el('panel-links').classList.toggle('hidden', isSearch);
+
+          var activeCls =
+            'px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm transition-colors whitespace-nowrap shrink-0';
+          var inactiveCls =
+            'px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0';
+
+          el('tab-btn-search').className = isSearch ? activeCls : inactiveCls;
+          el('tab-btn-links').className = !isSearch ? activeCls : inactiveCls;
+          el('tab-btn-search').setAttribute('aria-selected', String(isSearch));
+          el('tab-btn-links').setAttribute('aria-selected', String(!isSearch));
+        }
+
+        function setBatchMode(isBatch) {
+          state.batchMode = isBatch;
+          el('wrap-single-link').classList.toggle('hidden', isBatch);
+          el('wrap-batch-links').classList.toggle('hidden', !isBatch);
+
+          var activeCls =
+            'px-3 py-1 text-xs font-medium rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm whitespace-nowrap';
+          var inactiveCls =
+            'px-3 py-1 text-xs font-medium rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap';
+
+          el('btn-link-single').className = !isBatch ? activeCls : inactiveCls;
+          el('btn-link-batch').className = isBatch ? activeCls : inactiveCls;
+        }
+
+        el('tab-btn-search').addEventListener('click', function () {
+          setMode('search');
+        });
+        el('tab-btn-links').addEventListener('click', function () {
+          setMode('links');
+        });
+        el('btn-link-single').addEventListener('click', function () {
+          setBatchMode(false);
+        });
+        el('btn-link-batch').addEventListener('click', function () {
+          setBatchMode(true);
+        });
+
+        function getSelectedLangs() {
+          var langs = [];
+          document.querySelectorAll('input[name="search-lang-opt"]:checked').forEach(function (cb) {
+            if (cb.value) langs.push(cb.value);
+          });
+          return langs;
+        }
+
+        function setSelectedLangs(values) {
+          var set = {};
+          (values || []).forEach(function (v) {
+            set[v] = true;
+          });
+          document.querySelectorAll('input[name="search-lang-opt"]').forEach(function (cb) {
+            cb.checked = Boolean(set[cb.value]);
+          });
+          updateLangSummary();
+        }
+
+        function updateLangSummary() {
+          var labels = [];
+          document.querySelectorAll('input[name="search-lang-opt"]:checked').forEach(function (cb) {
+            labels.push(cb.getAttribute('data-label') || cb.value);
+          });
+          var summaryEl = el('search-lang-summary');
+          if (summaryEl) {
+            summaryEl.textContent = labels.length ? labels.join(' + ') : '不限语言';
+          }
+        }
+
+        function buildLangQueryExpr() {
+          var langs = getSelectedLangs();
+          if (!langs.length) return '';
+          if (langs.length === 1) return langs[0];
+          return '(' + langs.join(' OR ') + ')';
+        }
+
+        var KEYWORD_CLUSTERS = [
+          {
+            triggers: ['beta', 'beta男', 'm男', 'sub', 'submissive', 'dom', 'femdom', 'alpha', '女s', 's女', '女王', '调教', '臣服', '主奴', '奴', '字母圈', '绿帽', 'cuck', 'chastity', 'locktober', '禁欲', '贞操', '脚奴', '鞋奴', '袜奴', '舔脚', '踩踏', '羞辱', 'worship', 'footworship', 'trample'],
+            tags: ['#beta', '#Beta男', '#M男', '#Femdom', '#DomSub', '#女S', '#女王', '#调教', '#脚奴', '#footworship', '#submissive', '#踩踏'],
+          },
+          {
+            triggers: ['恋足', '足控', '美足', '足', '脚', '赤脚', '光脚', '裸足', '脚丫', '脚趾', '脚底', '脚心', '脚背', '足弓', '玉足', '嫩足', '足交', 'foot', 'feet', 'barefoot', 'toes', 'soles', 'arch', 'footjob', '足フェチ', '素足', '足裏', '발', '발페티쉬', '맨발', '발바닥'],
+            tags: ['#恋足', '#足控', '#美足', '#玉足', '#赤脚', '#裸足', '#脚底', '#foot', '#feet', '#soles', '#barefoot', '#足フェチ', '#발페티쉬'],
+          },
+          {
+            triggers: ['丝袜', '黑丝', '白丝', '肉丝', '灰丝', '油亮', '天鹅绒', '渔网', '网袜', '过膝袜', '长筒袜', '连裤袜', '棉袜', '船袜', '堆堆袜', '短袜', '白袜', '黑袜', '袜', 'stocking', 'nylon', 'pantyhose', 'tights', 'socks', 'kneehigh', 'ストッキング', '黒スト', '白タイツ', '靴下', '스타킹', '검스', '양말'],
+            tags: ['#黑丝', '#白丝', '#丝袜', '#肉丝', '#过膝袜', '#长筒袜', '#短袜', '#白袜', '#stockings', '#pantyhose', '#nylon', '#黒スト', '#스타킹'],
+          },
+          {
+            triggers: ['鞋', '高跟', '细跟', '恨天高', '凉鞋', '凉拖', '拖鞋', '玛丽珍', '乐福鞋', '小皮鞋', '皮鞋', '帆布鞋', '板鞋', '运动鞋', '球鞋', '老爹鞋', '靴', '长靴', '短靴', '过膝靴', '马丁靴', '雨靴', 'jk鞋', 'heels', 'highheels', 'stiletto', 'boots', 'sneakers', 'loafers', 'sandals', 'shoes', 'パンプス', 'ブーツ', '구두', '하이힐', '부츠', '운동화'],
+            tags: ['#高跟鞋', '#长靴', '#过膝靴', '#凉鞋', '#小皮鞋', '#乐福鞋', '#运动鞋', '#鞋袜', '#heels', '#boots', '#sneakers', '#하이힐'],
+          },
+          {
+            triggers: ['原味', '闻鞋', '闻袜', '闻脚', '鞋垫', '汗', '汗脚', '臭脚', '脚臭', '脚汗', '鞋味', '袜味', 'smell', 'sniff', 'sweaty', 'worn', 'used', '臭い', '蒸れ', '냄새'],
+            tags: ['#原味', '#闻鞋', '#闻袜', '#鞋袜', '#原味丝袜', '#原味袜', '#鞋垫', '#sweatyfeet', '#worn', '#蒸れ'],
+          },
+          {
+            triggers: ['jk', '制服', '水手服', 'ol', '职场', '秘书', '老师', '女教师', '空姐', '护士', '御姐', '熟女', '少妇', '人妻', '姐姐', '阿姨', 'office', 'uniform', 'teacher', 'stewardess', 'milf', 'スーツ', 'olさん', '오피스룩', '교복'],
+            tags: ['#JK', '#制服', '#OL', '#御姐', '#高跟鞋', '#黑丝', '#秘书', '#水手服', '#人妻', '#uniform', '#오피스룩'],
+          },
+          {
+            triggers: ['cos', 'cosplay', 'coser', '漫展', '二次元', '角色', '女仆', '兔女郎', '修女', '旗袍', '和服', '原神', '星铁', '鸣潮', '妮姬', 'nikke', '碧蓝', 'maid', 'bunny', 'コスプレ', '코스프레'],
+            tags: ['#cosplay', '#cos', '#coser', '#漫展', '#女仆', '#兔女郎', '#白丝', '#黑丝', '#コスプレ', '#코스프레'],
+          },
+          {
+            triggers: ['韩', '韩女', '韩国', 'kpop', '日系', '日本', '樱花', '泰', '欧美', '国产', '街拍', '穿搭', 'ootd', '腿', '美腿', '大长腿', 'legs', 'korean', 'japanese', '한국', '일본', '脚フェチ', '美脚'],
+            tags: ['#韩女', '#美腿', '#大长腿', '#穿搭', '#街拍', '#黑丝', '#白丝', '#한국', '#미각', '#美脚', '#legs', '#ootd'],
+          },
+          {
+            triggers: ['视角', '第一视角', '仰拍', '踩脸', '踩', '自拍', '反差', '反差婊', '日常', '偷拍', '摄影', '写真', '福利姬', 'pov', 'selfie', 'facesitting', 'trampling', 'video', 'clip'],
+            tags: ['#第一视角', '#POV', '#踩脸', '#反差', '#日常', '#自拍', '#写真', '#美足', '#恋足', '#footpov'],
+          },
+        ];
+
+        var STARTER_SUGGESTIONS = ['#beta', '#M男', '#恋足', '#鞋袜', '#黑丝', '#高跟鞋', '#韩女', '#cosplay'];
+
+        function splitKeywordTokens(raw) {
+          var trimmed = (raw || '').trim();
+          if (!trimmed) return [];
+          var unwrapped = trimmed;
+          if (unwrapped.startsWith('(') && unwrapped.endsWith(')') && unwrapped.indexOf(' OR ') !== -1) {
+            unwrapped = unwrapped.slice(1, -1);
+          }
+          return unwrapped
+            .split(/\s+(?:OR\s+)?/i)
+            .map(function (s) {
+              return s.trim();
+            })
+            .filter(Boolean);
+        }
+
+        function computeKeywordSuggestions(rawInput) {
+          var cleaned = (rawInput || '').trim();
+          if (!cleaned) {
+            return { hint: '热门起始词（点击填入关键词）：', items: STARTER_SUGGESTIONS.slice() };
+          }
+          var tokens = splitKeywordTokens(cleaned);
+          var focus = (tokens[tokens.length - 1] || cleaned).replace(/^#/, '').replace(/^"|"$/g, '').toLowerCase();
+          var isCjkOrLong = /[^\x00-\x7F]/.test(focus) || focus.length >= 2;
+          var results = [];
+          var seen = {};
+          var pushUnique = function (item) {
+            var key = item.toLowerCase();
+            if (!seen[key]) {
+              seen[key] = true;
+              results.push(item);
+            }
+          };
+
+          if (focus && !tokens.some(function (t) { return t.toLowerCase() === '#' + focus; })) {
+            pushUnique('#' + focus);
+          }
+
+          var scoredClusters = [];
+          KEYWORD_CLUSTERS.forEach(function (cluster) {
+            var bestScore = 0;
+            var hitCount = 0;
+            cluster.triggers.forEach(function (tr) {
+              if (focus === tr) {
+                bestScore = Math.max(bestScore, 4);
+                hitCount += 3;
+              } else if (isCjkOrLong && tr.startsWith(focus)) {
+                bestScore = Math.max(bestScore, 3);
+                hitCount += 2;
+              } else if (focus.indexOf(tr) !== -1) {
+                bestScore = Math.max(bestScore, 2);
+                hitCount += 1;
+              } else if (isCjkOrLong && tr.indexOf(focus) !== -1) {
+                bestScore = Math.max(bestScore, 1);
+                hitCount += 1;
+              }
+            });
+            cluster.tags.forEach(function (tg) {
+              var plain = tg.replace(/^#/, '').toLowerCase();
+              if (!focus) return;
+              if (plain === focus) {
+                bestScore = Math.max(bestScore, 4);
+                hitCount += 3;
+              } else if (isCjkOrLong && plain.startsWith(focus)) {
+                bestScore = Math.max(bestScore, 3);
+                hitCount += 2;
+              } else if (focus.indexOf(plain) !== -1) {
+                bestScore = Math.max(bestScore, 2);
+                hitCount += 1;
+              } else if (isCjkOrLong && plain.indexOf(focus) !== -1) {
+                bestScore = Math.max(bestScore, 1);
+                hitCount += 1;
+              }
+            });
+            if (bestScore > 0) {
+              scoredClusters.push({ cluster: cluster, score: bestScore, hitCount: hitCount });
+            }
+          });
+
+          scoredClusters.sort(function (a, b) {
+            if (b.score !== a.score) return b.score - a.score;
+            return b.hitCount - a.hitCount;
+          });
+
+          scoredClusters.forEach(function (entry) {
+            entry.cluster.tags.forEach(pushUnique);
+          });
+
+          if (focus) {
+            var rawWord = (tokens[tokens.length - 1] || cleaned).replace(/^#/, '').replace(/^"|"$/g, '');
+            if (rawWord && results.length < 6) {
+              pushUnique('"' + rawWord + '"');
+              pushUnique('min_faves:50');
+              pushUnique('min_retweets:20');
+            }
+          }
+
+          if (results.length < 4) {
+            STARTER_SUGGESTIONS.forEach(pushUnique);
+          }
+
+          return {
+            hint: '与「' + (tokens[tokens.length - 1] || cleaned) + '」相关的推荐词（点击添加）：',
+            items: results.slice(0, 9),
+          };
+        }
+
+        function toggleKeywordToken(tag) {
+          var input = el('search-keyword');
+          var tokens = splitKeywordTokens(input.value);
+          var existingIdx = tokens.findIndex(function (t) {
+            return t.toLowerCase() === tag.toLowerCase();
+          });
+          if (existingIdx !== -1) {
+            tokens.splice(existingIdx, 1);
+          } else {
+            tokens.push(tag);
+          }
+          var useOr = el('opt-keyword-or').checked;
+          if (!tokens.length) {
+            input.value = '';
+          } else if (tokens.length === 1) {
+            input.value = tokens[0];
+          } else if (useOr) {
+            input.value = '(' + tokens.join(' OR ') + ')';
+          } else {
+            input.value = tokens.join(' ');
+          }
+          renderKeywordSuggestions();
+          scheduleAutoSearchSync(250);
+        }
+
+        function reformatKeywordTokensByOrMode() {
+          var input = el('search-keyword');
+          var tokens = splitKeywordTokens(input.value);
+          if (tokens.length <= 1) return;
+          input.value = el('opt-keyword-or').checked ? '(' + tokens.join(' OR ') + ')' : tokens.join(' ');
+          renderKeywordSuggestions();
+          scheduleAutoSearchSync(200);
+        }
+
+        function renderKeywordSuggestions() {
+          var raw = el('search-keyword').value;
+          var activeTokens = splitKeywordTokens(raw).map(function (t) {
+            return t.toLowerCase();
+          });
+          var data = computeKeywordSuggestions(raw);
+          el('keyword-suggest-hint').textContent = data.hint;
+          var list = el('keyword-suggest-list');
+          list.innerHTML = '';
+          data.items.forEach(function (tag) {
+            var isSelected = activeTokens.indexOf(tag.toLowerCase()) !== -1;
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = isSelected
+              ? 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 transition-colors whitespace-nowrap shrink-0'
+              : 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0';
+            btn.textContent = (isSelected ? '✓ ' : '+ ') + tag;
+            btn.addEventListener('click', function () {
+              toggleKeywordToken(tag);
+            });
+            list.appendChild(btn);
+          });
+        }
+
+        function buildSearchQueryParts() {
+          var parts = [];
+          var kw = el('search-keyword').value.trim();
+          var author = el('search-author').value.trim().replace(/^@+/, '');
+          var lang = buildLangQueryExpr();
+          var media = el('search-media').value.trim();
+          if (kw) parts.push(kw);
+          if (author) parts.push('from:' + author);
+          if (lang) parts.push(lang);
+          if (media) parts.push(media);
+          if (el('search-exclude-replies').checked) parts.push('-filter:replies');
+          if (el('search-exclude-retweets').checked) parts.push('-filter:nativeretweets');
+          return parts.join(' ').trim();
+        }
+
+        function updateSearchSyncStatus(text, tone) {
+          var node = el('search-sync-status');
+          if (!node) return;
+          node.textContent = text;
+          if (tone === 'active') {
+            node.className = 'text-xs text-blue-600 dark:text-blue-400';
+          } else if (tone === 'success') {
+            node.className = 'text-xs text-emerald-600 dark:text-emerald-400';
+          } else if (tone === 'warn') {
+            node.className = 'text-xs text-amber-600 dark:text-amber-400';
+          } else {
+            node.className = 'text-xs text-slate-500 dark:text-slate-400';
+          }
+        }
+
+        function updateSearchPreview() {
+          var q = buildSearchQueryParts();
+          var queryEl = el('preview-search-query');
+          var urlEl = el('preview-search-url');
+          if (!q) {
+            queryEl.textContent = '（请填写关键词、作者或勾选筛选条件）';
+            urlEl.textContent = 'https://x.com/search?q=&f=live';
+            return '';
+          }
+          var fullUrl = 'https://x.com/search?q=' + encodeURIComponent(q) + '&f=live';
+          queryEl.textContent = q;
+          urlEl.textContent = fullUrl;
+          return fullUrl;
+        }
+
+        async function syncSearchToXNow(forceNavigate) {
+          if (state.searchSyncTimer) {
+            clearTimeout(state.searchSyncTimer);
+            state.searchSyncTimer = null;
+          }
+          var targetUrl = updateSearchPreview();
+          if (!targetUrl) {
+            updateSearchSyncStatus('搜索条件为空，暂不同步右侧 X。', 'muted');
+            return;
+          }
+          if (!forceNavigate && targetUrl === state.lastAutoSyncedUrl) {
+            return;
+          }
+          var res = await openInXBrowser(targetUrl, {
+            autoTriggered: !forceNavigate,
+            quietLog: true,
+          });
+          if (res && res.ok) {
+            state.lastAutoSyncedUrl = targetUrl;
+            var ts = new Date().toTimeString().slice(0, 8);
+            updateSearchSyncStatus('已于 ' + ts + ' 自动同步搜索至右侧 X。', 'success');
+          } else if (res && res.reason === 'NO_BRIDGE') {
+            updateSearchSyncStatus('未检测到 X 联动通道：请安装「拆分视图插件」或点击「在右侧 X 打开」。', 'warn');
+          }
+        }
+
+        function scheduleAutoSearchSync(delayMs) {
+          var targetUrl = updateSearchPreview();
+          if (!state.autoSyncSearch || state.mode !== 'search') {
+            return;
+          }
+          if (!targetUrl) {
+            if (state.searchSyncTimer) {
+              clearTimeout(state.searchSyncTimer);
+              state.searchSyncTimer = null;
+            }
+            updateSearchSyncStatus('搜索条件为空，暂不同步右侧 X。', 'muted');
+            return;
+          }
+          if (targetUrl === state.lastAutoSyncedUrl) {
+            return;
+          }
+          if (state.searchSyncTimer) {
+            clearTimeout(state.searchSyncTimer);
+          }
+          if (delayMs >= 400) {
+            updateSearchSyncStatus('链接已更新，停顿 0.8 秒后自动同步右侧 X...', 'active');
+          }
+          state.searchSyncTimer = setTimeout(function () {
+            state.searchSyncTimer = null;
+            syncSearchToXNow(false);
+          }, delayMs);
+        }
+
+        try {
+          var savedAutoSync = localStorage.getItem('gdl_auto_sync_search');
+          if (savedAutoSync === '0') {
+            state.autoSyncSearch = false;
+            el('opt-auto-sync-search').checked = false;
+            updateSearchSyncStatus('已暂停自动联动：可随时点击「在右侧 X 打开」手动跳转。', 'muted');
+          }
+        } catch (e) {}
+
+        el('opt-auto-sync-search').addEventListener('change', function () {
+          state.autoSyncSearch = el('opt-auto-sync-search').checked;
+          try {
+            localStorage.setItem('gdl_auto_sync_search', state.autoSyncSearch ? '1' : '0');
+          } catch (e) {}
+          if (!state.autoSyncSearch) {
+            if (state.searchSyncTimer) {
+              clearTimeout(state.searchSyncTimer);
+              state.searchSyncTimer = null;
+            }
+            updateSearchSyncStatus('已暂停自动联动：可随时点击「在右侧 X 打开」手动跳转。', 'muted');
+          } else {
+            updateSearchSyncStatus('已开启实时联动：条件变化后将自动在右侧 X 搜索。', 'active');
+            syncSearchToXNow(false);
+          }
+        });
+
+        el('search-keyword').addEventListener('input', function () {
+          renderKeywordSuggestions();
+          scheduleAutoSearchSync(800);
+        });
+        el('search-keyword').addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            syncSearchToXNow(true);
+          }
+        });
+
+        el('search-author').addEventListener('input', function () {
+          scheduleAutoSearchSync(800);
+        });
+        el('search-author').addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            syncSearchToXNow(true);
+          }
+        });
+
+        el('opt-keyword-or').addEventListener('change', reformatKeywordTokensByOrMode);
+
+        document.querySelectorAll('input[name="search-lang-opt"]').forEach(function (cb) {
+          cb.addEventListener('change', function () {
+            updateLangSummary();
+            scheduleAutoSearchSync(120);
+          });
+        });
+
+        [
+          'search-media',
+          'search-exclude-replies',
+          'search-exclude-retweets',
+        ].forEach(function (id) {
+          el(id).addEventListener('change', function () {
+            scheduleAutoSearchSync(120);
+          });
+        });
+
+        el('btn-open-search-in-x').addEventListener('click', function () {
+          syncSearchToXNow(true);
+        });
+
+        el('btn-open-single-in-x').addEventListener('click', function () {
+          openInXBrowser(el('input-single-url').value);
+        });
+
+        el('btn-copy-search-url').addEventListener('click', async function () {
+          var url = el('preview-search-url').textContent;
+          try {
+            await navigator.clipboard.writeText(url);
+            el('copy-url-label').textContent = '已复制';
+            setTimeout(function () {
+              el('copy-url-label').textContent = '复制链接';
+            }, 1500);
+          } catch (e) {}
+        });
+
+        function renderBatchLinksPreview() {
+          var lines = el('input-batch-urls')
+            .value.split(/\r?\n/)
+            .map(function (s) {
+              return s.trim();
+            })
+            .filter(Boolean);
+          el('batch-url-count').textContent = String(lines.length);
+
+          var box = el('batch-links-preview');
+          box.innerHTML = '';
+          if (!lines.length) {
+            box.classList.add('hidden');
+            return;
+          }
+          box.classList.remove('hidden');
+          lines.forEach(function (link) {
+            var row = document.createElement('div');
+            row.className = 'flex items-center justify-between gap-3 px-3 py-2 text-xs';
+            var span = document.createElement('span');
+            span.className = 'font-mono text-slate-700 dark:text-slate-300 truncate';
+            span.textContent = link;
+            span.title = link;
+
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className =
+              'inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap shrink-0';
+            btn.textContent = '↗ 跳转 X';
+            btn.addEventListener('click', function () {
+              openInXBrowser(link);
+            });
+
+            row.appendChild(span);
+            row.appendChild(btn);
+            box.appendChild(row);
+          });
+        }
+
+        el('input-batch-urls').addEventListener('input', renderBatchLinksPreview);
+
+        // ---------------- Step 2: Folder, Caption, Advanced ----------------
+        function setRadioValue(name, val) {
+          var radios = document.querySelectorAll('input[name="' + name + '"]');
+          radios.forEach(function (r) {
+            r.checked = r.value === val;
+          });
+        }
+
+        function getRadioValue(name, fallback) {
+          var checked = document.querySelector('input[name="' + name + '"]:checked');
+          return checked ? checked.value : fallback;
+        }
+
+        el('btn-toggle-advanced').addEventListener('click', function () {
+          state.advancedOpen = !state.advancedOpen;
+          el('advanced-panel').classList.toggle('hidden', !state.advancedOpen);
+          el('btn-toggle-advanced').setAttribute('aria-expanded', String(state.advancedOpen));
+          el('advanced-chevron').style.transform = state.advancedOpen ? 'rotate(180deg)' : 'rotate(0deg)';
+        });
+
+        el('adv-filename-select').addEventListener('change', function () {
+          var isCustom = el('adv-filename-select').value === 'custom';
+          el('wrap-custom-filename').classList.toggle('hidden', !isCustom);
+        });
+
+        el('btn-open-folder').addEventListener('click', async function () {
+          var dir = el('input-output-dir').value.trim() || './downloads';
+          if (!state.backendAvailable) {
+            appendLocalLog('界面预览模式：无法直接打开 Windows 资源管理器（目标目录：' + dir + '）。', 'warn');
+            return;
+          }
+          try {
+            var res = await apiJson('/api/open-folder', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path: dir }),
+            });
+            if (res.message) {
+              appendLocalLog(res.message + '：' + res.path, 'info');
+            }
+          } catch (err) {
+            appendLocalLog('打开文件夹失败：' + err.message, 'error');
+          }
+        });
+
+        // ---------------- Quick Presets ----------------
+        function applyPreset(presetKey) {
+          document.querySelectorAll('.preset-btn').forEach(function (btn) {
+            var active = btn.getAttribute('data-preset') === presetKey;
+            btn.classList.toggle('border-blue-500', active);
+            btn.classList.toggle('text-blue-600', active);
+            btn.classList.toggle('dark:text-blue-400', active);
+          });
+
+          if (presetKey === 'zh_beta') {
+            setMode('search');
+            el('search-keyword').value = '#beta';
+            el('search-author').value = '';
+            setSelectedLangs(['lang:zh']);
+            el('search-media').value = 'filter:images';
+            el('search-exclude-replies').checked = true;
+            el('search-exclude-retweets').checked = true;
+            setRadioValue('folder_mode', 'flat');
+            setRadioValue('caption_mode', 'txt');
+            el('opt-use-archive').checked = true;
+            el('adv-media-type').value = 'all';
+            renderKeywordSuggestions();
+            updateSearchPreview();
+            if (state.autoSyncSearch) syncSearchToXNow(false);
+          } else if (presetKey === 'author_archive') {
+            setMode('links');
+            setBatchMode(false);
+            setRadioValue('folder_mode', 'author');
+            setRadioValue('caption_mode', 'txt');
+            el('opt-use-archive').checked = true;
+            el('adv-media-type').value = 'images';
+            el('input-single-url').focus();
+            if (el('input-single-url').value.trim()) {
+              el('input-single-url').select();
+            }
+          } else if (presetKey === 'video_batch') {
+            setMode('search');
+            el('search-media').value = 'filter:videos';
+            el('search-exclude-replies').checked = true;
+            el('search-exclude-retweets').checked = true;
+            el('adv-videos').checked = true;
+            el('adv-media-type').value = 'videos';
+            updateSearchPreview();
+            if (state.autoSyncSearch) syncSearchToXNow(false);
+          }
+        }
+
+        document.querySelectorAll('.preset-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            applyPreset(btn.getAttribute('data-preset'));
+          });
+        });
+
+        // ---------------- Step 3: Execution & Logs ----------------
+        function collectPayload(simulate) {
+          var urls = [];
+          if (state.mode === 'links') {
+            if (state.batchMode) {
+              urls = el('input-batch-urls')
+                .value.split(/\r?\n/)
+                .map(function (s) {
+                  return s.trim();
+                })
+                .filter(Boolean);
+            } else {
+              var single = el('input-single-url').value.trim();
+              if (single) urls = [single];
+            }
+          }
+
+          var fnameChoice = el('adv-filename-select').value;
+          var filenameTemplate =
+            fnameChoice === 'custom'
+              ? el('adv-filename-custom').value.trim() || '{tweet_id}_{num}.{extension}'
+              : fnameChoice;
+
+          return {
+            mode: state.mode,
+            keyword: el('search-keyword').value.trim(),
+            author: el('search-author').value.trim(),
+            lang: buildLangQueryExpr(),
+            langs: getSelectedLangs(),
+            media_filter: el('search-media').value,
+            exclude_replies: el('search-exclude-replies').checked,
+            exclude_retweets: el('search-exclude-retweets').checked,
+            urls: urls,
+            batch_mode: state.batchMode,
+            output_dir: el('input-output-dir').value.trim() || './downloads',
+            folder_mode: getRadioValue('folder_mode', 'flat'),
+            caption_mode: getRadioValue('caption_mode', 'txt'),
+            use_archive: el('opt-use-archive').checked,
+            retweets: el('adv-retweets').value,
+            replies: el('adv-replies').value,
+            quoted: el('adv-quoted').checked,
+            conversations: el('adv-conversations').checked,
+            pinned: el('adv-pinned').checked,
+            filter_ads: el('adv-filter-ads').checked,
+            videos: el('adv-videos').checked,
+            include: el('adv-include').value,
+            size_preset: el('adv-size').value,
+            media_type_filter: el('adv-media-type').value,
+            custom_filter: el('adv-custom-filter').value.trim(),
+            filesize_min: el('adv-filesize-min').value.trim(),
+            filesize_max: el('adv-filesize-max').value.trim(),
+            range_limit: el('adv-range').value.trim(),
+            filename_template: filenameTemplate,
+            sync_mtime: el('adv-sync-mtime').checked,
+            abort_after: parseInt(el('adv-abort-after').value || '0', 10) || 0,
+            no_skip: el('adv-no-skip').checked,
+            windows_filenames: el('adv-windows-filenames').checked,
+            sleep_request: el('adv-sleep-request').value.trim(),
+            sleep: el('adv-sleep').value.trim(),
+            rate_limit: el('adv-rate-limit').value.trim(),
+            ratelimit_strategy: el('adv-ratelimit-strategy').value,
+            simulate: Boolean(simulate),
+          };
+        }
+
+        function setRunningUI(isRunning) {
+          state.running = isRunning;
+          var primaryBtn = el('btn-primary-action');
+          var simulateBtn = el('btn-simulate');
+          var label = el('label-primary-action');
+
+          simulateBtn.disabled = isRunning;
+          if (isRunning) {
+            primaryBtn.className =
+              'inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500';
+            label.textContent = '停止任务';
+            el('wrap-icon-primary-action').innerHTML = '<i data-lucide="square" class="w-4 h-4"></i>';
+          } else {
+            primaryBtn.className =
+              'inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+            label.textContent = '开始下载';
+            el('wrap-icon-primary-action').innerHTML = '<i data-lucide="rocket" class="w-4 h-4"></i>';
+          }
+          refreshIcons();
+        }
+
+        function updateStatusText(status) {
+          var map = {
+            idle: { text: '空闲', cls: 'text-slate-800 dark:text-slate-100' },
+            running: { text: '运行中...', cls: 'text-blue-600 dark:text-blue-400' },
+            completed: { text: '已完成', cls: 'text-emerald-600 dark:text-emerald-400' },
+            stopped: { text: '已停止', cls: 'text-amber-600 dark:text-amber-400' },
+            error: { text: '执行出错', cls: 'text-rose-600 dark:text-rose-400' },
+          };
+          var item = map[status] || map.idle;
+          var node = el('stat-status');
+          node.textContent = item.text;
+          node.className = 'mt-0.5 text-sm font-semibold ' + item.cls;
+        }
+
+        var LEVEL_CLASSES = {
+          cmd: 'text-sky-400',
+          success: 'text-emerald-400',
+          skip: 'text-slate-400',
+          simulate: 'text-cyan-300',
+          warn: 'text-amber-400',
+          error: 'text-rose-400',
+          info: 'text-slate-200',
+        };
+
+        function extractXLinksFromText(text) {
+          if (!text) return [];
+          var found = [];
+          var seen = {};
+          var seenTweetIds = {};
+          var urlRegex = /https?:\/\/(?:x\.com|twitter\.com)\/[^\s"'<>]+/gi;
+          var match;
+          while ((match = urlRegex.exec(text)) !== null) {
+            var cleanUrl = match[0].replace(/[),.;]+$/, '');
+            if (!seen[cleanUrl]) {
+              seen[cleanUrl] = true;
+              found.push({ url: cleanUrl, label: cleanUrl.replace(/^https?:\/\/(x|twitter)\.com\//i, '') });
+              var statusMatch = cleanUrl.match(/\/status\/(\d{15,20})/);
+              if (statusMatch) seenTweetIds[statusMatch[1]] = true;
+            }
+          }
+          // Fallback: extract 15-20 digit tweet ID from downloaded/skipped file names
+          var idRegex = /(?:^|[\\\/_\s])(\d{15,20})(?:[._\s]|$)/g;
+          while ((match = idRegex.exec(text)) !== null) {
+            var tid = match[1];
+            if (seenTweetIds[tid]) continue;
+            var tweetUrl = 'https://x.com/i/web/status/' + tid;
+            if (!seen[tweetUrl]) {
+              seen[tweetUrl] = true;
+              seenTweetIds[tid] = true;
+              found.push({ url: tweetUrl, label: '推文 #' + tid });
+            }
+          }
+          return found;
+        }
+
+        function addCapturedLinks(links) {
+          if (!links || !links.length) return;
+          var changed = false;
+          links.forEach(function (item) {
+            var m = item.url.match(/\/status\/(\d{15,20})/);
+            var tid = m ? m[1] : null;
+            var alreadyHasUrl = state.capturedLinks.some(function (x) {
+              if (x.url === item.url) return true;
+              if (tid && x.url.indexOf('/status/' + tid) !== -1 && item.url.indexOf('/i/web/status/') !== -1) return true;
+              return false;
+            });
+            if (!alreadyHasUrl) {
+              if (tid && item.url.indexOf('/i/web/status/') === -1) {
+                state.capturedLinks = state.capturedLinks.filter(function (x) {
+                  return x.url !== 'https://x.com/i/web/status/' + tid;
+                });
+              }
+              state.capturedLinks.push(item);
+              changed = true;
+            }
+          });
+          if (state.capturedLinks.length > 16) {
+            state.capturedLinks = state.capturedLinks.slice(-16);
+          }
+          if (changed) renderCapturedLinksBar();
+        }
+
+        function renderCapturedLinksBar() {
+          var bar = el('captured-links-bar');
+          var list = el('captured-links-list');
+          list.innerHTML = '';
+          if (!state.capturedLinks.length) {
+            bar.classList.add('hidden');
+            return;
+          }
+          bar.classList.remove('hidden');
+          state.capturedLinks.forEach(function (item) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className =
+              'inline-flex items-center gap-1 px-2.5 py-1 text-xs font-mono rounded-lg border border-blue-200 dark:border-blue-800/70 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 transition-colors max-w-xs truncate';
+            btn.title = item.url;
+            btn.textContent = '↗ ' + item.label;
+            btn.addEventListener('click', function () {
+              openInXBrowser(item.url);
+            });
+            list.appendChild(btn);
+          });
+        }
+
+        el('btn-clear-captured').addEventListener('click', function () {
+          state.capturedLinks = [];
+          renderCapturedLinksBar();
+        });
+
+        function appendLogItems(items) {
+          if (!items || !items.length) return;
+          var consoleBox = el('log-console');
+          items.forEach(function (entry) {
+            var row = document.createElement('div');
+            row.className = (LEVEL_CLASSES[entry.level] || LEVEL_CLASSES.info) + ' flex items-start justify-between gap-2 break-all';
+
+            var textSpan = document.createElement('span');
+            textSpan.className = 'min-w-0 flex-1';
+            textSpan.textContent = (entry.ts ? '[' + entry.ts + '] ' : '') + entry.text;
+            row.appendChild(textSpan);
+
+            if (entry.level !== 'cmd') {
+              var links = extractXLinksFromText(entry.text);
+              if (links.length) {
+                addCapturedLinks(links);
+                var jumpBtn = document.createElement('button');
+                jumpBtn.type = 'button';
+                jumpBtn.className =
+                  'shrink-0 px-2 py-0.5 text-[11px] rounded border border-sky-700/60 bg-sky-950/70 text-sky-300 hover:bg-sky-900/80 transition-colors whitespace-nowrap';
+                jumpBtn.textContent = '↗ 原推';
+                jumpBtn.title = links[0].url;
+                jumpBtn.addEventListener('click', function () {
+                  openInXBrowser(links[0].url);
+                });
+                row.appendChild(jumpBtn);
+              }
+            }
+
+            consoleBox.appendChild(row);
+          });
+          if (el('opt-autoscroll').checked) {
+            consoleBox.scrollTop = consoleBox.scrollHeight;
+          }
+        }
+
+        function appendLocalLog(text, level) {
+          var now = new Date();
+          var ts = now.toTimeString().slice(0, 8);
+          appendLogItems([{ ts: ts, level: level || 'info', text: text }]);
+        }
+
+        el('btn-clear-logs').addEventListener('click', function () {
+          el('log-console').innerHTML = '';
+        });
+
+        async function pollStatus() {
+          if (!state.backendAvailable) return;
+          try {
+            var data = await apiJson('/api/status?offset=' + state.logOffset);
+            state.logOffset = data.next_offset;
+            appendLogItems(data.logs);
+            el('stat-downloaded').textContent = String(data.stats.downloaded || 0);
+            el('stat-skipped').textContent = String(data.stats.skipped || 0);
+            el('stat-errors').textContent = String(data.stats.errors || 0);
+            updateStatusText(data.status);
+
+            if (data.status === 'running') {
+              setRunningUI(true);
+            } else {
+              setRunningUI(false);
+              if (state.pollTimer) {
+                clearInterval(state.pollTimer);
+                state.pollTimer = null;
+              }
+            }
+          } catch (e) {}
+        }
+
+        function startPolling() {
+          if (state.pollTimer) clearInterval(state.pollTimer);
+          state.pollTimer = setInterval(pollStatus, 500);
+        }
+
+        async function launchTask(simulate) {
+          var payload = collectPayload(simulate);
+          if (payload.mode === 'search' && !buildSearchQueryParts()) {
+            appendLocalLog('请至少填写一个关键词、作者或筛选条件后再执行。', 'warn');
+            el('search-keyword').focus();
+            return;
+          }
+          if (payload.mode === 'links' && payload.urls.length === 0) {
+            appendLocalLog('请先粘贴至少一条 X / Twitter 链接。', 'warn');
+            if (state.batchMode) el('input-batch-urls').focus();
+            else el('input-single-url').focus();
+            return;
+          }
+
+          if (!state.backendAvailable) {
+            var targetDesc =
+              payload.mode === 'search' ? el('preview-search-url').textContent : payload.urls.join(', ');
+            appendLocalLog(
+              '预览模式校验通过（' + (simulate ? '试运行 -s' : '下载任务') + '），目标：' + targetDesc,
+              'simulate'
+            );
+            appendLocalLog('请通过 Windows 双击 启动.bat 运行本地后端以调用 gallery-dl.exe。', 'warn');
+            return;
+          }
+
+          el('log-console').innerHTML = '';
+          state.logOffset = 0;
+          state.capturedLinks = [];
+          renderCapturedLinksBar();
+          setRunningUI(true);
+          updateStatusText('running');
+
+          try {
+            await apiJson('/api/run', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            await pollStatus();
+            startPolling();
+          } catch (err) {
+            setRunningUI(false);
+            updateStatusText('error');
+            appendLocalLog(err.message, 'error');
+          }
+        }
+
+        el('btn-simulate').addEventListener('click', function () {
+          launchTask(true);
+        });
+
+        el('btn-primary-action').addEventListener('click', async function () {
+          if (state.running) {
+            try {
+              await apiJson('/api/stop', { method: 'POST' });
+              await pollStatus();
+            } catch (err) {
+              appendLocalLog('停止任务失败：' + err.message, 'error');
+            }
+            return;
+          }
+          launchTask(false);
+        });
+
+        el('btn-update-core').addEventListener('click', async function () {
+          if (!state.backendAvailable) {
+            appendLocalLog('界面预览模式：请在启动本地后端后点击更新内核 (-U)。', 'warn');
+            return;
+          }
+          if (state.running) {
+            appendLocalLog('当前有任务正在运行，请先停止后再更新内核。', 'warn');
+            return;
+          }
+          el('log-console').innerHTML = '';
+          state.logOffset = 0;
+          setRunningUI(true);
+          updateStatusText('running');
+          try {
+            await apiJson('/api/update-core', { method: 'POST' });
+            await pollStatus();
+            startPolling();
+          } catch (err) {
+            setRunningUI(false);
+            updateStatusText('error');
+            appendLocalLog(err.message, 'error');
+          }
+        });
+
+        // Initial setup
+        updateLangSummary();
+        renderKeywordSuggestions();
+        state.lastAutoSyncedUrl = updateSearchPreview() || '';
+        refreshIcons();
+        probeExtensionBridge();
+        setInterval(function () {
+          if (!state.extensionConnected) {
+            probeExtensionBridge();
+          }
+        }, 3000);
+        loadHealth();
+        pollStatus();
+      })();
+    </script>
+  </body>
+</html>

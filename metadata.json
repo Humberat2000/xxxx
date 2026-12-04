@@ -1,0 +1,6 @@
+{
+  "name": "X / Twitter 媒体下载控制台 (gallery-dl GUI)",
+  "description": "面向新手与进阶用户的本地可视化 gallery-dl 控制台，支持 X 条件搜索构建、批量链接下载、文案归档与实时日志监控。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "X / Twitter 控制台拆分视图联动助手",
+  "version": "1.0.0",
+  "description": "让本地 gallery-dl 控制台与 Chrome 原生拆分视图中的 X 标签页实时联动搜索并自动同步 auth_token。",
+  "permissions": [
+    "tabs",
+    "cookies"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "http://localhost:8765/*",
+    "https://x.com/*",
+    "https://twitter.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1:8765/*",
+        "http://localhost:8765/*"
+      ],
+      "js": [
+        "content_console.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}
