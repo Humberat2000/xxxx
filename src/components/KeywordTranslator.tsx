@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Check, Languages, Pencil, RotateCcw, X } from 'lucide-react';
+import { BookMarked, Check, Languages, Pencil, Plus, RotateCcw, X } from 'lucide-react';
 import type { TranslateLangCode, TranslatorState } from '../types/console';
 import {
   buildTranslatedFormula,
+  getAvailableSynonymOptions,
   getTermSelectionKey,
   getTranslatorDisplayText,
   getTranslatorToken,
@@ -20,7 +21,9 @@ interface KeywordTranslatorProps {
   onRestoreOriginal: () => void;
   onEditToken: (termIdx: number, lang: TranslateLangCode, newValue: string) => void;
   onRevertToken: (termIdx: number, lang: TranslateLangCode) => void;
+  onToggleSynonym: (termIdx: number, lang: TranslateLangCode, synonymRaw: string) => void;
   onToggleTermEnabled: (termIdx: number) => void;
+  onOpenCustomLexicon?: () => void;
   onClose: () => void;
 }
 
@@ -34,7 +37,9 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
   onRestoreOriginal,
   onEditToken,
   onRevertToken,
+  onToggleSynonym,
   onToggleTermEnabled,
+  onOpenCustomLexicon,
   onClose,
 }) => {
   const [editingCell, setEditingCell] = useState<{ termIdx: number; lang: TranslateLangCode } | null>(null);
@@ -83,6 +88,16 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {onOpenCustomLexicon && (
+            <button
+              type="button"
+              onClick={onOpenCustomLexicon}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-200 transition-colors cursor-pointer"
+            >
+              <BookMarked className="w-3 h-3" />
+              <span>个人词库</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onSelectAllForeign}
@@ -223,8 +238,11 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
               ? translator.scopeMode === 'include_source'
               : Boolean(translator.selectedLangs[l.code]);
             const editKey = `0:${l.code}`;
-            const isEdited = Boolean(translator.editedTokens[editKey]);
+            const trItem = tObj.byLang?.[l.code];
+            const isCustom = trItem?.provider === 'custom';
+            const isEdited = Boolean(translator.editedTokens[editKey]) || isCustom;
             const tok = getTranslatorToken(translator, 0, l.code);
+            const synOptions = getAvailableSynonymOptions(translator, 0, l.code);
             const isEditingHere = editingCell?.termIdx === 0 && editingCell?.lang === l.code;
 
             return (
@@ -262,6 +280,11 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                         原词
                       </span>
                     )}
+                    {isCustom && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        个人
+                      </span>
+                    )}
                   </button>
 
                   <div className="flex items-center gap-1">
@@ -270,7 +293,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                         type="button"
                         onClick={() => onRevertToken(0, l.code)}
                         className="p-0.5 rounded text-slate-400 hover:text-amber-600 cursor-pointer"
-                        title="恢复默认译文"
+                        title="恢复默认译文并移除个人覆盖"
                       >
                         <RotateCcw className="w-3 h-3" />
                       </button>
@@ -279,7 +302,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                       type="button"
                       onClick={() => startEdit(0, l.code)}
                       className="p-0.5 rounded text-slate-400 hover:text-indigo-600 cursor-pointer"
-                      title="自定义译文写法"
+                      title="自定义译文 / 同义词（多个用逗号分隔）"
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
@@ -296,27 +319,51 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                         if (e.key === 'Enter') commitEdit();
                         if (e.key === 'Escape') cancelEdit();
                       }}
+                      placeholder="多个同义词用逗号分隔"
                       autoFocus
                       className="w-full min-w-0 px-2 py-1 rounded-md border border-indigo-400 bg-white dark:bg-slate-800 text-xs font-mono focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={commitEdit}
-                      className="px-1.5 py-1 rounded bg-indigo-600 text-white text-[10px] cursor-pointer"
+                      className="px-1.5 py-1 rounded bg-indigo-600 text-white text-[10px] cursor-pointer shrink-0"
                     >
                       确定
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => !isSrc && onToggleLang(l.code)}
-                    className={`w-full text-left text-xs font-mono break-all ${
-                      isSrc ? 'cursor-default text-slate-700 dark:text-slate-200' : 'cursor-pointer text-indigo-700 dark:text-indigo-300'
-                    }`}
-                  >
-                    {tok || (translator.loading ? '翻译中...' : '—')}
-                  </button>
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => !isSrc && onToggleLang(l.code)}
+                      className={`w-full text-left text-xs font-mono break-all ${
+                        isSrc ? 'cursor-default text-slate-700 dark:text-slate-200' : 'cursor-pointer text-indigo-700 dark:text-indigo-300'
+                      }`}
+                    >
+                      {tok || (translator.loading ? '翻译中...' : '—')}
+                    </button>
+
+                    {synOptions.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {synOptions.map((syn) => (
+                          <button
+                            key={syn.token}
+                            type="button"
+                            onClick={() => onToggleSynonym(0, l.code, syn.raw)}
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                              syn.active
+                                ? 'bg-indigo-600 border-indigo-600 text-white'
+                                : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-400'
+                            }`}
+                            title={syn.active ? '点击取消该同义词' : '点击加入同义词扩展'}
+                          >
+                            {syn.active ? <Check className="w-2.5 h-2.5" /> : <Plus className="w-2.5 h-2.5" />}
+                            <span>{syn.token}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             );
@@ -382,7 +429,10 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                       {TRANSLATE_LANGS.map((l) => {
                         const tok = getTranslatorToken(translator, ti, l.code);
                         const editKey = `${ti}:${l.code}`;
-                        const isEdited = Boolean(translator.editedTokens[editKey]);
+                        const trItem = tObj.byLang?.[l.code];
+                        const isCustom = trItem?.provider === 'custom';
+                        const isEdited = Boolean(translator.editedTokens[editKey]) || isCustom;
+                        const synOptions = getAvailableSynonymOptions(translator, ti, l.code);
                         const isEditingHere = editingCell?.termIdx === ti && editingCell?.lang === l.code;
                         const isSrc = l.code === (tObj.source_lang || translator.sourceLang);
                         const active = isSrc
@@ -390,7 +440,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                           : Boolean(translator.selectedLangs[l.code]);
 
                         return (
-                          <td key={l.code} className="px-2.5 py-2 align-middle">
+                          <td key={l.code} className="px-2.5 py-2 align-top">
                             {isEditingHere ? (
                               <div className="flex items-center gap-1">
                                 <input
@@ -401,8 +451,9 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                                     if (e.key === 'Enter') commitEdit();
                                     if (e.key === 'Escape') cancelEdit();
                                   }}
+                                  placeholder="多个用逗号分隔"
                                   autoFocus
-                                  className="w-28 px-1.5 py-0.5 rounded border border-indigo-400 bg-white dark:bg-slate-800 text-xs font-mono focus:outline-none"
+                                  className="w-32 px-1.5 py-0.5 rounded border border-indigo-400 bg-white dark:bg-slate-800 text-xs font-mono focus:outline-none"
                                 />
                                 <button
                                   type="button"
@@ -413,42 +464,69 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                                 </button>
                               </div>
                             ) : (
-                              <div className="flex items-center justify-between gap-1 group">
-                                <button
-                                  type="button"
-                                  disabled={!enabled || isSrc}
-                                  onClick={() => enabled && !isSrc && onToggleLang(l.code)}
-                                  className={`text-left font-mono break-all ${
-                                    !enabled
-                                      ? 'text-slate-400 cursor-default'
-                                      : active
-                                        ? 'text-indigo-700 dark:text-indigo-300 font-semibold cursor-pointer'
-                                        : 'text-slate-500 dark:text-slate-400 cursor-pointer'
-                                  }`}
-                                >
-                                  {tok || (translator.loading ? '...' : '—')}
-                                </button>
-                                {enabled && (
-                                  <span className="inline-flex items-center gap-0.5 shrink-0">
-                                    {isEdited && (
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-1 group">
+                                  <button
+                                    type="button"
+                                    disabled={!enabled || isSrc}
+                                    onClick={() => enabled && !isSrc && onToggleLang(l.code)}
+                                    className={`text-left font-mono break-all ${
+                                      !enabled
+                                        ? 'text-slate-400 cursor-default'
+                                        : active
+                                          ? 'text-indigo-700 dark:text-indigo-300 font-semibold cursor-pointer'
+                                          : 'text-slate-500 dark:text-slate-400 cursor-pointer'
+                                    }`}
+                                  >
+                                    {tok || (translator.loading ? '...' : '—')}
+                                    {isCustom && (
+                                      <span className="ml-1 px-1 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 text-[9px] font-sans text-emerald-700 dark:text-emerald-300">
+                                        个人
+                                      </span>
+                                    )}
+                                  </button>
+                                  {enabled && (
+                                    <span className="inline-flex items-center gap-0.5 shrink-0">
+                                      {isEdited && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onRevertToken(ti, l.code)}
+                                          className="p-0.5 text-slate-400 hover:text-amber-600 cursor-pointer"
+                                          title="恢复默认并移除个人覆盖"
+                                        >
+                                          <RotateCcw className="w-3 h-3" />
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
-                                        onClick={() => onRevertToken(ti, l.code)}
-                                        className="p-0.5 text-slate-400 hover:text-amber-600 cursor-pointer"
-                                        title="恢复默认"
+                                        onClick={() => startEdit(ti, l.code)}
+                                        className="p-0.5 text-slate-400 hover:text-indigo-600 cursor-pointer"
+                                        title="编辑写法 / 同义词（多个用逗号分隔）"
                                       >
-                                        <RotateCcw className="w-3 h-3" />
+                                        <Pencil className="w-3 h-3" />
                                       </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => startEdit(ti, l.code)}
-                                      className="p-0.5 text-slate-400 hover:text-indigo-600 cursor-pointer"
-                                      title="编辑写法"
-                                    >
-                                      <Pencil className="w-3 h-3" />
-                                    </button>
-                                  </span>
+                                    </span>
+                                  )}
+                                </div>
+
+                                {enabled && synOptions.length > 0 && (
+                                  <div className="flex flex-wrap gap-1">
+                                    {synOptions.map((syn) => (
+                                      <button
+                                        key={syn.token}
+                                        type="button"
+                                        onClick={() => onToggleSynonym(ti, l.code, syn.raw)}
+                                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                                          syn.active
+                                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-400'
+                                        }`}
+                                      >
+                                        {syn.active ? <Check className="w-2.5 h-2.5" /> : <Plus className="w-2.5 h-2.5" />}
+                                        <span>{syn.token}</span>
+                                      </button>
+                                    ))}
+                                  </div>
                                 )}
                               </div>
                             )}
@@ -476,3 +554,4 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
     </div>
   );
 };
+

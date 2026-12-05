@@ -84,9 +84,22 @@ export interface TranslationLangItem {
   token: string;
   keyword_token: string;
   alternatives: string[];
+  alternative_tokens?: string[];
+  active_alternatives?: string[];
+  active_alternative_tokens?: string[];
   provider?: string;
   error?: string;
   ok: boolean;
+}
+
+export interface CustomLexiconEntry {
+  id: number;
+  source_key: string;
+  source_display: string;
+  source_lang: string;
+  target_lang: TranslateLangCode;
+  terms: string[];
+  updated_at: string;
 }
 
 export interface TranslateTermState {
@@ -113,6 +126,7 @@ export interface TranslatorState {
   selectedLangs: Partial<Record<TranslateLangCode, boolean>>;
   disabledTerms: Record<string, boolean>;
   editedTokens: Record<string, string>;
+  selectedSynonyms: Record<string, string[]>;
   appliedForeignTokens: Record<string, boolean>;
   preservedOperators: string[];
   terms: TranslateTermState[];

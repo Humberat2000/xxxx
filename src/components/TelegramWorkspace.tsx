@@ -42,9 +42,11 @@ interface TelegramWorkspaceProps {
       | { type: 'restoreOriginal' }
       | { type: 'editToken'; termIdx: number; lang: TranslateLangCode; value: string }
       | { type: 'revertToken'; termIdx: number; lang: TranslateLangCode }
+      | { type: 'toggleSynonym'; termIdx: number; lang: TranslateLangCode; synonym: string }
       | { type: 'toggleTerm'; termIdx: number }
       | { type: 'close' },
   ) => void;
+  onOpenCustomLexicon?: () => void;
   onOpenTgLogin: () => void;
 }
 
@@ -58,6 +60,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   translator,
   onToggleTranslator,
   onTranslatorAction,
+  onOpenCustomLexicon,
   onOpenTgLogin,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
@@ -447,7 +450,11 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               onTranslatorAction({ type: 'editToken', termIdx, lang, value })
             }
             onRevertToken={(termIdx, lang) => onTranslatorAction({ type: 'revertToken', termIdx, lang })}
+            onToggleSynonym={(termIdx, lang, synonym) =>
+              onTranslatorAction({ type: 'toggleSynonym', termIdx, lang, synonym })
+            }
             onToggleTermEnabled={(termIdx) => onTranslatorAction({ type: 'toggleTerm', termIdx })}
+            onOpenCustomLexicon={onOpenCustomLexicon}
             onClose={() => onTranslatorAction({ type: 'close' })}
           />
         </div>

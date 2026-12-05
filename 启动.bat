@@ -6,7 +6,11 @@ cd /d "%~dp0"
 set "PORT=8765"
 set "URL=http://127.0.0.1:%PORT%"
 
-:: Clean up any previous listener on port 8765 so restart works cleanly
+echo ==================================================
+echo   X / Telegram 媒体下载控制台 正在启动...
+echo ==================================================
+echo [1/4] 正在清理端口 %PORT% 的旧服务进程...
+
 powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort %PORT% -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr ":%PORT% " ^| findstr "LISTENING"') do (
   taskkill /F /PID %%a >nul 2>&1
@@ -14,11 +18,12 @@ for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr ":%PORT% " ^| findstr 
 timeout /t 1 /nobreak >nul
 
 :: Prefer Python backend (app.py) for local Windows usage
-where python >nul 2>&1
+python -c "import sys" >nul 2>&1
 if %errorlevel%==0 (
+  echo [2/4] 检测到 Python，正在检查运行依赖...
   python -c "import fastapi, uvicorn, telethon" >nul 2>&1
   if not !errorlevel!==0 (
-    echo [首次运行] 正在安装本地运行依赖 ^(fastapi / uvicorn / telethon^)...
+    echo [首次运行] 正在安装 Python 运行依赖 ^(fastapi / uvicorn / telethon^)...
     python -m pip install -r requirements.txt
     if not !errorlevel!==0 (
       echo [错误] Python 依赖安装失败，请检查网络或手动运行: pip install -r requirements.txt
@@ -27,26 +32,70 @@ if %errorlevel%==0 (
     )
   )
 
+  echo [3/4] 正在检查前端构建文件...
+  if not exist "%~dp0dist\index.html" (
+    where npm >nul 2>&1
+    if !errorlevel!==0 (
+      if not exist "%~dp0node_modules" (
+        echo [首次运行] 正在安装前端依赖 ^(npm install^)...
+        call npm install
+        if not !errorlevel!==0 (
+          echo [错误] npm install 失败，请检查网络连接。
+          pause
+          exit /b 1
+        )
+      )
+      echo [首次运行] 正在构建前端页面 ^(npm run build^)...
+      call npm run build
+      if not !errorlevel!==0 (
+        echo [错误] 前端构建失败，请检查上方报错信息。
+        pause
+        exit /b 1
+      )
+    ) else (
+      echo [错误] 缺少前端构建目录 dist\index.html，且未检测到 Node.js / npm，无法自动构建。
+      echo 请先安装 Node.js ^(LTS^) 后再次双击启动，或先在有 Node.js 的电脑运行 npm run build 后复制 dist 目录过来。
+      pause
+      exit /b 1
+    )
+  )
+
+  if exist "%~dp0runtime_startup.log" del /f /q "%~dp0runtime_startup.log" >nul 2>&1
   set "PY_BIN=python"
   where pythonw >nul 2>&1
   if !errorlevel!==0 set "PY_BIN=pythonw"
 
+  echo [4/4] 正在启动后台服务 ^(端口 %PORT%^)...
   set "VBS_FILE=%TEMP%\gdl_console_silent_start.vbs"
   > "!VBS_FILE!" echo Set sh = CreateObject^("WScript.Shell"^)
   >> "!VBS_FILE!" echo sh.CurrentDirectory = "%~dp0"
   >> "!VBS_FILE!" echo sh.Run """!PY_BIN!"" ""%~dp0app.py""", 0, False
   wscript.exe //nologo "!VBS_FILE!"
 
-  powershell -NoProfile -Command "for ($i=0; $i -lt 25; $i++) { try { $r = Invoke-WebRequest -UseBasicParsing '%URL%/api/health' -TimeoutSec 1; if ($r.StatusCode -eq 200) { break } } catch {}; Start-Sleep -Milliseconds 300 }" >nul 2>&1
+  powershell -NoProfile -Command "$ok=$false; for ($i=0; $i -lt 30; $i++) { try { $r = Invoke-WebRequest -UseBasicParsing '%URL%/api/health' -TimeoutSec 1; if ($r.StatusCode -eq 200) { $ok=$true; break } } catch {}; Start-Sleep -Milliseconds 300 }; if (-not $ok) { exit 1 }" >nul 2>&1
+  if not !errorlevel!==0 (
+    echo [错误] 后台服务启动超时或异常退出，未能访问 %URL%/api/health
+    if exist "%~dp0runtime_startup.log" (
+      echo ---- 启动日志 runtime_startup.log ----
+      type "%~dp0runtime_startup.log"
+      echo --------------------------------------
+    )
+    pause
+    exit /b 1
+  )
+
+  echo 启动成功！正在打开浏览器: %URL%
   start "" "%URL%"
+  timeout /t 1 /nobreak >nul
   exit /b 0
 )
 
 :: Fallback to Node.js backend (server.ts) if Python is not installed
 where node >nul 2>&1
 if %errorlevel%==0 (
+  echo [2/4] 未检测到 Python，改用 Node.js 后端启动...
   if not exist "%~dp0node_modules" (
-    echo [首次运行] 正在安装 Node.js 依赖...
+    echo [首次运行] 正在安装 Node.js 依赖 ^(npm install^)...
     call npm install
     if not !errorlevel!==0 (
       echo [错误] npm install 失败，请检查网络连接。
@@ -55,17 +104,32 @@ if %errorlevel%==0 (
     )
   )
 
+  echo [3/4] 正在启动 Node.js 服务 ^(端口 %PORT%^)...
   set "VBS_FILE=%TEMP%\gdl_console_silent_start.vbs"
   > "!VBS_FILE!" echo Set sh = CreateObject^("WScript.Shell"^)
   >> "!VBS_FILE!" echo sh.CurrentDirectory = "%~dp0"
-  >> "!VBS_FILE!" echo sh.Run "cmd /c set PORT=%PORT%&& npx tsx server.ts", 0, False
+  >> "!VBS_FILE!" echo sh.Run "cmd /c set PORT=%PORT%&& npx tsx server.ts > ""%~dp0runtime_startup.log"" 2>&1", 0, False
   wscript.exe //nologo "!VBS_FILE!"
 
-  powershell -NoProfile -Command "for ($i=0; $i -lt 30; $i++) { try { $r = Invoke-WebRequest -UseBasicParsing '%URL%/api/health' -TimeoutSec 1; if ($r.StatusCode -eq 200) { break } } catch {}; Start-Sleep -Milliseconds 300 }" >nul 2>&1
+  echo [4/4] 正在等待服务就绪...
+  powershell -NoProfile -Command "$ok=$false; for ($i=0; $i -lt 35; $i++) { try { $r = Invoke-WebRequest -UseBasicParsing '%URL%/api/health' -TimeoutSec 1; if ($r.StatusCode -eq 200) { $ok=$true; break } } catch {}; Start-Sleep -Milliseconds 300 }; if (-not $ok) { exit 1 }" >nul 2>&1
+  if not !errorlevel!==0 (
+    echo [错误] Node.js 服务启动超时或异常退出，未能访问 %URL%/api/health
+    if exist "%~dp0runtime_startup.log" (
+      echo ---- 启动日志 runtime_startup.log ----
+      type "%~dp0runtime_startup.log"
+      echo --------------------------------------
+    )
+    pause
+    exit /b 1
+  )
+
+  echo 启动成功！正在打开浏览器: %URL%
   start "" "%URL%"
+  timeout /t 1 /nobreak >nul
   exit /b 0
 )
 
-echo 未检测到 Python 或 Node.js，请先安装 Python 3.10+ 后再双击启动。
+echo [错误] 未检测到 Python 或 Node.js，请先安装 Python 3.10+ 或 Node.js 后再双击启动。
 pause
 exit /b 1

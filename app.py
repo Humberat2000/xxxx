@@ -1,6 +1,12 @@
+import mimetypes
 import os
 import subprocess
 import sys
+
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/svg+xml", ".svg")
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
@@ -9,11 +15,14 @@ import uvicorn
 
 from py_backend import config
 from py_backend.db import (
+    delete_custom_lexicon_entry,
     delete_history_entry,
     get_task_logs_db,
     init_db,
+    list_custom_lexicon_entries,
     list_task_runs,
     load_history_index,
+    upsert_custom_lexicon_entry,
 )
 from py_backend.files_service import (
     list_downloaded_files,
@@ -35,8 +44,11 @@ from py_backend.x_service import (
 
 app = FastAPI(title="X & Telegram 媒体下载控制台")
 
-if (config.DIST_DIR / "assets").is_dir():
-    app.mount("/assets", StaticFiles(directory=str(config.DIST_DIR / "assets")), name="dist_assets")
+app.mount(
+    "/assets",
+    StaticFiles(directory=str(config.DIST_DIR / "assets"), check_dir=False),
+    name="dist_assets",
+)
 
 
 @app.on_event("startup")
@@ -49,11 +61,30 @@ async def on_startup() -> None:
 @app.get("/", response_class=HTMLResponse)
 async def serve_index():
     dist_index = config.DIST_DIR / "index.html"
-    target_html = dist_index if dist_index.is_file() else config.INDEX_HTML_PATH
-    if not target_html.exists():
-        raise HTTPException(status_code=404, detail="index.html not found")
+    if not dist_index.is_file() or not (config.DIST_DIR / "assets").is_dir():
+        missing_html = """<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>前端尚未构建</title></head>
+<body style="font-family:system-ui,-apple-system,sans-serif;max-width:680px;margin:60px auto;padding:24px;line-height:1.7;color:#1e293b;background:#f8fafc;">
+  <h2 style="margin-top:0;color:#b91c1c;">控制台前端尚未构建（缺少 dist 目录）</h2>
+  <p>Python 后端已正常运行，但当前目录缺少打包后的前端静态文件（<code>dist/index.html</code>），因此无法渲染界面。</p>
+  <p>请在项目根目录打开终端依次运行以下命令后再刷新本页：</p>
+  <pre style="background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:8px;overflow:auto;">npm install
+npm run build</pre>
+  <p style="color:#475569;font-size:14px;">或者先运行 <code>npm run dev</code> 直接使用开发服务器访问（默认端口 3000）。</p>
+</body>
+</html>"""
+        return HTMLResponse(
+            content=missing_html,
+            status_code=503,
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
     return FileResponse(
-        target_html,
+        dist_index,
         media_type="text/html; charset=utf-8",
         headers={
             "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
@@ -253,6 +284,52 @@ async def api_translate(req: Request):
     return await translate_terms(body)
 
 
+@app.get("/api/lexicon/custom")
+async def api_lexicon_custom_list(q: str = Query("")):
+    res = list_custom_lexicon_entries(q)
+    return {"ok": True, **res}
+
+
+@app.post("/api/lexicon/custom")
+async def api_lexicon_custom_save(req: Request):
+    body = await req.json()
+    source_text = str(body.get("source_text") or "").strip()
+    source_lang = str(body.get("source_lang") or "").strip().lower()
+    target_lang = str(body.get("target_lang") or "").strip().toLowerCase()
+    raw_terms = body.get("terms")
+    if isinstance(raw_terms, list):
+        terms_list = [str(x or "") for x in raw_terms]
+    elif isinstance(body.get("text"), str):
+        terms_list = [str(body.get("text"))]
+    else:
+        terms_list = []
+
+    if not source_text or target_lang not in ("zh", "en", "ja", "ko"):
+        raise HTTPException(status_code=400, detail="请提供有效的原词条和目标语言")
+    entry = upsert_custom_lexicon_entry(
+        source_text=source_text,
+        target_lang=target_lang,
+        terms=terms_list,
+        source_lang=source_lang,
+    )
+    if not entry:
+        raise HTTPException(status_code=400, detail="译词内容不能为空")
+    return {"ok": True, "entry": entry}
+
+
+@app.post("/api/lexicon/custom/delete")
+async def api_lexicon_custom_delete(req: Request):
+    body = await req.json()
+    res = delete_custom_lexicon_entry(
+        record_id=body.get("id") if isinstance(body.get("id"), int) else None,
+        source_text=body.get("source_text") if isinstance(body.get("source_text"), str) else None,
+        source_key=body.get("source_key") if isinstance(body.get("source_key"), str) else None,
+        target_lang=body.get("target_lang") if isinstance(body.get("target_lang"), str) else None,
+        clear_all=bool(body.get("clearAll")),
+    )
+    return {"ok": True, **res}
+
+
 @app.post("/api/open-folder")
 async def api_open_folder(req: Request):
     body = await req.json()
@@ -450,14 +527,15 @@ async def api_tg_run(req: Request):
 
 
 if __name__ == "__main__":
+    startup_log_path = config.APP_DIR / "runtime_startup.log"
     if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        sys.stdout = open(startup_log_path, "w", encoding="utf-8", errors="replace")
     if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+        sys.stderr = open(startup_log_path, "a", encoding="utf-8", errors="replace")
     uvicorn.run(
         app,
         host="127.0.0.1",
         port=config.PORT,
         log_level="warning",
-        log_config=None if not sys.stderr.isatty() else uvicorn.config.LOGGING_CONFIG,
+        log_config=None if not getattr(sys.stderr, "isatty", lambda: False)() else uvicorn.config.LOGGING_CONFIG,
     )

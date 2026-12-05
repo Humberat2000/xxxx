@@ -7,14 +7,18 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { formatTimeNow, TaskManager, type LogEntry, type TaskStats } from './task_manager.ts';
 import {
+  deleteCustomLexiconEntry,
   deleteHistoryEntry,
+  getCustomLexiconForSource,
   getHistoryFilePath,
   getTaskLogsDb,
+  listCustomLexiconEntries,
   listHistoryEntries,
   listTaskRuns,
   loadHistoryIndex,
   recordXDownloadLine,
   scanFolderMediaIndex,
+  upsertCustomLexiconEntry,
 } from './history_ledger.ts';
 import {
   getTgDialogsCached,
@@ -1511,23 +1515,106 @@ async function createServer() {
     const targets: TranslateLangCode[] =
       filteredTargets.length > 0 ? filteredTargets : TRANSLATE_LANG_ORDER.filter((l) => l !== primarySourceLang);
 
+    const dedupeTerms = (items: string[]) => {
+      const seen = new Set<string>();
+      const resList: string[] = [];
+      for (const item of items) {
+        const cleaned = String(item || '').trim().replace(/^"+|"+$/g, '').trim();
+        if (!cleaned) continue;
+        const norm = cleaned.replace(/^#+/, '').toLowerCase();
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        resList.push(cleaned);
+      }
+      return resList;
+    };
+
     const termOutputs = await Promise.all(
       parsedTerms.map(async (termInfo) => {
+        const customMap = getCustomLexiconForSource(termInfo.clean_query);
+        const builtInEntry = lookupLexiconExact(termInfo.clean_query, termInfo.source_lang);
         const translations = await Promise.all(
           targets.map(async (tl) => {
-            if (tl === termInfo.source_lang) {
-              const kwTok = formatTranslatedToken(termInfo.clean_query, termInfo.has_hash);
+            const customList = dedupeTerms(customMap[tl] || []);
+            const builtInList = dedupeTerms(
+              builtInEntry && Array.isArray(builtInEntry[tl]) ? builtInEntry[tl] : [],
+            );
+
+            if (customList.length > 0) {
+              const primaryText = customList[0];
+              const customAlts = customList.slice(1);
+              const primaryNorm = primaryText.replace(/^#+/, '').toLowerCase();
+              const customAltNorms = new Set(customAlts.map((x) => x.replace(/^#+/, '').toLowerCase()));
+              const builtInExtras = builtInList.filter((x) => {
+                const n = x.replace(/^#+/, '').toLowerCase();
+                return n && n !== primaryNorm && !customAltNorms.has(n);
+              });
+              const allAlts = dedupeTerms([...customAlts, ...builtInExtras]);
+              const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
               return {
                 lang: tl,
                 label: TRANSLATE_LANG_META[tl].label,
-                text: termInfo.clean_query,
+                text: primaryText,
                 token: kwTok,
                 keyword_token: kwTok,
-                alternatives: [],
+                alternatives: allAlts,
+                alternative_tokens: allAlts
+                  .map((a) => formatTranslatedToken(a, termInfo.has_hash))
+                  .filter(Boolean),
+                active_alternatives: customAlts,
+                active_alternative_tokens: customAlts
+                  .map((a) => formatTranslatedToken(a, termInfo.has_hash))
+                  .filter(Boolean),
+                provider: 'custom',
+                ok: true,
+              };
+            }
+
+            if (tl === termInfo.source_lang) {
+              const primaryText = termInfo.clean_query;
+              const primaryNorm = primaryText.replace(/^#+/, '').toLowerCase();
+              const builtInExtras = builtInList.filter(
+                (x) => x.replace(/^#+/, '').toLowerCase() !== primaryNorm,
+              );
+              const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
+              return {
+                lang: tl,
+                label: TRANSLATE_LANG_META[tl].label,
+                text: primaryText,
+                token: kwTok,
+                keyword_token: kwTok,
+                alternatives: builtInExtras,
+                alternative_tokens: builtInExtras
+                  .map((a) => formatTranslatedToken(a, termInfo.has_hash))
+                  .filter(Boolean),
+                active_alternatives: [],
+                active_alternative_tokens: [],
                 provider: 'source',
                 ok: true,
               };
             }
+
+            if (builtInList.length > 0) {
+              const primaryText = builtInList[0];
+              const builtInExtras = builtInList.slice(1);
+              const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
+              return {
+                lang: tl,
+                label: TRANSLATE_LANG_META[tl].label,
+                text: primaryText,
+                token: kwTok,
+                keyword_token: kwTok,
+                alternatives: builtInExtras,
+                alternative_tokens: builtInExtras
+                  .map((a) => formatTranslatedToken(a, termInfo.has_hash))
+                  .filter(Boolean),
+                active_alternatives: [],
+                active_alternative_tokens: [],
+                provider: 'lexicon',
+                ok: true,
+              };
+            }
+
             try {
               const out = await translateSingleTerm(termInfo.clean_query, termInfo.source_lang, tl, proxyUrl);
               const kwTok = formatTranslatedToken(out.text, termInfo.has_hash);
@@ -1538,6 +1625,9 @@ async function createServer() {
                 token: kwTok,
                 keyword_token: kwTok,
                 alternatives: [],
+                alternative_tokens: [],
+                active_alternatives: [],
+                active_alternative_tokens: [],
                 provider: out.provider,
                 ok: true,
               };
@@ -1549,6 +1639,9 @@ async function createServer() {
                 token: '',
                 keyword_token: '',
                 alternatives: [],
+                alternative_tokens: [],
+                active_alternatives: [],
+                active_alternative_tokens: [],
                 error: err instanceof Error ? err.message : String(err),
                 ok: false,
               };
@@ -1577,6 +1670,50 @@ async function createServer() {
       translations: firstTerm.translations,
       terms: termOutputs,
     });
+  });
+
+  app.get('/api/lexicon/custom', (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    const result = listCustomLexiconEntries(q);
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/lexicon/custom', (req: Request, res: Response) => {
+    const sourceText = String(req.body?.source_text || '').trim();
+    const sourceLang = String(req.body?.source_lang || '').trim().toLowerCase();
+    const targetLang = String(req.body?.target_lang || '').trim().toLowerCase();
+    const rawTerms = Array.isArray(req.body?.terms)
+      ? req.body.terms.map((x: unknown) => String(x || ''))
+      : typeof req.body?.text === 'string'
+        ? [req.body.text]
+        : [];
+    if (!sourceText || !TRANSLATE_LANG_ORDER.includes(targetLang as TranslateLangCode)) {
+      res.status(400).json({ detail: '请提供有效的原词条和目标语言' });
+      return;
+    }
+    const entry = upsertCustomLexiconEntry({
+      sourceText,
+      sourceLang,
+      targetLang,
+      terms: rawTerms,
+    });
+    if (!entry) {
+      res.status(400).json({ detail: '译词内容不能为空' });
+      return;
+    }
+    res.json({ ok: true, entry });
+  });
+
+  app.post('/api/lexicon/custom/delete', (req: Request, res: Response) => {
+    const body = req.body || {};
+    const result = deleteCustomLexiconEntry({
+      id: typeof body.id === 'number' ? body.id : undefined,
+      sourceText: typeof body.source_text === 'string' ? body.source_text : undefined,
+      sourceKey: typeof body.source_key === 'string' ? body.source_key : undefined,
+      targetLang: typeof body.target_lang === 'string' ? body.target_lang : undefined,
+      clearAll: Boolean(body.clearAll),
+    });
+    res.json({ ok: true, ...result });
   });
 
   app.post('/api/open-folder', (req: Request, res: Response) => {

@@ -13,6 +13,7 @@ from urllib.parse import quote
 from fastapi import HTTPException
 
 from .config import APP_DIR, auto_sync_system_proxy, user_settings
+from .db import get_custom_lexicon_for_source
 
 TRANSLATE_LANG_META: Dict[str, Dict[str, str]] = {
     "zh": {"label": "中文", "google": "zh-CN", "mymemory": "zh-CN"},
@@ -304,13 +305,66 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
     if not targets:
         targets = [lang for lang in TRANSLATE_LANG_ORDER if lang != primary_source_lang]
 
+    def _dedupe_terms(items: List[str]) -> List[str]:
+        seen: set = set()
+        out: List[str] = []
+        for raw in items or []:
+            cleaned = str(raw or "").strip().strip('"').strip()
+            if not cleaned:
+                continue
+            norm = re.sub(r"^#+", "", cleaned).lower()
+            if not norm or norm in seen:
+                continue
+            seen.add(norm)
+            out.append(cleaned)
+        return out
+
     async def translate_term_item(term_info: Dict[str, Any]) -> Dict[str, Any]:
         clean_q = term_info["clean_query"]
         term_sl = term_info["source_lang"]
         has_hash_flag = bool(term_info.get("has_hash"))
+        custom_map = get_custom_lexicon_for_source(clean_q)
+        built_in_entry = _lookup_lexicon_exact(clean_q, term_sl)
 
         async def run_one(tl: str):
+            custom_list = _dedupe_terms(custom_map.get(tl) or [])
+            built_in_list = _dedupe_terms(list(built_in_entry.get(tl) or []) if built_in_entry else [])
+
+            if custom_list:
+                primary_text = custom_list[0]
+                custom_alts = custom_list[1:]
+                primary_norm = re.sub(r"^#+", "", primary_text).lower()
+                custom_alt_norms = {re.sub(r"^#+", "", x).lower() for x in custom_alts}
+                built_in_extras = [
+                    x
+                    for x in built_in_list
+                    if re.sub(r"^#+", "", x).lower() not in ({primary_norm} | custom_alt_norms)
+                ]
+                all_alts = _dedupe_terms([*custom_alts, *built_in_extras])
+                kw_tok = format_translated_token(primary_text, has_hash_flag)
+                return {
+                    "lang": tl,
+                    "label": TRANSLATE_LANG_META[tl]["label"],
+                    "text": primary_text,
+                    "token": kw_tok,
+                    "keyword_token": kw_tok,
+                    "alternatives": all_alts,
+                    "alternative_tokens": [
+                        tok for tok in (format_translated_token(a, has_hash_flag) for a in all_alts) if tok
+                    ],
+                    "active_alternatives": custom_alts,
+                    "active_alternative_tokens": [
+                        tok for tok in (format_translated_token(a, has_hash_flag) for a in custom_alts) if tok
+                    ],
+                    "provider": "custom",
+                    "ok": True,
+                }
+
             if tl == term_sl:
+                primary_norm = re.sub(r"^#+", "", clean_q).lower()
+                built_in_extras = [
+                    x for x in built_in_list if re.sub(r"^#+", "", x).lower() != primary_norm
+                ]
                 kw_tok = format_translated_token(clean_q, has_hash_flag)
                 return {
                     "lang": tl,
@@ -318,10 +372,36 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
                     "text": clean_q,
                     "token": kw_tok,
                     "keyword_token": kw_tok,
-                    "alternatives": [],
+                    "alternatives": built_in_extras,
+                    "alternative_tokens": [
+                        tok for tok in (format_translated_token(a, has_hash_flag) for a in built_in_extras) if tok
+                    ],
+                    "active_alternatives": [],
+                    "active_alternative_tokens": [],
                     "provider": "source",
                     "ok": True,
                 }
+
+            if built_in_list:
+                primary_text = built_in_list[0]
+                built_in_extras = built_in_list[1:]
+                kw_tok = format_translated_token(primary_text, has_hash_flag)
+                return {
+                    "lang": tl,
+                    "label": TRANSLATE_LANG_META[tl]["label"],
+                    "text": primary_text,
+                    "token": kw_tok,
+                    "keyword_token": kw_tok,
+                    "alternatives": built_in_extras,
+                    "alternative_tokens": [
+                        tok for tok in (format_translated_token(a, has_hash_flag) for a in built_in_extras) if tok
+                    ],
+                    "active_alternatives": [],
+                    "active_alternative_tokens": [],
+                    "provider": "lexicon",
+                    "ok": True,
+                }
+
             try:
                 res = await asyncio.to_thread(_translate_single_sync, clean_q, term_sl, tl, proxy_url)
                 text_out = res["text"]
@@ -333,6 +413,9 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
                     "token": kw_tok,
                     "keyword_token": kw_tok,
                     "alternatives": [],
+                    "alternative_tokens": [],
+                    "active_alternatives": [],
+                    "active_alternative_tokens": [],
                     "provider": res.get("provider", "google"),
                     "ok": True,
                 }
@@ -344,6 +427,9 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
                     "token": "",
                     "keyword_token": "",
                     "alternatives": [],
+                    "alternative_tokens": [],
+                    "active_alternatives": [],
+                    "active_alternative_tokens": [],
                     "error": str(exc),
                     "ok": False,
                 }

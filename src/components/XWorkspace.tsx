@@ -54,9 +54,11 @@ interface XWorkspaceProps {
       | { type: 'restoreOriginal' }
       | { type: 'editToken'; termIdx: number; lang: TranslateLangCode; value: string }
       | { type: 'revertToken'; termIdx: number; lang: TranslateLangCode }
+      | { type: 'toggleSynonym'; termIdx: number; lang: TranslateLangCode; synonym: string }
       | { type: 'toggleTerm'; termIdx: number }
       | { type: 'close' },
   ) => void;
+  onOpenCustomLexicon?: () => void;
   recentSearches: RecentSearchEntry[];
   onApplyRecentSearch: (entry: RecentSearchEntry) => void;
   onOpenSearchInX: (url: string) => void;
@@ -82,6 +84,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   searchTranslator,
   onToggleSearchTranslator,
   onTranslatorAction,
+  onOpenCustomLexicon,
   recentSearches,
   onApplyRecentSearch,
   onOpenSearchInX,
@@ -233,7 +236,11 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               onRevertToken={(termIdx, lang) =>
                 onTranslatorAction('search', { type: 'revertToken', termIdx, lang })
               }
+              onToggleSynonym={(termIdx, lang, synonym) =>
+                onTranslatorAction('search', { type: 'toggleSynonym', termIdx, lang, synonym })
+              }
               onToggleTermEnabled={(termIdx) => onTranslatorAction('search', { type: 'toggleTerm', termIdx })}
+              onOpenCustomLexicon={onOpenCustomLexicon}
               onClose={() => onTranslatorAction('search', { type: 'close' })}
             />
           </div>
@@ -678,7 +685,11 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 onRevertToken={(termIdx, lang) =>
                   onTranslatorAction('links', { type: 'revertToken', termIdx, lang })
                 }
+                onToggleSynonym={(termIdx, lang, synonym) =>
+                  onTranslatorAction('links', { type: 'toggleSynonym', termIdx, lang, synonym })
+                }
                 onToggleTermEnabled={(termIdx) => onTranslatorAction('links', { type: 'toggleTerm', termIdx })}
+                onOpenCustomLexicon={onOpenCustomLexicon}
                 onClose={() => onTranslatorAction('links', { type: 'close' })}
               />
 

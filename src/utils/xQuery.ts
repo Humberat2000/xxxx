@@ -49,6 +49,7 @@ export function createInitialTranslatorState(): TranslatorState {
     selectedLangs: {},
     disabledTerms: {},
     editedTokens: {},
+    selectedSynonyms: {},
     appliedForeignTokens: {},
     preservedOperators: [],
     terms: [],
@@ -203,6 +204,34 @@ export function isTermTranslateEnabled(st: TranslatorState, termIdx: number): bo
   return !st.disabledTerms[key];
 }
 
+export function parseSynonymInputList(raw: string): string[] {
+  const input = String(raw || '').trim();
+  if (!input) return [];
+  const unwrapped =
+    input.startsWith('(') && input.endsWith(')') ? input.slice(1, -1).trim() : input;
+  const segments = unwrapped.split(/(?:[,，;；|\n]+|\s+OR\s+)/i);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const seg of segments) {
+    const trimmed = seg.trim();
+    if (!trimmed) continue;
+    const subParts = trimmed.includes('#')
+      ? trimmed
+          .split(/(?<=.)(?=#)/)
+          .map((p) => p.trim())
+          .filter(Boolean)
+      : [trimmed];
+    for (const part of subParts) {
+      const cleaned = part.replace(/^"+|"+$/g, '').replace(/\s+/g, ' ').trim();
+      const norm = cleaned.replace(/^#+/, '').toLowerCase();
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
 export function collectAppliedForeignTokens(st: TranslatorState): Record<string, boolean> {
   const set: Record<string, boolean> = {};
   for (let i = 0; i < st.terms.length; i++) {
@@ -210,18 +239,32 @@ export function collectAppliedForeignTokens(st: TranslatorState): Record<string,
     const tObj = st.terms[i];
     const srcLang = tObj.source_lang || st.sourceLang || 'zh';
     TRANSLATE_LANGS.forEach((l) => {
+      const key = `${i}:${l.code}`;
+      const synList = st.selectedSynonyms?.[key] || [];
+      synList.forEach((syn) => {
+        const sk = normalizeTokenKey(syn);
+        if (sk) set[sk] = true;
+      });
+      const edited = st.editedTokens[key];
+      if (edited) {
+        parseSynonymInputList(edited).forEach((part) => {
+          const ek = normalizeTokenKey(part);
+          if (ek) set[ek] = true;
+        });
+      }
       if (l.code === srcLang) return;
       const tr = tObj.byLang?.[l.code];
       if (tr) {
-        [tr.keyword_token, tr.text, tr.token].forEach((cand) => {
+        [
+          tr.keyword_token,
+          tr.text,
+          tr.token,
+          ...(tr.alternatives || []),
+          ...(tr.alternative_tokens || []),
+        ].forEach((cand) => {
           const k = normalizeTokenKey(cand || '');
           if (k) set[k] = true;
         });
-      }
-      const edited = st.editedTokens[`${i}:${l.code}`];
-      if (edited) {
-        const ek = normalizeTokenKey(edited);
-        if (ek) set[ek] = true;
       }
     });
   }
@@ -273,48 +316,114 @@ export function extractTermsAndOperators(
   return { terms: terms.slice(0, 5), operators, fromSelection: false };
 }
 
-export function getTranslatorToken(st: TranslatorState, termIdx: number, langCode: TranslateLangCode): string {
+export function getTranslatorTokens(
+  st: TranslatorState,
+  termIdx: number,
+  langCode: TranslateLangCode,
+): string[] {
   const editKey = `${termIdx}:${langCode}`;
   const termObj = st.terms[termIdx];
   const hasHash = Boolean(termObj?.has_hash);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (raw: string) => {
+    const tok = formatTokenClient(raw, hasHash);
+    const k = normalizeTokenKey(tok);
+    if (!tok || !k || seen.has(k)) return;
+    seen.add(k);
+    out.push(tok);
+  };
+
   if (st.editedTokens[editKey]) {
-    return formatTokenClient(st.editedTokens[editKey], hasHash);
+    parseSynonymInputList(st.editedTokens[editKey]).forEach(pushUnique);
+    return out;
   }
-  if (!termObj) return '';
+
+  if (!termObj) return out;
   if (langCode === termObj.source_lang) {
-    return formatTokenClient(termObj.source_text || termObj.keyword_token || termObj.clean_query, hasHash);
+    const trSource = termObj.byLang?.[langCode];
+    if (trSource && trSource.provider === 'custom' && trSource.ok) {
+      pushUnique(trSource.keyword_token || trSource.text || termObj.clean_query);
+    } else {
+      pushUnique(termObj.source_text || termObj.keyword_token || termObj.clean_query);
+    }
+  } else {
+    const trItem = termObj.byLang?.[langCode];
+    if (trItem && trItem.ok) {
+      if (hasHash) {
+        pushUnique(trItem.keyword_token || trItem.token || trItem.text);
+      } else {
+        pushUnique(trItem.keyword_token || trItem.text || trItem.token);
+      }
+    }
   }
-  const trItem = termObj.byLang?.[langCode];
-  if (!trItem || !trItem.ok) return '';
-  if (hasHash) {
-    return trItem.keyword_token || trItem.token || formatTokenClient(trItem.text, true);
-  }
-  return trItem.keyword_token || formatTokenClient(trItem.text || trItem.token, false);
+
+  const extraSyns = st.selectedSynonyms?.[editKey] || [];
+  extraSyns.forEach(pushUnique);
+  return out;
+}
+
+export function getTranslatorToken(st: TranslatorState, termIdx: number, langCode: TranslateLangCode): string {
+  const toks = getTranslatorTokens(st, termIdx, langCode);
+  return toks[0] || '';
 }
 
 export function getTranslatorDisplayText(st: TranslatorState, termIdx: number, langCode: TranslateLangCode): string {
-  const editKey = `${termIdx}:${langCode}`;
+  const tokens = getTranslatorTokens(st, termIdx, langCode);
+  if (tokens.length > 0) {
+    return tokens.map((t) => t.replace(/^"+|"+$/g, '').trim()).join(', ');
+  }
   const termObj = st.terms[termIdx];
-  const hasHash = Boolean(termObj?.has_hash);
-  if (st.editedTokens[editKey]) {
-    return formatTokenClient(st.editedTokens[editKey], hasHash).replace(/^"+|"+$/g, '').trim();
-  }
   if (!termObj) return '';
-  if (langCode === termObj.source_lang) {
-    return formatTokenClient(termObj.source_text || termObj.clean_query || '', hasHash)
-      .replace(/^"+|"+$/g, '')
-      .trim();
-  }
   const trItem = termObj.byLang?.[langCode];
   if (!trItem || !trItem.ok) return '';
-  if (hasHash) {
-    return String(trItem.keyword_token || trItem.token || formatTokenClient(trItem.text, true) || '')
-      .replace(/^"+|"+$/g, '')
-      .trim();
-  }
   return String(trItem.text || trItem.keyword_token || trItem.token || '')
     .replace(/^"+|"+$/g, '')
     .trim();
+}
+
+export function getAvailableSynonymOptions(
+  st: TranslatorState,
+  termIdx: number,
+  langCode: TranslateLangCode,
+): Array<{ raw: string; token: string; active: boolean }> {
+  const termObj = st.terms[termIdx];
+  if (!termObj) return [];
+  const editKey = `${termIdx}:${langCode}`;
+  const hasHash = Boolean(termObj.has_hash);
+  const trItem = termObj.byLang?.[langCode];
+  const primaryTok = getTranslatorTokens(st, termIdx, langCode)[0] || '';
+  const primaryKey = normalizeTokenKey(primaryTok);
+
+  const selectedSet = new Set(
+    (st.selectedSynonyms?.[editKey] || []).map((s) => normalizeTokenKey(s)),
+  );
+  if (st.editedTokens[editKey]) {
+    parseSynonymInputList(st.editedTokens[editKey])
+      .slice(1)
+      .forEach((s) => selectedSet.add(normalizeTokenKey(s)));
+  }
+
+  const candidates = [
+    ...(trItem?.alternatives || []),
+    ...(st.selectedSynonyms?.[editKey] || []),
+  ];
+  const options: Array<{ raw: string; token: string; active: boolean }> = [];
+  const seen = new Set<string>();
+  for (const cand of candidates) {
+    const cleanRaw = String(cand || '').trim().replace(/^"+|"+$/g, '').trim();
+    if (!cleanRaw) continue;
+    const tok = formatTokenClient(cleanRaw, hasHash);
+    const k = normalizeTokenKey(tok);
+    if (!tok || !k || k === primaryKey || seen.has(k)) continue;
+    seen.add(k);
+    options.push({
+      raw: cleanRaw,
+      token: tok,
+      active: selectedSet.has(k),
+    });
+  }
+  return options;
 }
 
 export function getActiveFormulaLangs(st: TranslatorState): TranslateLangCode[] {
@@ -365,12 +474,13 @@ export function buildTranslatedFormula(st: TranslatorState): string {
     const list: string[] = [];
     const seen: Record<string, boolean> = {};
     langs.forEach((lc) => {
-      const tok = getTranslatorToken(st, targetIdx, lc);
-      const k = String(tok || '').replace(/^"+|"+$/g, '').toLowerCase();
-      if (k && !seen[k]) {
-        seen[k] = true;
-        list.push(tok);
-      }
+      getTranslatorTokens(st, targetIdx, lc).forEach((tok) => {
+        const k = String(tok || '').replace(/^"+|"+$/g, '').toLowerCase();
+        if (k && !seen[k]) {
+          seen[k] = true;
+          list.push(tok);
+        }
+      });
     });
     if (!list.length) return fixedTokens.join(' ');
     const trExpr = list.length === 1 ? list[0] : `(${list.join(' OR ')})`;
@@ -393,12 +503,13 @@ export function buildTranslatedFormula(st: TranslatorState): string {
       const variants: string[] = [];
       const vSeen: Record<string, boolean> = {};
       langs.forEach((lc) => {
-        const tk = getTranslatorToken(st, ci, lc);
-        const vk = String(tk || '').replace(/^"+|"+$/g, '').toLowerCase();
-        if (vk && !vSeen[vk]) {
-          vSeen[vk] = true;
-          variants.push(tk);
-        }
+        getTranslatorTokens(st, ci, lc).forEach((tk) => {
+          const vk = String(tk || '').replace(/^"+|"+$/g, '').toLowerCase();
+          if (vk && !vSeen[vk]) {
+            vSeen[vk] = true;
+            variants.push(tk);
+          }
+        });
       });
       if (variants.length === 1) conceptGroups.push(variants[0]);
       else if (variants.length > 1) conceptGroups.push(`(${variants.join(' OR ')})`);
@@ -411,16 +522,17 @@ export function buildTranslatedFormula(st: TranslatorState): string {
   const langGroups: string[] = [];
   const gSeen: Record<string, boolean> = {};
   langs.forEach((lc) => {
-    const toks: string[] = [];
+    const partExprs: string[] = [];
     enabledIndices.forEach((eti) => {
-      const tk = getTranslatorToken(st, eti, lc);
-      if (tk) toks.push(tk);
+      const toks = getTranslatorTokens(st, eti, lc);
+      if (toks.length === 1) partExprs.push(toks[0]);
+      else if (toks.length > 1) partExprs.push(`(${toks.join(' OR ')})`);
     });
-    if (!toks.length) return;
-    const sig = toks.join(' ').toLowerCase();
+    if (!partExprs.length) return;
+    const sig = partExprs.join(' ').toLowerCase();
     if (!gSeen[sig]) {
       gSeen[sig] = true;
-      langGroups.push(toks.length > 1 ? `(${toks.join(' ')})` : toks[0]);
+      langGroups.push(partExprs.length > 1 ? `(${partExprs.join(' ')})` : partExprs[0]);
     }
   });
   if (!langGroups.length) return fixedTokens.join(' ');

@@ -1,4 +1,5 @@
 import type {
+  CustomLexiconEntry,
   DownloadedFileItem,
   HealthData,
   HistoryEntry,
@@ -124,6 +125,33 @@ export const consoleApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ terms, targets }),
+    }),
+  getCustomLexicon: (q = '') =>
+    apiJson<{ ok: boolean; total: number; entries: CustomLexiconEntry[] }>(
+      `/api/lexicon/custom${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+  saveCustomLexicon: (payload: {
+    source_text: string;
+    source_lang?: string;
+    target_lang: TranslateLangCode;
+    terms: string[];
+  }) =>
+    apiJson<{ ok: boolean; entry: CustomLexiconEntry }>('/api/lexicon/custom', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteCustomLexicon: (payload: {
+    id?: number;
+    source_text?: string;
+    source_key?: string;
+    target_lang?: string;
+    clearAll?: boolean;
+  }) =>
+    apiJson<{ ok: boolean; removed: number; total: number }>('/api/lexicon/custom/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     }),
   setXBrowserMode: (mode: 'split_windows' | 'dual_tabs') =>
     apiJson('/api/x-browser/mode', {

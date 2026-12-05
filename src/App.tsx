@@ -3,6 +3,7 @@ import { consoleApi, formatApiError } from './api/client';
 import { EnvironmentHealthBar } from './components/EnvironmentHealthBar';
 import { ExecutionMonitorStep } from './components/ExecutionMonitorStep';
 import { Header } from './components/Header';
+import { CustomLexiconModal } from './components/modals/CustomLexiconModal';
 import { DownloadsModal } from './components/modals/DownloadsModal';
 import { ExtensionGuideModal } from './components/modals/ExtensionGuideModal';
 import { HistoryLedgerModal } from './components/modals/HistoryLedgerModal';
@@ -46,7 +47,9 @@ import {
   getAllChatsScopeLabel,
   getTermSelectionKey,
   normalizeAdjacentHashtags,
+  normalizeTokenKey,
   openExternalSafe,
+  parseSynonymInputList,
   parseTgTagsList,
   reformatKeywordTokensByOrMode,
   TRANSLATE_LANGS,
@@ -280,6 +283,7 @@ export function App() {
   const [tgAuthOpen, setTgAuthOpen] = useState(false);
   const [downloadsModalOpen, setDownloadsModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [customLexiconOpen, setCustomLexiconOpen] = useState(false);
 
   const appendUiLog = useCallback((text: string, level: LogEntry['level'] = 'info') => {
     setLogs((prev) => [...prev, { ts: nowHms(), level, text }]);
@@ -570,7 +574,7 @@ export function App() {
   );
 
   const fetchTranslationForTarget = useCallback(
-    async (target: TranslatorTarget, rawText: string, forceOpen = true) => {
+    async (target: TranslatorTarget, rawText: string, forceOpen = true): Promise<TranslatorState | null> => {
       const curState = translatorsRef.current[target];
       const extracted = extractTermsAndOperators(rawText, curState);
       if (extracted.terms.length === 0) {
@@ -585,7 +589,7 @@ export function App() {
             loading: false,
           },
         }));
-        return;
+        return null;
       }
 
       const sourceKey = extracted.terms.join(' | ');
@@ -604,10 +608,14 @@ export function App() {
 
       try {
         const res = await consoleApi.translateTerms(extracted.terms, ['zh', 'en', 'ja', 'ko']);
+        const initialSynonyms: Record<string, string[]> = {};
         const mappedTerms: TranslateTermState[] = (res.terms || []).map((item, idx) => {
           const byLang: TranslateTermState['byLang'] = {};
           (item.translations || []).forEach((tr) => {
             byLang[tr.lang] = tr;
+            if (Array.isArray(tr.active_alternatives) && tr.active_alternatives.length > 0) {
+              initialSynonyms[`${idx}:${tr.lang}`] = tr.active_alternatives;
+            }
           });
           return {
             index: idx,
@@ -621,6 +629,23 @@ export function App() {
           };
         });
 
+        const baseOld = translatorsRef.current[target];
+        const nextUpdated: TranslatorState = {
+          ...baseOld,
+          open: forceOpen ? true : baseOld.open,
+          loading: false,
+          error: '',
+          sourceSummary: extracted.terms.join(' '),
+          lastSyncedSourceKey: sourceKey,
+          sourceLang: res.source_lang || baseOld.sourceLang,
+          sourceLabel: res.source_label || baseOld.sourceLabel,
+          terms: mappedTerms,
+          selectedSynonyms: initialSynonyms,
+          editedTokens: {},
+          preservedOperators: extracted.operators,
+        };
+        nextUpdated.appliedForeignTokens = collectAppliedForeignTokens(nextUpdated);
+
         setTranslators((prev) => {
           const old = prev[target];
           const updated: TranslatorState = {
@@ -631,11 +656,14 @@ export function App() {
             sourceLang: res.source_lang || old.sourceLang,
             sourceLabel: res.source_label || old.sourceLabel,
             terms: mappedTerms,
+            selectedSynonyms: initialSynonyms,
+            editedTokens: {},
             preservedOperators: extracted.operators,
           };
           updated.appliedForeignTokens = collectAppliedForeignTokens(updated);
           return { ...prev, [target]: updated };
         });
+        return nextUpdated;
       } catch (err) {
         setTranslators((prev) => ({
           ...prev,
@@ -645,6 +673,7 @@ export function App() {
             error: formatApiError(err, '获取多语言译文失败'),
           },
         }));
+        return null;
       }
     },
     [],
@@ -689,6 +718,7 @@ export function App() {
       | { type: 'restoreOriginal' }
       | { type: 'editToken'; termIdx: number; lang: TranslateLangCode; value: string }
       | { type: 'revertToken'; termIdx: number; lang: TranslateLangCode }
+      | { type: 'toggleSynonym'; termIdx: number; lang: TranslateLangCode; synonym: string }
       | { type: 'toggleTerm'; termIdx: number }
       | { type: 'close' },
   ) => {
@@ -707,6 +737,7 @@ export function App() {
         ...cur,
         selectedLangs: {},
         editedTokens: {},
+        selectedSynonyms: {},
         disabledTerms: {},
         appliedForeignTokens: {},
         langConflictNotice: '',
@@ -737,14 +768,115 @@ export function App() {
       next.selectedLangs = {};
       next.langConflictNotice = '';
     } else if (action.type === 'editToken') {
+      const editKey = `${action.termIdx}:${action.lang}`;
+      const parsedTerms = parseSynonymInputList(action.value);
+      if (parsedTerms.length === 0) return;
+
       next.editedTokens = {
         ...cur.editedTokens,
-        [`${action.termIdx}:${action.lang}`]: action.value,
+        [editKey]: parsedTerms.join(', '),
       };
+      next.selectedSynonyms = {
+        ...cur.selectedSynonyms,
+        [editKey]: parsedTerms.slice(1),
+      };
+
+      const termObj = cur.terms[action.termIdx];
+      if (termObj) {
+        const existingByLang = { ...termObj.byLang };
+        const curItem = existingByLang[action.lang];
+        const cleanPrimary = parsedTerms[0].replace(/^#+/, '').trim();
+        const extraAlts = parsedTerms.slice(1).map((x) => x.replace(/^#+/, '').trim()).filter(Boolean);
+        const mergedAlts = [...extraAlts];
+        (curItem?.alternatives || []).forEach((oldAlt) => {
+          const nk = normalizeTokenKey(oldAlt);
+          if (nk && nk !== normalizeTokenKey(cleanPrimary) && !mergedAlts.some((m) => normalizeTokenKey(m) === nk)) {
+            mergedAlts.push(oldAlt);
+          }
+        });
+        existingByLang[action.lang] = {
+          lang: action.lang,
+          label: curItem?.label || action.lang,
+          text: cleanPrimary,
+          token: formatTokenClient(cleanPrimary, termObj.has_hash),
+          keyword_token: formatTokenClient(cleanPrimary, termObj.has_hash),
+          alternatives: mergedAlts,
+          active_alternatives: extraAlts,
+          provider: 'custom',
+          ok: true,
+        };
+        next.terms = cur.terms.map((t, idx) =>
+          idx === action.termIdx ? { ...t, byLang: existingByLang } : t,
+        );
+
+        void consoleApi
+          .saveCustomLexicon({
+            source_text: termObj.source_text || termObj.clean_query,
+            source_lang: termObj.source_lang,
+            target_lang: action.lang,
+            terms: parsedTerms,
+          })
+          .catch(() => {
+            // keep local optimistic edit even if persistence fails transiently
+          });
+      }
     } else if (action.type === 'revertToken') {
+      const editKey = `${action.termIdx}:${action.lang}`;
       const copy = { ...cur.editedTokens };
-      delete copy[`${action.termIdx}:${action.lang}`];
+      delete copy[editKey];
       next.editedTokens = copy;
+      const synCopy = { ...cur.selectedSynonyms };
+      delete synCopy[editKey];
+      next.selectedSynonyms = synCopy;
+
+      const termObj = cur.terms[action.termIdx];
+      const wasCustom = termObj?.byLang?.[action.lang]?.provider === 'custom';
+      if (termObj && wasCustom) {
+        const sourceTermsSnapshot = cur.terms.map((t) => t.source_text || t.clean_query);
+        void consoleApi
+          .deleteCustomLexicon({
+            source_text: termObj.source_text || termObj.clean_query,
+            target_lang: action.lang,
+          })
+          .then(() => fetchTranslationForTarget(target, sourceTermsSnapshot.join(' '), false))
+          .then((refreshed) => {
+            if (refreshed) {
+              applyTranslatorToTarget(target, {
+                ...refreshed,
+                selectedLangs: next.selectedLangs,
+                scopeMode: next.scopeMode,
+                multiStrategy: next.multiStrategy,
+              });
+            }
+          })
+          .catch(() => {
+            // ignore
+          });
+      }
+    } else if (action.type === 'toggleSynonym') {
+      const editKey = `${action.termIdx}:${action.lang}`;
+      const synKey = normalizeTokenKey(action.synonym);
+      const currentList = [...(cur.selectedSynonyms?.[editKey] || [])];
+      const existingIdx = currentList.findIndex((s) => normalizeTokenKey(s) === synKey);
+      let updatedList: string[];
+      if (existingIdx >= 0) {
+        updatedList = currentList.filter((_, i) => i !== existingIdx);
+      } else {
+        updatedList = [...currentList, action.synonym];
+      }
+      next.selectedSynonyms = {
+        ...cur.selectedSynonyms,
+        [editKey]: updatedList,
+      };
+      if (cur.editedTokens[editKey]) {
+        const baseList = parseSynonymInputList(cur.editedTokens[editKey]);
+        const primary = baseList[0];
+        const nextCombined = [primary, ...updatedList].filter(Boolean);
+        next.editedTokens = {
+          ...cur.editedTokens,
+          [editKey]: nextCombined.join(', '),
+        };
+      }
     } else if (action.type === 'toggleTerm') {
       const termObj = cur.terms[action.termIdx];
       const key = getTermSelectionKey(termObj, action.termIdx);
@@ -1186,6 +1318,7 @@ export function App() {
             searchTranslator={translators.search}
             onToggleSearchTranslator={() => handleToggleTranslator('search')}
             onTranslatorAction={(target, action) => handleTranslatorAction(target, action)}
+            onOpenCustomLexicon={() => setCustomLexiconOpen(true)}
             recentSearches={recentSearches}
             onApplyRecentSearch={(entry) =>
               setSearchForm((prev) => ({
@@ -1244,6 +1377,7 @@ export function App() {
             translator={translators.tg}
             onToggleTranslator={() => handleToggleTranslator('tg')}
             onTranslatorAction={(action) => handleTranslatorAction('tg', action)}
+            onOpenCustomLexicon={() => setCustomLexiconOpen(true)}
             onOpenTgLogin={() => setTgAuthOpen(true)}
           />
         )}
@@ -1330,6 +1464,31 @@ export function App() {
         open={historyModalOpen}
         onClose={() => setHistoryModalOpen(false)}
         onChanged={(total) => setHistoryCount(total)}
+      />
+      <CustomLexiconModal
+        open={customLexiconOpen}
+        onClose={() => setCustomLexiconOpen(false)}
+        onChanged={() => {
+          (['search', 'links', 'tg'] as TranslatorTarget[]).forEach((tKey) => {
+            const st = translatorsRef.current[tKey];
+            if (!st.open) return;
+            const srcText =
+              st.terms.length > 0
+                ? st.terms.map((t) => t.source_text || t.clean_query).join(' ')
+                : getTargetInput(tKey);
+            if (!srcText) return;
+            void fetchTranslationForTarget(tKey, srcText, false).then((refreshed) => {
+              if (refreshed && Object.values(st.selectedLangs).some(Boolean)) {
+                applyTranslatorToTarget(tKey, {
+                  ...refreshed,
+                  selectedLangs: st.selectedLangs,
+                  scopeMode: st.scopeMode,
+                  multiStrategy: st.multiStrategy,
+                });
+              }
+            });
+          });
+        }}
       />
     </div>
   );

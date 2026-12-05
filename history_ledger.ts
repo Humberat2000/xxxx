@@ -193,6 +193,18 @@ function getDb(): DatabaseSync {
       text TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_task_logs_task_id ON task_logs(task_id);
+
+    CREATE TABLE IF NOT EXISTS custom_lexicon (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source_key TEXT NOT NULL,
+      source_display TEXT DEFAULT '',
+      source_lang TEXT NOT NULL DEFAULT '',
+      target_lang TEXT NOT NULL,
+      terms_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(source_key, target_lang)
+    );
+    CREATE INDEX IF NOT EXISTS idx_custom_lexicon_key ON custom_lexicon(source_key);
   `);
 
   // One-time import from legacy downloaded_history.txt if SQLite table is empty
@@ -550,3 +562,201 @@ export function getTaskLogsDb(taskId: number, limit = 500): Array<{ id: number; 
     .prepare('SELECT id, ts, level, text FROM task_logs WHERE task_id = ? ORDER BY id ASC LIMIT ?')
     .all(taskId, safeLimit) as unknown as Array<{ id: number; ts: string; level: string; text: string }>;
 }
+
+// ---------------- Personal Lexicon Persistence ----------------
+export interface CustomLexiconRecord {
+  id: number;
+  source_key: string;
+  source_display: string;
+  source_lang: string;
+  target_lang: string;
+  terms: string[];
+  updated_at: string;
+}
+
+export function normalizeLexiconSourceKey(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/^"+|"+$/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function cleanCustomLexiconTerms(terms: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of terms) {
+    const cleaned = String(raw || '')
+      .trim()
+      .replace(/^"+|"+$/g, '')
+      .replace(/^#+/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+export function getCustomLexiconForSource(rawSource: string): Record<string, string[]> {
+  const sourceKey = normalizeLexiconSourceKey(rawSource);
+  if (!sourceKey) return {};
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT target_lang, terms_json FROM custom_lexicon WHERE source_key = ?')
+    .all(sourceKey) as Array<{ target_lang: string; terms_json: string }>;
+  const map: Record<string, string[]> = {};
+  for (const r of rows) {
+    try {
+      const parsed = JSON.parse(r.terms_json);
+      if (Array.isArray(parsed)) {
+        const cleaned = cleanCustomLexiconTerms(parsed.map((x) => String(x || '')));
+        if (cleaned.length > 0) map[r.target_lang] = cleaned;
+      }
+    } catch {
+      // ignore malformed json
+    }
+  }
+  return map;
+}
+
+export function upsertCustomLexiconEntry(params: {
+  sourceText: string;
+  sourceLang?: string;
+  targetLang: string;
+  terms: string[];
+}): CustomLexiconRecord | null {
+  const sourceDisplay = String(params.sourceText || '').trim();
+  const sourceKey = normalizeLexiconSourceKey(sourceDisplay);
+  const targetLang = String(params.targetLang || '').trim().toLowerCase();
+  const sourceLang = String(params.sourceLang || '').trim().toLowerCase();
+  const cleanedTerms = cleanCustomLexiconTerms(params.terms || []);
+  if (!sourceKey || !targetLang || cleanedTerms.length === 0) {
+    return null;
+  }
+
+  const db = getDb();
+  const now = formatNowTimestamp();
+  const termsJson = JSON.stringify(cleanedTerms);
+  db.prepare(
+    `INSERT INTO custom_lexicon (source_key, source_display, source_lang, target_lang, terms_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(source_key, target_lang) DO UPDATE SET
+       source_display = excluded.source_display,
+       source_lang = CASE WHEN excluded.source_lang != '' THEN excluded.source_lang ELSE custom_lexicon.source_lang END,
+       terms_json = excluded.terms_json,
+       updated_at = excluded.updated_at`,
+  ).run(sourceKey, sourceDisplay || sourceKey, sourceLang, targetLang, termsJson, now);
+
+  const row = db
+    .prepare(
+      'SELECT id, source_key, source_display, source_lang, target_lang, terms_json, updated_at FROM custom_lexicon WHERE source_key = ? AND target_lang = ?',
+    )
+    .get(sourceKey, targetLang) as
+    | {
+        id: number;
+        source_key: string;
+        source_display: string;
+        source_lang: string;
+        target_lang: string;
+        terms_json: string;
+        updated_at: string;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    source_key: row.source_key,
+    source_display: row.source_display,
+    source_lang: row.source_lang,
+    target_lang: row.target_lang,
+    terms: cleanedTerms,
+    updated_at: row.updated_at,
+  };
+}
+
+export function deleteCustomLexiconEntry(opts: {
+  id?: number;
+  sourceText?: string;
+  sourceKey?: string;
+  targetLang?: string;
+  clearAll?: boolean;
+}): { removed: number; total: number } {
+  const db = getDb();
+  let removed = 0;
+  if (opts.clearAll) {
+    const res = db.prepare('DELETE FROM custom_lexicon').run();
+    removed = Number(res.changes || 0);
+  } else if (typeof opts.id === 'number') {
+    const res = db.prepare('DELETE FROM custom_lexicon WHERE id = ?').run(opts.id);
+    removed = Number(res.changes || 0);
+  } else {
+    const sk = normalizeLexiconSourceKey(opts.sourceKey || opts.sourceText || '');
+    const tl = String(opts.targetLang || '').trim().toLowerCase();
+    if (sk && tl) {
+      const res = db.prepare('DELETE FROM custom_lexicon WHERE source_key = ? AND target_lang = ?').run(sk, tl);
+      removed = Number(res.changes || 0);
+    } else if (sk) {
+      const res = db.prepare('DELETE FROM custom_lexicon WHERE source_key = ?').run(sk);
+      removed = Number(res.changes || 0);
+    }
+  }
+  const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM custom_lexicon').get() as { cnt: number } | undefined;
+  return { removed, total: Number(cntRow?.cnt || 0) };
+}
+
+export function listCustomLexiconEntries(query = ''): { total: number; entries: CustomLexiconRecord[] } {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      'SELECT id, source_key, source_display, source_lang, target_lang, terms_json, updated_at FROM custom_lexicon ORDER BY updated_at DESC, id DESC',
+    )
+    .all() as Array<{
+    id: number;
+    source_key: string;
+    source_display: string;
+    source_lang: string;
+    target_lang: string;
+    terms_json: string;
+    updated_at: string;
+  }>;
+
+  const allEntries: CustomLexiconRecord[] = rows.map((r) => {
+    let terms: string[] = [];
+    try {
+      const parsed = JSON.parse(r.terms_json);
+      if (Array.isArray(parsed)) terms = cleanCustomLexiconTerms(parsed.map((x) => String(x || '')));
+    } catch {
+      terms = [];
+    }
+    return {
+      id: Number(r.id),
+      source_key: r.source_key,
+      source_display: r.source_display || r.source_key,
+      source_lang: r.source_lang || '',
+      target_lang: r.target_lang,
+      terms,
+      updated_at: r.updated_at,
+    };
+  });
+
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? allEntries.filter(
+        (e) =>
+          e.source_key.includes(q) ||
+          e.source_display.toLowerCase().includes(q) ||
+          e.terms.some((t) => t.toLowerCase().includes(q)),
+      )
+    : allEntries;
+
+  return {
+    total: allEntries.length,
+    entries: filtered.slice(0, 500),
+  };
+}
+
