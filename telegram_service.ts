@@ -238,7 +238,16 @@ function tokenizeTgBooleanQuery(rawInput: string | undefined): Array<{ kind: 'LP
       continue;
     }
     let j = i;
-    while (j < n && !/\s/.test(s[j]) && s[j] !== ',' && s[j] !== '，' && s[j] !== '(' && s[j] !== ')' && s[j] !== '"') {
+    while (
+      j < n &&
+      !/\s/.test(s[j]) &&
+      s[j] !== ',' &&
+      s[j] !== '，' &&
+      s[j] !== '(' &&
+      s[j] !== ')' &&
+      s[j] !== '"' &&
+      !(j > i && s[j] === '#')
+    ) {
       j += 1;
     }
     const word = s.slice(i, j).trim();

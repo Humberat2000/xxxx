@@ -448,13 +448,13 @@
             <div>
               <div class="flex items-center justify-between gap-2 mb-1.5">
                 <label for="search-keyword" class="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  关键词 / #标签
+                  关键词
                 </label>
                 <div class="flex items-center gap-2.5 shrink-0">
                   <button
                     id="btn-translate-search-kw"
                     type="button"
-                    title="将输入的关键词或 #标签翻译成地道多语言检索词"
+                    title="将输入的关键词翻译成地道多语言检索词"
                     class="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors whitespace-nowrap shrink-0"
                   >
                     <i data-lucide="languages" class="w-3.5 h-3.5"></i>
@@ -473,7 +473,7 @@
               <input
                 id="search-keyword"
                 type="text"
-                placeholder="例如 #beta、早泄 或 #黑丝"
+                placeholder="例如 早泄 阳痿 或 #黑丝"
                 class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
               />
             </div>
@@ -848,13 +848,13 @@
               <div>
                 <div class="flex items-center justify-between gap-2 mb-1.5">
                   <label for="links-keyword" class="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    关键词 / #标签
+                    关键词
                   </label>
                   <div class="flex items-center gap-2.5 shrink-0">
                     <button
                       id="btn-translate-links-kw"
                       type="button"
-                      title="将输入的关键词或 #标签翻译成地道多语言检索词"
+                      title="将输入的关键词翻译成地道多语言检索词"
                       class="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors whitespace-nowrap shrink-0"
                     >
                       <i data-lucide="languages" class="w-3.5 h-3.5"></i>
@@ -873,7 +873,7 @@
                 <input
                   id="links-keyword"
                   type="text"
-                  placeholder="留空全部下载，如 #beta 或 #黑丝"
+                  placeholder="留空全部下载，如 黑丝 或 摄影"
                   class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
                 />
               </div>
@@ -1125,13 +1125,13 @@
               <div class="lg:col-span-2">
                 <div class="flex items-center justify-between gap-2 mb-1.5">
                   <label for="tg-tags-input" class="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    #标签 / 关键词筛选（留空则下载全部媒体）
+                    关键词筛选（留空则下载全部媒体）
                   </label>
                   <div class="flex items-center gap-3 shrink-0">
                     <button
                       id="btn-translate-tg-kw"
                       type="button"
-                      title="将输入的关键词或 #标签翻译成另外三种语言"
+                      title="将输入的关键词翻译成另外三种语言"
                       class="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors whitespace-nowrap"
                     >
                       <i data-lucide="languages" class="w-3.5 h-3.5"></i>
@@ -1142,14 +1142,14 @@
                       type="button"
                       class="text-xs text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
                     >
-                      清空标签
+                      清空
                     </button>
                   </div>
                 </div>
                 <input
                   id="tg-tags-input"
                   type="text"
-                  placeholder="例如 #beta #M男 或 #恋足"
+                  placeholder="例如 早泄 阳痿 或 摄影"
                   class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
                 />
               </div>
@@ -3167,8 +3167,29 @@
           return '(' + langs.join(' OR ') + ')';
         }
 
+        function normalizeAdjacentHashtags(raw) {
+          var s = String(raw || '');
+          if (!s || s.indexOf('#') === -1) return s;
+          var out = '';
+          var inQuotes = false;
+          for (var i = 0; i < s.length; i++) {
+            var ch = s[i];
+            if (ch === '"') {
+              inQuotes = !inQuotes;
+              out += ch;
+              continue;
+            }
+            if (!inQuotes && ch === '#' && i > 0 && !/[\s(]/.test(s[i - 1])) {
+              out += ' #';
+              continue;
+            }
+            out += ch;
+          }
+          return out;
+        }
+
         function splitKeywordTokens(raw) {
-          var trimmed = (raw || '').trim();
+          var trimmed = normalizeAdjacentHashtags((raw || '').trim());
           if (!trimmed) return [];
           var tokens = [];
           var re = /"[^"]*"|[^\s()]+/g;
@@ -3274,24 +3295,11 @@
           return /^(?:-?filter:|lang:|from:|to:|min_faves:|min_retweets:|min_replies:|since:|until:)/i.test(tok || '');
         }
 
-        function formatTokenClient(rawText, asHashtag) {
+        function formatTokenClient(rawText) {
           var cleaned = String(rawText || '').trim().replace(/\s+/g, ' ').replace(/^"+|"+$/g, '').trim();
           if (!cleaned) return '';
-          if (asHashtag) {
-            var body = cleaned.replace(/^#+/, '').trim();
-            body = body.replace(/['’`]/g, '');
-            body = body.replace(/[-–—.,!?;:/\\()\[\]{}"“”「」『』【】（）+&~·@#]+/g, ' ');
-            var parts = body.split(/\s+/).filter(Boolean);
-            var multi = parts.length > 1;
-            var joined = parts
-              .map(function (p) {
-                var s = p.replace(/[^\p{L}\p{N}_]/gu, '');
-                if (!s) return '';
-                return multi && /^[a-zA-Z]/.test(s) ? s[0].toUpperCase() + s.slice(1) : s;
-              })
-              .filter(Boolean)
-              .join('');
-            return joined ? '#' + joined : '';
+          if (cleaned.charAt(0) === '#') {
+            return cleaned;
           }
           var kw = cleaned.replace(/"/g, ' ').replace(/\s+/g, ' ').trim();
           if (!kw) return '';
@@ -3316,7 +3324,7 @@
               if (l.code === srcLang) return;
               var tr = tObj.byLang && tObj.byLang[l.code];
               if (tr) {
-                [tr.hashtag_token, tr.keyword_token, tr.text, tr.token].forEach(function (cand) {
+                [tr.keyword_token, tr.text, tr.token].forEach(function (cand) {
                   var k = normalizeTokenKey(cand);
                   if (k) set[k] = true;
                 });
@@ -3391,21 +3399,32 @@
           var editMap = st.editedTokens || {};
           var editKey = termIdx + ':' + langCode;
           if (Object.prototype.hasOwnProperty.call(editMap, editKey) && editMap[editKey]) {
-            return formatTokenClient(editMap[editKey], st.asHashtag);
+            return formatTokenClient(editMap[editKey]);
           }
           var termObj = st.terms && st.terms[termIdx];
           if (!termObj) return '';
           if (langCode === termObj.source_lang) {
-            return st.asHashtag
-              ? (termObj.hashtag_token || formatTokenClient(termObj.clean_query, true))
-              : (termObj.keyword_token || formatTokenClient(termObj.clean_query, false));
+            return termObj.source_text || termObj.keyword_token || formatTokenClient(termObj.clean_query);
           }
           var trItem = termObj.byLang && termObj.byLang[langCode];
           if (!trItem || !trItem.ok) return '';
-          if (st.asHashtag) {
-            return trItem.hashtag_token || formatTokenClient(trItem.text || trItem.token, true);
+          return trItem.keyword_token || formatTokenClient(trItem.text || trItem.token);
+        }
+
+        function getTranslatorDisplayText(st, termIdx, langCode) {
+          var editMap = st.editedTokens || {};
+          var editKey = termIdx + ':' + langCode;
+          if (Object.prototype.hasOwnProperty.call(editMap, editKey) && editMap[editKey]) {
+            return String(editMap[editKey]).replace(/^"+|"+$/g, '').trim();
           }
-          return trItem.keyword_token || formatTokenClient(trItem.text || trItem.token, false);
+          var termObj = st.terms && st.terms[termIdx];
+          if (!termObj) return '';
+          if (langCode === termObj.source_lang) {
+            return termObj.source_text || termObj.clean_query || '';
+          }
+          var trItem = termObj.byLang && termObj.byLang[langCode];
+          if (!trItem || !trItem.ok) return '';
+          return String(trItem.text || trItem.keyword_token || trItem.token || '').replace(/^"+|"+$/g, '').trim();
         }
 
         function getActiveFormulaLangs(st) {
@@ -3518,7 +3537,7 @@
           var formula = buildTranslatedFormula(st);
           if (!formula) {
             formula = st.terms.map(function (t) {
-              return formatTokenClient(t.clean_query, st.asHashtag);
+              return t.source_text || formatTokenClient(t.clean_query);
             }).join(' ');
           }
 
@@ -3655,7 +3674,7 @@
             var emptyRow = document.createElement('div');
             emptyRow.className = 'flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400';
             var emptyTxt = document.createElement('span');
-            emptyTxt.textContent = '在上方输入关键词或 #标签后，此处将自动同步对应外语。';
+            emptyTxt.textContent = '在上方输入关键词后，此处将自动同步对应外语。';
             var emptyClose = document.createElement('button');
             emptyClose.type = 'button';
             emptyClose.className = 'px-2 py-0.5 text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 whitespace-nowrap shrink-0';
@@ -3673,7 +3692,7 @@
           var isMulti = st.terms.length > 1;
           var scopeMode = st.scopeMode || 'include_source';
 
-          // Header row: info + #hashtag/keyword toggle + close
+          // Header row: info + close
           var topRow = document.createElement('div');
           topRow.className = 'flex flex-wrap items-center justify-between gap-2';
 
@@ -3690,45 +3709,6 @@
           var rightCtrls = document.createElement('div');
           rightCtrls.className = 'flex flex-wrap items-center gap-2 shrink-0';
 
-          // Format toggle: #标签 vs 关键词
-          var fmtWrap = document.createElement('div');
-          fmtWrap.className = 'inline-flex p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-[11px]';
-          var hashBtn = document.createElement('button');
-          hashBtn.type = 'button';
-          hashBtn.className = st.asHashtag
-            ? 'px-2 py-0.5 rounded-md bg-white dark:bg-slate-700 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap'
-            : 'px-2 py-0.5 rounded-md text-slate-500 dark:text-slate-400 whitespace-nowrap';
-          hashBtn.textContent = '#标签格式';
-          hashBtn.addEventListener('click', function () {
-            if (!st.asHashtag) {
-              st.asHashtag = true;
-              if (Object.keys(st.selectedLangs || {}).some(function (k) { return st.selectedLangs[k]; })) {
-                applyTranslatorToInput(cfg);
-              } else {
-                renderTranslatePanelFor(cfg);
-              }
-            }
-          });
-
-          var kwBtn = document.createElement('button');
-          kwBtn.type = 'button';
-          kwBtn.className = !st.asHashtag
-            ? 'px-2 py-0.5 rounded-md bg-white dark:bg-slate-700 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap'
-            : 'px-2 py-0.5 rounded-md text-slate-500 dark:text-slate-400 whitespace-nowrap';
-          kwBtn.textContent = '关键词格式';
-          kwBtn.addEventListener('click', function () {
-            if (st.asHashtag) {
-              st.asHashtag = false;
-              if (Object.keys(st.selectedLangs || {}).some(function (k) { return st.selectedLangs[k]; })) {
-                applyTranslatorToInput(cfg);
-              } else {
-                renderTranslatePanelFor(cfg);
-              }
-            }
-          });
-          fmtWrap.appendChild(hashBtn);
-          fmtWrap.appendChild(kwBtn);
-
           var closeBtn = document.createElement('button');
           closeBtn.type = 'button';
           closeBtn.className = 'px-2 py-1 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0';
@@ -3738,7 +3718,6 @@
             renderTranslatePanelFor(cfg);
           });
 
-          rightCtrls.appendChild(fmtWrap);
           rightCtrls.appendChild(closeBtn);
           topRow.appendChild(leftInfo);
           topRow.appendChild(rightCtrls);
@@ -3862,12 +3841,13 @@
                 ? 'inline-flex items-center rounded-lg border border-blue-500 bg-blue-50 dark:bg-blue-950/60 overflow-hidden'
                 : 'inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden';
 
+              var disp = getTranslatorDisplayText(st, 0, lang.code) || tok;
               var pickBtn = document.createElement('button');
               pickBtn.type = 'button';
               pickBtn.className = isSelected
                 ? 'px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-300 whitespace-nowrap'
                 : 'px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap';
-              pickBtn.textContent = (isSelected ? '✓ ' : '+ ') + lang.label + '：' + tok;
+              pickBtn.textContent = (isSelected ? '✓ ' : '+ ') + lang.label + '：' + disp;
               pickBtn.addEventListener('click', function () {
                 st.selectedLangs[lang.code] = !st.selectedLangs[lang.code];
                 applyTranslatorToInput(cfg);
@@ -3875,7 +3855,7 @@
 
               var editBtn = document.createElement('button');
               editBtn.type = 'button';
-              editBtn.title = '微调译文（可改成你想搜的标签）';
+              editBtn.title = '微调译文（可改成你想搜的词）';
               editBtn.className = 'px-1.5 py-1 text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 border-l border-slate-200/80 dark:border-slate-700/80 whitespace-nowrap';
               editBtn.textContent = '✎';
               editBtn.addEventListener('click', function (e) {
@@ -3934,6 +3914,7 @@
               for (var ti = 0; ti < st.terms.length; ti++) {
                 (function (termIdx) {
                   var tok = getTranslatorToken(st, termIdx, lang.code);
+                  var disp = getTranslatorDisplayText(st, termIdx, lang.code) || tok;
                   var trItem = st.terms[termIdx].byLang && st.terms[termIdx].byLang[lang.code];
                   if (!tok && (!trItem || !trItem.ok)) {
                     var errSpan = document.createElement('span');
@@ -3949,7 +3930,7 @@
                     : 'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-mono border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300';
 
                   var tokLabel = document.createElement('span');
-                  tokLabel.textContent = tok;
+                  tokLabel.textContent = disp;
 
                   var tokEdit = document.createElement('button');
                   tokEdit.type = 'button';
@@ -4048,7 +4029,6 @@
               lastSyncedSourceKey: '',
               sourceLang: 'zh',
               sourceLabel: '中文',
-              asHashtag: false,
               scopeMode: 'include_source',
               multiStrategy: 'per_lang_or',
               selectedLangs: {},
@@ -4109,7 +4089,7 @@
             st.appliedForeignTokens = {};
             st.error = opts.fromInputSync
               ? ''
-              : '请先在上方输入框填写要翻译的关键词或 #标签（例如：#早泄 或 #早泄 #黑丝）';
+              : '请先在上方输入框填写要翻译的关键词（例如：早泄 阳痿 或 #黑丝）';
             renderTranslatePanelFor(cfg);
             if (!opts.fromInputSync && el(cfg.inputId)) el(cfg.inputId).focus();
             return;
@@ -4129,7 +4109,6 @@
           var prevSelected = Object.assign({}, st.selectedLangs || {});
           st.sourceSummary = terms.join(' ');
           st.preservedOperators = extracted.operators || [];
-          st.asHashtag = terms.some(function (t) { return t.charAt(0) === '#'; });
           st.editedTokens = {};
           st.langConflictNotice = '';
           st.error = '';
@@ -4164,7 +4143,6 @@
                 has_hash: tItem.has_hash,
                 source_lang: tItem.source_lang,
                 source_label: tItem.source_label,
-                hashtag_token: tItem.hashtag_token,
                 keyword_token: tItem.keyword_token,
                 byLang: byLang,
               };
@@ -4274,7 +4252,7 @@
 
         function buildSearchQueryParts() {
           var parts = [];
-          var kw = el('search-keyword').value.trim();
+          var kw = normalizeAdjacentHashtags(el('search-keyword').value.trim());
           var author = el('search-author').value.trim().replace(/^@+/, '');
           var lang = buildLangQueryExpr();
           var media = el('search-media').value.trim();

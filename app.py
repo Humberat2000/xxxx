@@ -804,6 +804,7 @@ def build_search_url(payload: Dict[str, Any]) -> str:
     parts: List[str] = []
     kw = str(payload.get("keyword") or "").strip()
     if kw:
+        kw = re.sub(r'([^\s("])#', r"\1 #", kw)
         parts.append(kw)
     author = str(payload.get("author") or "").strip().lstrip("@")
     if author:
@@ -1380,7 +1381,12 @@ def tokenize_boolean_query(raw_input: Optional[str]) -> List[Tuple[str, str]]:
             i = j + 1 if j < n else n
             continue
         j = i
-        while j < n and (not s[j].isspace()) and s[j] not in (",", "，", "(", ")", '"'):
+        while (
+            j < n
+            and (not s[j].isspace())
+            and s[j] not in (",", "，", "(", ")", '"')
+            and not (j > i and s[j] == "#")
+        ):
             j += 1
         word = s[i:j].strip()
         if word:
@@ -2201,20 +2207,28 @@ async def api_translate(req: Request):
     body = await req.json()
     raw_terms_input = body.get("terms")
     raw_terms: List[str] = []
+
+    def _push_split_terms(raw_val: str) -> None:
+        s_val = str(raw_val or "").strip()
+        if not s_val:
+            return
+        for part in re.split(r"(?<=.)(?=#)", s_val):
+            p_clean = part.strip()
+            if p_clean:
+                raw_terms.append(p_clean)
+
     if isinstance(raw_terms_input, list):
         for item in raw_terms_input:
-            s = str(item or "").strip()
-            if s:
-                raw_terms.append(s)
+            _push_split_terms(str(item or ""))
         if len(raw_terms) > 5:
             raise HTTPException(status_code=400, detail="单次最多支持同时翻译 5 个词条")
     else:
-        single = str(body.get("text") or "").strip()
-        if single:
-            raw_terms.append(single)
+        _push_split_terms(str(body.get("text") or ""))
+        if len(raw_terms) > 5:
+            raw_terms = raw_terms[:5]
 
     if not raw_terms:
-        raise HTTPException(status_code=400, detail="请先输入要翻译的关键词或 #标签")
+        raise HTTPException(status_code=400, detail="请先输入要翻译的关键词")
 
     req_source = str(body.get("source_lang") or "").strip().lower()
     parsed_terms: List[Dict[str, Any]] = []
@@ -2224,8 +2238,9 @@ async def api_translate(req: Request):
         has_hash = raw_term.startswith("#")
         clean_query = raw_term.lstrip("#").strip().strip('"').strip()
         if not clean_query:
-            raise HTTPException(status_code=400, detail="请先输入有效的关键词或 #标签")
+            raise HTTPException(status_code=400, detail="请先输入有效的关键词")
         term_sl = req_source if req_source in TRANSLATE_LANG_META else detect_text_language(clean_query)
+        kw_tok = _format_translated_token(clean_query, False)
         parsed_terms.append({
             "index": idx,
             "source_text": raw_term,
@@ -2233,9 +2248,8 @@ async def api_translate(req: Request):
             "has_hash": has_hash,
             "source_lang": term_sl,
             "source_label": TRANSLATE_LANG_META[term_sl]["label"],
-            "hashtag_token": _format_translated_token(clean_query, True),
-            "keyword_token": _format_translated_token(clean_query, False),
-            "token": _format_translated_token(clean_query, has_hash),
+            "keyword_token": kw_tok,
+            "token": kw_tok,
         })
 
     auto_sync_system_proxy()
@@ -2258,17 +2272,16 @@ async def api_translate(req: Request):
     async def translate_term_item(term_info: Dict[str, Any]) -> Dict[str, Any]:
         clean_q = term_info["clean_query"]
         term_sl = term_info["source_lang"]
-        term_hash = term_info["has_hash"]
 
         async def run_one(tl: str):
             if tl == term_sl:
+                kw_tok = _format_translated_token(clean_q, False)
                 return {
                     "lang": tl,
                     "label": TRANSLATE_LANG_META[tl]["label"],
                     "text": clean_q,
-                    "token": _format_translated_token(clean_q, term_hash),
-                    "hashtag_token": _format_translated_token(clean_q, True),
-                    "keyword_token": _format_translated_token(clean_q, False),
+                    "token": kw_tok,
+                    "keyword_token": kw_tok,
                     "alternatives": [],
                     "provider": "source",
                     "ok": True,
@@ -2276,13 +2289,13 @@ async def api_translate(req: Request):
             try:
                 res = await asyncio.to_thread(_translate_single_sync, clean_q, term_sl, tl, proxy_url)
                 text_out = res["text"]
+                kw_tok = _format_translated_token(text_out, False)
                 return {
                     "lang": tl,
                     "label": TRANSLATE_LANG_META[tl]["label"],
                     "text": text_out,
-                    "token": _format_translated_token(text_out, term_hash),
-                    "hashtag_token": _format_translated_token(text_out, True),
-                    "keyword_token": _format_translated_token(text_out, False),
+                    "token": kw_tok,
+                    "keyword_token": kw_tok,
                     "alternatives": [],
                     "provider": res.get("provider", "google"),
                     "ok": True,
@@ -2293,7 +2306,6 @@ async def api_translate(req: Request):
                     "label": TRANSLATE_LANG_META[tl]["label"],
                     "text": "",
                     "token": "",
-                    "hashtag_token": "",
                     "keyword_token": "",
                     "alternatives": [],
                     "error": str(exc),

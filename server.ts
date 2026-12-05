@@ -379,7 +379,9 @@ function findGalleryDlBinary(): string | null {
 
 function buildSearchUrl(payload: RunTaskPayload): string {
   const parts: string[] = [];
-  if (payload.keyword?.trim()) parts.push(payload.keyword.trim());
+  if (payload.keyword?.trim()) {
+    parts.push(payload.keyword.trim().replace(/([^\s("])#/g, '$1 #'));
+  }
   if (payload.author?.trim()) {
     const authorClean = payload.author.trim().replace(/^@+/, '');
     if (authorClean) parts.push(`from:${authorClean}`);
@@ -499,7 +501,16 @@ function tokenizeBooleanQuery(rawInput: string | undefined): Array<{ kind: 'LPAR
       continue;
     }
     let j = i;
-    while (j < n && !/\s/.test(s[j]) && s[j] !== ',' && s[j] !== '，' && s[j] !== '(' && s[j] !== ')' && s[j] !== '"') {
+    while (
+      j < n &&
+      !/\s/.test(s[j]) &&
+      s[j] !== ',' &&
+      s[j] !== '，' &&
+      s[j] !== '(' &&
+      s[j] !== ')' &&
+      s[j] !== '"' &&
+      !(j > i && s[j] === '#')
+    ) {
       j += 1;
     }
     const word = s.slice(i, j).trim();
@@ -1413,22 +1424,31 @@ async function createServer() {
 
   app.post('/api/translate', async (req: Request, res: Response) => {
     const rawTerms: string[] = [];
+    const pushSplitTerms = (raw: string) => {
+      const s = String(raw || '').trim();
+      if (!s) return;
+      const parts = s.split(/(?<=.)(?=#)/).map((p) => p.trim()).filter(Boolean);
+      for (const p of parts) {
+        if (p) rawTerms.push(p);
+      }
+    };
     if (Array.isArray(req.body?.terms)) {
       for (const item of req.body.terms) {
-        const s = String(item || '').trim();
-        if (s) rawTerms.push(s);
+        pushSplitTerms(String(item || ''));
       }
       if (rawTerms.length > 5) {
         res.status(400).json({ detail: '单次最多支持同时翻译 5 个词条' });
         return;
       }
     } else {
-      const single = String(req.body?.text || '').trim();
-      if (single) rawTerms.push(single);
+      pushSplitTerms(String(req.body?.text || ''));
+      if (rawTerms.length > 5) {
+        rawTerms.length = 5;
+      }
     }
 
     if (rawTerms.length === 0) {
-      res.status(400).json({ detail: '请先输入要翻译的关键词或 #标签' });
+      res.status(400).json({ detail: '请先输入要翻译的关键词' });
       return;
     }
 
@@ -1440,7 +1460,6 @@ async function createServer() {
       has_hash: boolean;
       source_lang: TranslateLangCode;
       source_label: string;
-      hashtag_token: string;
       keyword_token: string;
       token: string;
     }> = [];
@@ -1454,12 +1473,13 @@ async function createServer() {
       const hasHash = rawTerm.startsWith('#');
       const cleanQuery = rawTerm.replace(/^#+/, '').trim().replace(/^"+|"+$/g, '').trim();
       if (!cleanQuery) {
-        res.status(400).json({ detail: '请先输入有效的关键词或 #标签' });
+        res.status(400).json({ detail: '请先输入有效的关键词' });
         return;
       }
       const termSl: TranslateLangCode = TRANSLATE_LANG_ORDER.includes(reqSource)
         ? reqSource
         : detectTextLanguage(cleanQuery);
+      const kwTok = formatTranslatedToken(cleanQuery, false);
       parsedTerms.push({
         index: idx,
         source_text: rawTerm,
@@ -1467,9 +1487,8 @@ async function createServer() {
         has_hash: hasHash,
         source_lang: termSl,
         source_label: TRANSLATE_LANG_META[termSl].label,
-        hashtag_token: formatTranslatedToken(cleanQuery, true),
-        keyword_token: formatTranslatedToken(cleanQuery, false),
-        token: formatTranslatedToken(cleanQuery, hasHash),
+        keyword_token: kwTok,
+        token: kwTok,
       });
     }
 
@@ -1493,13 +1512,13 @@ async function createServer() {
         const translations = await Promise.all(
           targets.map(async (tl) => {
             if (tl === termInfo.source_lang) {
+              const kwTok = formatTranslatedToken(termInfo.clean_query, false);
               return {
                 lang: tl,
                 label: TRANSLATE_LANG_META[tl].label,
                 text: termInfo.clean_query,
-                token: formatTranslatedToken(termInfo.clean_query, termInfo.has_hash),
-                hashtag_token: formatTranslatedToken(termInfo.clean_query, true),
-                keyword_token: formatTranslatedToken(termInfo.clean_query, false),
+                token: kwTok,
+                keyword_token: kwTok,
                 alternatives: [],
                 provider: 'source',
                 ok: true,
@@ -1507,13 +1526,13 @@ async function createServer() {
             }
             try {
               const out = await translateSingleTerm(termInfo.clean_query, termInfo.source_lang, tl, proxyUrl);
+              const kwTok = formatTranslatedToken(out.text, false);
               return {
                 lang: tl,
                 label: TRANSLATE_LANG_META[tl].label,
                 text: out.text,
-                token: formatTranslatedToken(out.text, termInfo.has_hash),
-                hashtag_token: formatTranslatedToken(out.text, true),
-                keyword_token: formatTranslatedToken(out.text, false),
+                token: kwTok,
+                keyword_token: kwTok,
                 alternatives: [],
                 provider: out.provider,
                 ok: true,
@@ -1524,7 +1543,6 @@ async function createServer() {
                 label: TRANSLATE_LANG_META[tl].label,
                 text: '',
                 token: '',
-                hashtag_token: '',
                 keyword_token: '',
                 alternatives: [],
                 error: err instanceof Error ? err.message : String(err),
