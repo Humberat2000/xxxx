@@ -399,35 +399,6 @@
         </div>
       </section>
 
-      <!-- Quick Presets Bar (X / Twitter) -->
-      <section id="x-presets-section" aria-label="快捷示范预设" class="flex flex-wrap items-center gap-2.5">
-        <span class="text-xs font-medium text-slate-500 dark:text-slate-400 mr-1">新手快捷预设：</span>
-
-        <button
-          type="button"
-          data-preset="zh_beta"
-          class="preset-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 shadow-sm"
-        >
-          <span>✨ 中文 #beta 图文（平铺）</span>
-        </button>
-
-        <button
-          type="button"
-          data-preset="author_archive"
-          class="preset-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 shadow-sm"
-        >
-          <span>👤 博主图片全量归档</span>
-        </button>
-
-        <button
-          type="button"
-          data-preset="video_batch"
-          class="preset-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 shadow-sm"
-        >
-          <span>🎬 纯视频批量下载</span>
-        </button>
-      </section>
-
       <!-- Step 1: What to download (X / Twitter) -->
       <section
         id="x-step1-section"
@@ -479,20 +450,30 @@
                 <label for="search-keyword" class="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   关键词 / #标签
                 </label>
-                <button
-                  id="btn-translate-search-kw"
-                  type="button"
-                  title="将输入的关键词或 #标签翻译成另外三种语言"
-                  class="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors whitespace-nowrap shrink-0"
-                >
-                  <i data-lucide="languages" class="w-3.5 h-3.5"></i>
-                  <span>多语言翻译</span>
-                </button>
+                <div class="flex items-center gap-2.5 shrink-0">
+                  <button
+                    id="btn-translate-search-kw"
+                    type="button"
+                    title="将输入的关键词或 #标签翻译成地道多语言检索词"
+                    class="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <i data-lucide="languages" class="w-3.5 h-3.5"></i>
+                    <span>多语言翻译</span>
+                  </button>
+                  <button
+                    id="btn-clear-search-kw"
+                    type="button"
+                    title="清空当前关键词"
+                    class="text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    清空
+                  </button>
+                </div>
               </div>
               <input
                 id="search-keyword"
                 type="text"
-                placeholder="例如 #beta、早泄 或 #恋足"
+                placeholder="例如 #beta、早泄 或 #黑丝"
                 class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
               />
             </div>
@@ -562,16 +543,13 @@
             </div>
           </div>
 
-          <!-- Zero-API Local Keyword / Hashtag Recommendations -->
-          <div
-            id="keyword-suggest-bar"
-            class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 space-y-2"
-          >
-            <div id="search-translate-panel" class="hidden pb-2.5 mb-1 border-b border-slate-200/80 dark:border-slate-800 space-y-2"></div>
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span id="keyword-suggest-hint" class="text-xs font-medium text-slate-600 dark:text-slate-300">
-                关联词推荐（点击添加到关键词）：
-              </span>
+          <!-- Multi-Language Translation Panel & OR Mode Toggle -->
+          <div class="space-y-2">
+            <div
+              id="search-translate-panel"
+              class="hidden rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 space-y-2"
+            ></div>
+            <div class="flex flex-wrap items-center justify-end gap-2">
               <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap shrink-0">
                 <input
                   id="opt-keyword-or"
@@ -581,7 +559,6 @@
                 <span>多词用 OR 匹配</span>
               </label>
             </div>
-            <div id="keyword-suggest-list" class="flex flex-wrap gap-1.5"></div>
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
@@ -648,7 +625,65 @@
                   </span>
                 </label>
               </div>
+              <button
+                id="btn-reset-search-filters"
+                type="button"
+                title="清空关键词、作者及语言条件，恢复默认搜索设置"
+                class="ml-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0"
+              >
+                重置条件
+              </button>
             </div>
+          </div>
+
+          <!-- Optional Date Range & Min Likes Filters -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label for="search-since" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                起始日期（可选）
+              </label>
+              <input
+                id="search-since"
+                type="date"
+                class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label for="search-until" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                结束日期（可选）
+              </label>
+              <input
+                id="search-until"
+                type="date"
+                class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label for="search-min-faves" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                最低点赞数（可选）
+              </label>
+              <input
+                id="search-min-faves"
+                type="number"
+                min="0"
+                step="10"
+                placeholder="例如 100（留空不限）"
+                class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+            </div>
+          </div>
+
+          <!-- User's Own Recent Searches (populated only after user searches) -->
+          <div id="recent-searches-bar" class="hidden flex-wrap items-center gap-1.5 text-xs">
+            <span class="text-slate-400 dark:text-slate-500 shrink-0">最近搜索：</span>
+            <div id="recent-searches-list" class="flex flex-wrap items-center gap-1.5"></div>
+            <button
+              id="btn-clear-recent-searches"
+              type="button"
+              class="ml-auto text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors whitespace-nowrap"
+            >
+              清空记录
+            </button>
           </div>
 
           <!-- Real-time Query Preview -->
@@ -695,7 +730,7 @@
               说明：X 搜索会保留「图文混发」推文以抓取其中图片；下载时已强制跳过视频与动图。
             </div>
             <div id="search-sync-status" class="text-xs text-slate-500 dark:text-slate-400">
-              已开启实时联动：修改关键词停顿 0.8 秒或切换筛选项后，将自动在右侧 X 搜索。
+              已开启实时联动：输入停顿 1.2 秒后将平滑同步右侧 X（内置防频刷保护，避免频繁刷新导致 X 页面异常）。
             </div>
           </div>
         </div>
@@ -727,12 +762,21 @@
           <div id="wrap-single-link">
             <label for="input-single-url" class="sr-only">X / Twitter 链接</label>
             <div class="flex flex-col sm:flex-row gap-2.5">
-              <input
-                id="input-single-url"
-                type="url"
-                placeholder="粘贴链接，例如 https://x.com/用户名/media 或 https://x.com/用户名/status/123456789"
-                class="flex-1 px-4 py-3 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
-              />
+              <div class="relative flex-1">
+                <input
+                  id="input-single-url"
+                  type="url"
+                  placeholder="粘贴链接，例如 https://x.com/用户名/media 或 https://x.com/用户名/status/123456789"
+                  class="w-full pl-4 pr-14 py-3 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                />
+                <button
+                  id="btn-clear-single-url"
+                  type="button"
+                  class="absolute inset-y-0 right-2 px-2 my-auto h-7 text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+                >
+                  清空
+                </button>
+              </div>
               <button
                 id="btn-open-single-in-x"
                 type="button"
@@ -752,9 +796,32 @@
               placeholder="每行粘贴一条链接，后端将自动生成临时清单通过 -i 参数批量下载：&#10;https://x.com/user1/media&#10;https://x.com/user2/status/1234567890&#10;https://x.com/i/bookmarks"
               class="w-full px-4 py-3 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
             ></textarea>
-            <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               <span>已识别 <span id="batch-url-count" class="font-semibold text-slate-800 dark:text-slate-200">0</span> 条有效链接</span>
-              <span>点击下方任意链接可直接跳转右侧 X 查看</span>
+              <div class="flex flex-wrap items-center gap-2">
+                <input id="input-batch-txt-file" type="file" accept=".txt,text/plain" class="hidden" />
+                <button
+                  id="btn-import-batch-txt"
+                  type="button"
+                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+                >
+                  导入 .txt
+                </button>
+                <button
+                  id="btn-dedupe-batch-urls"
+                  type="button"
+                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+                >
+                  去重整理
+                </button>
+                <button
+                  id="btn-clear-batch-urls"
+                  type="button"
+                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 transition-colors whitespace-nowrap"
+                >
+                  清空
+                </button>
+              </div>
             </div>
             <div
               id="batch-links-preview"
@@ -783,20 +850,30 @@
                   <label for="links-keyword" class="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     关键词 / #标签
                   </label>
-                  <button
-                    id="btn-translate-links-kw"
-                    type="button"
-                    title="将输入的关键词或 #标签翻译成另外三种语言"
-                    class="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <i data-lucide="languages" class="w-3.5 h-3.5"></i>
-                    <span>多语言翻译</span>
-                  </button>
+                  <div class="flex items-center gap-2.5 shrink-0">
+                    <button
+                      id="btn-translate-links-kw"
+                      type="button"
+                      title="将输入的关键词或 #标签翻译成地道多语言检索词"
+                      class="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <i data-lucide="languages" class="w-3.5 h-3.5"></i>
+                      <span>多语言翻译</span>
+                    </button>
+                    <button
+                      id="btn-clear-links-kw"
+                      type="button"
+                      title="清空关键词筛选"
+                      class="text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      清空
+                    </button>
+                  </div>
                 </div>
                 <input
                   id="links-keyword"
                   type="text"
-                  placeholder="留空全部下载，如 #beta 或 #恋足"
+                  placeholder="留空全部下载，如 #beta 或 #黑丝"
                   class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
                 />
               </div>
@@ -853,16 +930,13 @@
               </div>
             </div>
 
-            <!-- Zero-API Local Keyword / Hashtag Recommendations for Direct Links -->
-            <div
-              id="links-keyword-suggest-bar"
-              class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 space-y-2"
-            >
-              <div id="links-translate-panel" class="hidden pb-2.5 mb-1 border-b border-slate-200/80 dark:border-slate-800 space-y-2"></div>
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span id="links-keyword-suggest-hint" class="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  热门起始词（点击填入关键词）：
-                </span>
+            <!-- Multi-Language Translation Panel & OR Mode Toggle for Direct Links -->
+            <div class="space-y-2">
+              <div
+                id="links-translate-panel"
+                class="hidden rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 space-y-2"
+              ></div>
+              <div class="flex flex-wrap items-center justify-end gap-2">
                 <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap shrink-0">
                   <input
                     id="links-opt-keyword-or"
@@ -872,7 +946,6 @@
                   <span>多词用 OR 匹配</span>
                 </label>
               </div>
-              <div id="links-keyword-suggest-list" class="flex flex-wrap gap-1.5"></div>
             </div>
 
             <div class="flex flex-wrap items-center gap-6">
@@ -957,14 +1030,21 @@
           <!-- Mode A: Joined Dialogs & Folders Picker -->
           <div id="tg-panel-dialog" class="space-y-3">
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div class="sm:col-span-2">
+              <div class="sm:col-span-2 relative">
                 <label for="tg-dialog-search" class="sr-only">可选：按群组名称或 @用户名筛选</label>
                 <input
                   id="tg-dialog-search"
                   type="text"
                   placeholder="可选：输入关键词筛选（不填下方直接展示折叠的群组文件夹）"
-                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                  class="w-full pl-3.5 pr-12 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
                 />
+                <button
+                  id="btn-clear-tg-dialog-search"
+                  type="button"
+                  class="absolute inset-y-0 right-2 px-2 my-auto h-7 text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+                >
+                  清空
+                </button>
               </div>
               <div>
                 <label for="tg-dialog-type-filter" class="sr-only">筛选对话类型</label>
@@ -1019,12 +1099,21 @@
             <label for="tg-chat-link" class="block text-xs font-medium text-slate-700 dark:text-slate-300">
               群组 / 频道链接、@用户名或数字 ID
             </label>
-            <input
-              id="tg-chat-link"
-              type="text"
-              placeholder="例如 https://t.me/groupname、@groupname 或 -1001234567890"
-              class="w-full px-4 py-3 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
-            />
+            <div class="relative">
+              <input
+                id="tg-chat-link"
+                type="text"
+                placeholder="例如 https://t.me/groupname、@groupname 或 -1001234567890"
+                class="w-full pl-4 pr-14 py-3 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+              />
+              <button
+                id="btn-clear-tg-chat-link"
+                type="button"
+                class="absolute inset-y-0 right-2 px-2 my-auto h-7 text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+              >
+                清空
+              </button>
+            </div>
             <p class="text-xs text-slate-500 dark:text-slate-400">
               支持公开群组/频道链接（<code class="font-mono">t.me/用户名</code>）、私密群消息链接（<code class="font-mono">t.me/c/数字/...</code>）或已加群组的 Chat ID。
             </p>
@@ -1097,16 +1186,13 @@
               </div>
             </div>
 
-            <!-- Zero-API Local Keyword / Hashtag Recommendations (Shared with X) -->
-            <div
-              id="tg-tag-suggest-bar"
-              class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 space-y-2"
-            >
-              <div id="tg-translate-panel" class="hidden pb-2.5 mb-1 border-b border-slate-200/80 dark:border-slate-800 space-y-2"></div>
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span id="tg-tag-suggest-hint" class="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  热门起始词（点击填入关键词）：
-                </span>
+            <!-- Multi-Language Translation Panel & OR Mode Toggle for Telegram -->
+            <div class="space-y-2">
+              <div
+                id="tg-translate-panel"
+                class="hidden rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 space-y-2"
+              ></div>
+              <div class="flex flex-wrap items-center justify-end gap-2">
                 <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap shrink-0">
                   <input
                     id="tg-opt-tag-or"
@@ -1116,7 +1202,6 @@
                   <span>多词用 OR 匹配</span>
                 </label>
               </div>
-              <div id="tg-tag-suggest-list" class="flex flex-wrap gap-1.5"></div>
             </div>
 
             <!-- Real-time Telegram Preview -->
@@ -1162,6 +1247,14 @@
               placeholder="./downloads 或 D:\TwitterDownloads"
               class="flex-1 px-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
             />
+            <button
+              id="btn-pick-folder"
+              type="button"
+              class="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <i data-lucide="folder-search" class="w-4 h-4"></i>
+              <span>选择目录</span>
+            </button>
             <button
               id="btn-open-folder"
               type="button"
@@ -1739,17 +1832,29 @@
 
         <!-- Terminal Log Viewer -->
         <div class="space-y-2">
-          <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span id="log-viewer-hint">实时执行日志（含原推 ID 或链接的行可直接点「↗ 原推」跳转）</span>
-            <div class="flex items-center gap-4">
+            <div class="flex flex-wrap items-center gap-3">
+              <div id="log-filter-group" class="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-[11px]">
+                <button type="button" data-log-filter="all" class="log-filter-btn px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap">全部</button>
+                <button type="button" data-log-filter="success" class="log-filter-btn px-2 py-0.5 rounded-md text-slate-600 dark:text-slate-400 whitespace-nowrap">仅命中下载</button>
+                <button type="button" data-log-filter="issues" class="log-filter-btn px-2 py-0.5 rounded-md text-slate-600 dark:text-slate-400 whitespace-nowrap">警告与错误</button>
+              </div>
               <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
                 <input id="opt-autoscroll" type="checkbox" checked class="w-3.5 h-3.5 rounded text-blue-600" />
                 <span>自动滚到底部</span>
               </label>
               <button
+                id="btn-copy-logs"
+                type="button"
+                class="hover:text-slate-800 dark:hover:text-slate-200 transition-colors whitespace-nowrap"
+              >
+                复制日志
+              </button>
+              <button
                 id="btn-clear-logs"
                 type="button"
-                class="hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+                class="hover:text-slate-800 dark:hover:text-slate-200 transition-colors whitespace-nowrap"
               >
                 清空画面
               </button>
@@ -1761,7 +1866,7 @@
             aria-live="polite"
             class="log-scroll h-72 overflow-y-auto rounded-xl bg-slate-950 text-slate-200 border border-slate-800 p-4 font-mono text-xs leading-relaxed space-y-1.5"
           >
-            <div class="text-slate-500">准备就绪。选择上方预设或填写条件后，点击「试运行预览」或「开始下载」。</div>
+            <div class="text-slate-500">准备就绪。填写检索条件或粘贴链接后，点击「试运行预览」或「开始下载」。</div>
           </div>
         </div>
       </section>
@@ -1845,21 +1950,31 @@
             <p id="modal-proxy-feedback" class="hidden mt-1.5 text-xs"></p>
           </div>
 
-          <div class="pt-2 flex items-center justify-end gap-2.5">
+          <div class="pt-2 flex flex-wrap items-center justify-between gap-2.5">
             <button
-              id="btn-cancel-settings"
+              id="btn-test-proxy"
               type="button"
-              class="px-4 py-2 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              class="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
             >
-              取消
+              <i data-lucide="activity" class="w-4 h-4"></i>
+              <span>测试代理与连通性</span>
             </button>
-            <button
-              id="btn-save-settings"
-              type="submit"
-              class="px-5 py-2 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
-            >
-              保存设置
-            </button>
+            <div class="flex items-center gap-2.5 ml-auto">
+              <button
+                id="btn-cancel-settings"
+                type="button"
+                class="px-4 py-2 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              >
+                取消
+              </button>
+              <button
+                id="btn-save-settings"
+                type="submit"
+                class="px-5 py-2 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+              >
+                保存设置
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -2109,21 +2224,29 @@
       aria-labelledby="downloads-modal-title"
       class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
     >
-      <div class="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
-        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
-          <div>
+      <div class="w-full max-w-4xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+        <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+          <div class="min-w-0">
             <h3 id="downloads-modal-title" class="text-base font-semibold text-slate-900 dark:text-white">
               已下载文件浏览
             </h3>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              当前保存目录下的所有媒体与文案归档，可直接预览或下载
+            <p id="downloads-current-dir" class="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              当前保存目录下的所有媒体与文案归档，可直接预览、定位或下载
             </p>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 shrink-0">
+            <button
+              id="btn-downloads-open-dir"
+              type="button"
+              class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+            >
+              <i data-lucide="folder-open" class="w-3.5 h-3.5"></i>
+              <span>打开目录</span>
+            </button>
             <button
               id="btn-refresh-downloads"
               type="button"
-              class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
             >
               <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
               <span>刷新</span>
@@ -2139,13 +2262,40 @@
           </div>
         </div>
 
-        <div class="p-5">
-          <div
-            id="downloads-file-list"
-            class="max-h-96 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 divide-y divide-slate-200/70 dark:divide-slate-800"
-          >
-            <div class="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-              正在读取已下载文件...
+        <div class="p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <input
+              id="downloads-search-input"
+              type="text"
+              placeholder="按文件名或路径筛选..."
+              class="flex-1 min-w-[180px] px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            />
+            <div id="downloads-filter-group" class="inline-flex p-0.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs shrink-0">
+              <button type="button" data-dl-kind="all" class="dl-filter-btn px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap">全部</button>
+              <button type="button" data-dl-kind="image" class="dl-filter-btn px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-400 whitespace-nowrap">图片</button>
+              <button type="button" data-dl-kind="video" class="dl-filter-btn px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-400 whitespace-nowrap">视频</button>
+              <button type="button" data-dl-kind="text" class="dl-filter-btn px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-400 whitespace-nowrap">文案</button>
+              <button type="button" data-dl-kind="json" class="dl-filter-btn px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-400 whitespace-nowrap">JSON</button>
+            </div>
+            <div class="text-xs text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+              显示 <span id="downloads-count-label" class="font-mono font-semibold text-slate-800 dark:text-slate-200">0</span> 个
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-5 gap-3">
+            <div
+              id="downloads-file-list"
+              class="lg:col-span-3 max-h-96 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 divide-y divide-slate-200/70 dark:divide-slate-800"
+            >
+              <div class="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                正在读取已下载文件...
+              </div>
+            </div>
+            <div
+              id="downloads-preview-pane"
+              class="lg:col-span-2 max-h-96 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 p-3 flex flex-col justify-center items-center text-center text-xs text-slate-500 dark:text-slate-400"
+            >
+              点击左侧任意文件即可在此预览内容
             </div>
           </div>
         </div>
@@ -2242,7 +2392,14 @@
           advancedOpen: false,
           tokenVisible: false,
           settingsProxyMode: 'auto',
-          xBrowserMode: 'split_windows',
+          xBrowserMode: (function () {
+            try {
+              var m = localStorage.getItem('gdl_x_browser_mode');
+              return m === 'dual_tabs' ? 'dual_tabs' : 'split_windows';
+            } catch (e) {
+              return 'split_windows';
+            }
+          })(),
           cdpWindowOpen: false,
           extensionConnected: false,
           extensionHasXTab: false,
@@ -2252,6 +2409,9 @@
           autoSyncSearch: true,
           searchSyncTimer: null,
           lastAutoSyncedUrl: '',
+          lastAutoSyncDispatchedAt: 0,
+          logFilter: 'all',
+          recentSearches: [],
           capturedLinks: [],
           tg: {
             stage: 'idle',
@@ -2428,7 +2588,10 @@
         }
 
         function updateSplitModeButtons(mode) {
-          state.xBrowserMode = mode || 'split_windows';
+          state.xBrowserMode = mode === 'dual_tabs' ? 'dual_tabs' : 'split_windows';
+          try {
+            localStorage.setItem('gdl_x_browser_mode', state.xBrowserMode);
+          } catch (e) {}
           var isSplit = state.xBrowserMode === 'split_windows';
           var activeCls =
             'inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
@@ -2442,13 +2605,16 @@
           var statusEl = el('xbrowser-status-text');
           if (xb) {
             state.cdpWindowOpen = Boolean(xb.window_open);
-            updateSplitModeButtons(xb.mode);
+            if (!state.extensionConnected && xb.mode) {
+              updateSplitModeButtons(xb.mode);
+            }
           }
 
           if (state.extensionConnected) {
             var xTabHint = state.extensionHasXTab ? '已绑定同窗 X 标签页 · 实时联动中' : '已连接（点击联动将打开 X 标签页）';
             statusEl.textContent = 'Chrome 拆分视图插件' + xTabHint;
             statusEl.className = 'font-medium text-emerald-700 dark:text-emerald-300 truncate';
+            updateSplitModeButtons(state.xBrowserMode);
             return;
           }
 
@@ -2472,6 +2638,14 @@
         async function launchSplitWorkspace(mode) {
           updateSplitModeButtons(mode);
           var currentXUrl = updateSearchPreview() || 'https://x.com';
+
+          if (state.backendAvailable) {
+            apiJson('/api/x-browser/mode', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ mode: state.xBrowserMode }),
+            }).catch(function () {});
+          }
 
           if (state.extensionConnected) {
             try {
@@ -2540,13 +2714,28 @@
 
           if (state.extensionConnected) {
             try {
-              var extRes = await sendExtensionBridgeMessage('NAVIGATE_X', { url: cleaned }, 2000);
+              var extRes = await sendExtensionBridgeMessage(
+                'NAVIGATE_X',
+                { url: cleaned, autoTriggered: Boolean(opts.autoTriggered) },
+                2500
+              );
               if (extRes && extRes.ok) {
                 state.extensionHasXTab = true;
-                if (!opts.quietLog) {
-                  appendLocalLog('右侧 Chrome 拆分视图已同步至：' + cleaned, 'info');
+                if (!opts.quietLog && !extRes.skipped) {
+                  appendLocalLog(
+                    extRes.queued
+                      ? '右侧 X 页面正在加载，已排队将在完成后切换至：' + cleaned
+                      : '右侧 Chrome 拆分视图已同步至：' + cleaned,
+                    'info'
+                  );
                 }
-                return { ok: true, via: 'extension', url: cleaned };
+                return {
+                  ok: true,
+                  via: 'extension',
+                  url: cleaned,
+                  queued: Boolean(extRes.queued),
+                  skipped: Boolean(extRes.skipped),
+                };
               }
             } catch (e) {}
           }
@@ -2722,7 +2911,9 @@
             updateTgHealthUI(null);
           } finally {
             if (!state.healthTimer) {
-              state.healthTimer = setInterval(loadHealth, 2500);
+              state.healthTimer = setInterval(function () {
+                if (!document.hidden) loadHealth();
+              }, 5000);
             }
             refreshIcons();
           }
@@ -2820,6 +3011,42 @@
           } catch (err) {
             fb.className = 'mt-1.5 text-xs text-rose-600 dark:text-rose-400';
             fb.textContent = formatApiError(err);
+          }
+        });
+
+        el('btn-test-proxy').addEventListener('click', async function () {
+          var fb = el('modal-proxy-feedback');
+          var btn = el('btn-test-proxy');
+          fb.classList.remove('hidden');
+          if (!state.backendChecked) {
+            await loadHealth();
+          }
+          if (!state.backendAvailable) {
+            fb.className = 'mt-1.5 text-xs text-amber-600 dark:text-amber-400';
+            fb.textContent = '界面预览模式下无法执行网络连通测试，请在本地服务启动后使用。';
+            return;
+          }
+          btn.disabled = true;
+          fb.className = 'mt-1.5 text-xs text-blue-600 dark:text-blue-400';
+          fb.textContent = '正在检测代理通道（x.com 与翻译服务）...';
+          try {
+            var res = await apiJson('/api/test-proxy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                proxy: el('modal-proxy').value.trim(),
+                auth_token: el('modal-auth-token').value.trim(),
+              }),
+            });
+            fb.className = res.ok
+              ? 'mt-1.5 text-xs text-emerald-600 dark:text-emerald-400'
+              : 'mt-1.5 text-xs text-amber-600 dark:text-amber-400';
+            fb.textContent = res.summary || '检测完成';
+          } catch (err) {
+            fb.className = 'mt-1.5 text-xs text-rose-600 dark:text-rose-400';
+            fb.textContent = formatApiError(err, '连通测试失败');
+          } finally {
+            btn.disabled = false;
           }
         });
 
@@ -2940,47 +3167,6 @@
           return '(' + langs.join(' OR ') + ')';
         }
 
-        var KEYWORD_CLUSTERS = [
-          {
-            triggers: ['beta', 'beta男', 'm男', 'sub', 'submissive', 'dom', 'femdom', 'alpha', '女s', 's女', '女王', '调教', '臣服', '主奴', '奴', '字母圈', '绿帽', 'cuck', 'chastity', 'locktober', '禁欲', '贞操', '脚奴', '鞋奴', '袜奴', '舔脚', '踩踏', '羞辱', 'worship', 'footworship', 'trample'],
-            tags: ['#beta', '#Beta男', '#M男', '#Femdom', '#DomSub', '#女S', '#女王', '#调教', '#脚奴', '#footworship', '#submissive', '#踩踏'],
-          },
-          {
-            triggers: ['恋足', '足控', '美足', '足', '脚', '赤脚', '光脚', '裸足', '脚丫', '脚趾', '脚底', '脚心', '脚背', '足弓', '玉足', '嫩足', '足交', 'foot', 'feet', 'barefoot', 'toes', 'soles', 'arch', 'footjob', '足フェチ', '素足', '足裏', '발', '발페티쉬', '맨발', '발바닥'],
-            tags: ['#恋足', '#足控', '#美足', '#玉足', '#赤脚', '#裸足', '#脚底', '#foot', '#feet', '#soles', '#barefoot', '#足フェチ', '#발페티쉬'],
-          },
-          {
-            triggers: ['丝袜', '黑丝', '白丝', '肉丝', '灰丝', '油亮', '天鹅绒', '渔网', '网袜', '过膝袜', '长筒袜', '连裤袜', '棉袜', '船袜', '堆堆袜', '短袜', '白袜', '黑袜', '袜', 'stocking', 'nylon', 'pantyhose', 'tights', 'socks', 'kneehigh', 'ストッキング', '黒スト', '白タイツ', '靴下', '스타킹', '검스', '양말'],
-            tags: ['#黑丝', '#白丝', '#丝袜', '#肉丝', '#过膝袜', '#长筒袜', '#短袜', '#白袜', '#stockings', '#pantyhose', '#nylon', '#黒スト', '#스타킹'],
-          },
-          {
-            triggers: ['鞋', '高跟', '细跟', '恨天高', '凉鞋', '凉拖', '拖鞋', '玛丽珍', '乐福鞋', '小皮鞋', '皮鞋', '帆布鞋', '板鞋', '运动鞋', '球鞋', '老爹鞋', '靴', '长靴', '短靴', '过膝靴', '马丁靴', '雨靴', 'jk鞋', 'heels', 'highheels', 'stiletto', 'boots', 'sneakers', 'loafers', 'sandals', 'shoes', 'パンプス', 'ブーツ', '구두', '하이힐', '부츠', '운동화'],
-            tags: ['#高跟鞋', '#长靴', '#过膝靴', '#凉鞋', '#小皮鞋', '#乐福鞋', '#运动鞋', '#鞋袜', '#heels', '#boots', '#sneakers', '#하이힐'],
-          },
-          {
-            triggers: ['原味', '闻鞋', '闻袜', '闻脚', '鞋垫', '汗', '汗脚', '臭脚', '脚臭', '脚汗', '鞋味', '袜味', 'smell', 'sniff', 'sweaty', 'worn', 'used', '臭い', '蒸れ', '냄새'],
-            tags: ['#原味', '#闻鞋', '#闻袜', '#鞋袜', '#原味丝袜', '#原味袜', '#鞋垫', '#sweatyfeet', '#worn', '#蒸れ'],
-          },
-          {
-            triggers: ['jk', '制服', '水手服', 'ol', '职场', '秘书', '老师', '女教师', '空姐', '护士', '御姐', '熟女', '少妇', '人妻', '姐姐', '阿姨', 'office', 'uniform', 'teacher', 'stewardess', 'milf', 'スーツ', 'olさん', '오피스룩', '교복'],
-            tags: ['#JK', '#制服', '#OL', '#御姐', '#高跟鞋', '#黑丝', '#秘书', '#水手服', '#人妻', '#uniform', '#오피스룩'],
-          },
-          {
-            triggers: ['cos', 'cosplay', 'coser', '漫展', '二次元', '角色', '女仆', '兔女郎', '修女', '旗袍', '和服', '原神', '星铁', '鸣潮', '妮姬', 'nikke', '碧蓝', 'maid', 'bunny', 'コスプレ', '코스프레'],
-            tags: ['#cosplay', '#cos', '#coser', '#漫展', '#女仆', '#兔女郎', '#白丝', '#黑丝', '#コスプレ', '#코스프레'],
-          },
-          {
-            triggers: ['韩', '韩女', '韩国', 'kpop', '日系', '日本', '樱花', '泰', '欧美', '国产', '街拍', '穿搭', 'ootd', '腿', '美腿', '大长腿', 'legs', 'korean', 'japanese', '한국', '일본', '脚フェチ', '美脚'],
-            tags: ['#韩女', '#美腿', '#大长腿', '#穿搭', '#街拍', '#黑丝', '#白丝', '#한국', '#미각', '#美脚', '#legs', '#ootd'],
-          },
-          {
-            triggers: ['视角', '第一视角', '仰拍', '踩脸', '踩', '自拍', '反差', '反差婊', '日常', '偷拍', '摄影', '写真', '福利姬', 'pov', 'selfie', 'facesitting', 'trampling', 'video', 'clip'],
-            tags: ['#第一视角', '#POV', '#踩脸', '#反差', '#日常', '#自拍', '#写真', '#美足', '#恋足', '#footpov'],
-          },
-        ];
-
-        var STARTER_SUGGESTIONS = ['#beta', '#M男', '#恋足', '#鞋袜', '#黑丝', '#高跟鞋', '#韩女', '#cosplay'];
-
         function splitKeywordTokens(raw) {
           var trimmed = (raw || '').trim();
           if (!trimmed) return [];
@@ -2997,121 +3183,15 @@
           return tokens;
         }
 
-        function computeKeywordSuggestions(rawInput, opts) {
-          var includeXOperators = !opts || opts.includeXOperators !== false;
-          var cleaned = (rawInput || '').trim();
-          if (!cleaned) {
-            return { hint: '热门起始词（点击填入关键词）：', items: STARTER_SUGGESTIONS.slice() };
+        function formatKeywordsAndOperators(terms, ops, useOr) {
+          var termExpr = '';
+          if (terms.length === 1) {
+            termExpr = terms[0];
+          } else if (terms.length > 1) {
+            termExpr = useOr ? '(' + terms.join(' OR ') + ')' : terms.join(' ');
           }
-          var tokens = splitKeywordTokens(cleaned);
-          var focus = (tokens[tokens.length - 1] || cleaned).replace(/^#/, '').replace(/^"|"$/g, '').toLowerCase();
-          var isCjkOrLong = /[^\x00-\x7F]/.test(focus) || focus.length >= 2;
-          var results = [];
-          var seen = {};
-          var pushUnique = function (item) {
-            var key = item.toLowerCase();
-            if (!seen[key]) {
-              seen[key] = true;
-              results.push(item);
-            }
-          };
-
-          if (focus && !tokens.some(function (t) { return t.toLowerCase() === '#' + focus; })) {
-            pushUnique('#' + focus);
-          }
-
-          var scoredClusters = [];
-          KEYWORD_CLUSTERS.forEach(function (cluster) {
-            var bestScore = 0;
-            var hitCount = 0;
-            cluster.triggers.forEach(function (tr) {
-              if (focus === tr) {
-                bestScore = Math.max(bestScore, 4);
-                hitCount += 3;
-              } else if (isCjkOrLong && tr.startsWith(focus)) {
-                bestScore = Math.max(bestScore, 3);
-                hitCount += 2;
-              } else if (focus.indexOf(tr) !== -1) {
-                bestScore = Math.max(bestScore, 2);
-                hitCount += 1;
-              } else if (isCjkOrLong && tr.indexOf(focus) !== -1) {
-                bestScore = Math.max(bestScore, 1);
-                hitCount += 1;
-              }
-            });
-            cluster.tags.forEach(function (tg) {
-              var plain = tg.replace(/^#/, '').toLowerCase();
-              if (!focus) return;
-              if (plain === focus) {
-                bestScore = Math.max(bestScore, 4);
-                hitCount += 3;
-              } else if (isCjkOrLong && plain.startsWith(focus)) {
-                bestScore = Math.max(bestScore, 3);
-                hitCount += 2;
-              } else if (focus.indexOf(plain) !== -1) {
-                bestScore = Math.max(bestScore, 2);
-                hitCount += 1;
-              } else if (isCjkOrLong && plain.indexOf(focus) !== -1) {
-                bestScore = Math.max(bestScore, 1);
-                hitCount += 1;
-              }
-            });
-            if (bestScore > 0) {
-              scoredClusters.push({ cluster: cluster, score: bestScore, hitCount: hitCount });
-            }
-          });
-
-          scoredClusters.sort(function (a, b) {
-            if (b.score !== a.score) return b.score - a.score;
-            return b.hitCount - a.hitCount;
-          });
-
-          scoredClusters.forEach(function (entry) {
-            entry.cluster.tags.forEach(pushUnique);
-          });
-
-          if (focus && includeXOperators) {
-            var rawWord = (tokens[tokens.length - 1] || cleaned).replace(/^#/, '').replace(/^"|"$/g, '');
-            if (rawWord && results.length < 6) {
-              pushUnique('"' + rawWord + '"');
-              pushUnique('min_faves:50');
-              pushUnique('min_retweets:20');
-            }
-          }
-
-          if (results.length < 4) {
-            STARTER_SUGGESTIONS.forEach(pushUnique);
-          }
-
-          return {
-            hint: '与「' + (tokens[tokens.length - 1] || cleaned) + '」相关的推荐词（点击添加）：',
-            items: results.slice(0, 9),
-          };
-        }
-
-        function toggleKeywordTokenFor(tag, cfg) {
-          var input = el(cfg.inputId);
-          var tokens = splitKeywordTokens(input.value);
-          var existingIdx = tokens.findIndex(function (t) {
-            return t.toLowerCase() === tag.toLowerCase();
-          });
-          if (existingIdx !== -1) {
-            tokens.splice(existingIdx, 1);
-          } else {
-            tokens.push(tag);
-          }
-          var useOr = el(cfg.orId).checked;
-          if (!tokens.length) {
-            input.value = '';
-          } else if (tokens.length === 1) {
-            input.value = tokens[0];
-          } else if (useOr) {
-            input.value = '(' + tokens.join(' OR ') + ')';
-          } else {
-            input.value = tokens.join(' ');
-          }
-          renderKeywordSuggestionsFor(cfg);
-          if (typeof cfg.onChange === 'function') cfg.onChange();
+          if (!ops.length) return termExpr;
+          return termExpr ? termExpr + ' ' + ops.join(' ') : ops.join(' ');
         }
 
         function hasNestedBooleanGroups(raw) {
@@ -3136,55 +3216,28 @@
           var input = el(cfg.inputId);
           if (!input) return;
           if (hasNestedBooleanGroups(input.value)) return;
-          var tokens = splitKeywordTokens(input.value);
-          if (tokens.length <= 1) return;
-          input.value = el(cfg.orId).checked ? '(' + tokens.join(' OR ') + ')' : tokens.join(' ');
-          renderKeywordSuggestionsFor(cfg);
+          var allTokens = splitKeywordTokens(input.value);
+          var terms = allTokens.filter(function (t) { return !isSearchOperatorToken(t); });
+          var ops = allTokens.filter(function (t) { return isSearchOperatorToken(t); });
+          if (terms.length <= 1) return;
+          input.value = formatKeywordsAndOperators(terms, ops, el(cfg.orId).checked);
           if (typeof cfg.onChange === 'function') cfg.onChange();
-        }
-
-        function renderKeywordSuggestionsFor(cfg) {
-          var raw = el(cfg.inputId).value;
-          var activeTokens = splitKeywordTokens(raw).map(function (t) {
-            return t.toLowerCase();
-          });
-          var data = computeKeywordSuggestions(raw, { includeXOperators: cfg.includeXOperators !== false });
-          el(cfg.hintId).textContent = data.hint;
-          var list = el(cfg.listId);
-          list.innerHTML = '';
-          data.items.forEach(function (tag) {
-            var isSelected = activeTokens.indexOf(tag.toLowerCase()) !== -1;
-            var btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = isSelected
-              ? 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 transition-colors whitespace-nowrap shrink-0'
-              : 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0';
-            btn.textContent = (isSelected ? '✓ ' : '+ ') + tag;
-            btn.addEventListener('click', function () {
-              toggleKeywordTokenFor(tag, cfg);
-            });
-            list.appendChild(btn);
-          });
         }
 
         var SEARCH_SUGGEST_CFG = {
           inputId: 'search-keyword',
-          hintId: 'keyword-suggest-hint',
-          listId: 'keyword-suggest-list',
           orId: 'opt-keyword-or',
           translateBtnId: 'btn-translate-search-kw',
           translatePanelId: 'search-translate-panel',
           langOptName: 'search-lang-opt',
           langSummaryId: 'search-lang-summary',
           onChange: function () {
-            scheduleAutoSearchSync(250);
+            scheduleAutoSearchSync(1200);
           },
         };
 
         var LINKS_SUGGEST_CFG = {
           inputId: 'links-keyword',
-          hintId: 'links-keyword-suggest-hint',
-          listId: 'links-keyword-suggest-list',
           orId: 'links-opt-keyword-or',
           translateBtnId: 'btn-translate-links-kw',
           translatePanelId: 'links-translate-panel',
@@ -3197,8 +3250,6 @@
 
         var TG_SUGGEST_CFG = {
           inputId: 'tg-tags-input',
-          hintId: 'tg-tag-suggest-hint',
-          listId: 'tg-tag-suggest-list',
           orId: 'tg-opt-tag-or',
           translateBtnId: 'btn-translate-tg-kw',
           translatePanelId: 'tg-translate-panel',
@@ -3247,27 +3298,68 @@
           return /\s+/.test(kw) ? '"' + kw + '"' : kw;
         }
 
-        function extractTermsAndOperators(cfg) {
+        function normalizeTokenKey(tok) {
+          return String(tok || '')
+            .trim()
+            .replace(/^"+|"+$/g, '')
+            .replace(/^#+/, '')
+            .toLowerCase();
+        }
+
+        function collectAppliedForeignTokens(st) {
+          var set = {};
+          if (!st || !st.terms || !st.terms.length) return set;
+          for (var i = 0; i < st.terms.length; i++) {
+            var tObj = st.terms[i];
+            var srcLang = tObj.source_lang || st.sourceLang || 'zh';
+            TRANSLATE_LANGS.forEach(function (l) {
+              if (l.code === srcLang) return;
+              var tr = tObj.byLang && tObj.byLang[l.code];
+              if (tr) {
+                [tr.hashtag_token, tr.keyword_token, tr.text, tr.token].forEach(function (cand) {
+                  var k = normalizeTokenKey(cand);
+                  if (k) set[k] = true;
+                });
+              }
+              var edited = st.editedTokens && st.editedTokens[i + ':' + l.code];
+              if (edited) {
+                var ek = normalizeTokenKey(edited);
+                if (ek) set[ek] = true;
+              }
+            });
+          }
+          return set;
+        }
+
+        function extractTermsAndOperators(cfg, st) {
           var input = el(cfg.inputId);
           if (!input) return { terms: [], operators: [] };
 
-          if (typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number' && input.selectionEnd > input.selectionStart) {
+          if (
+            !st &&
+            typeof input.selectionStart === 'number' &&
+            typeof input.selectionEnd === 'number' &&
+            input.selectionEnd > input.selectionStart
+          ) {
             var sel = input.value.slice(input.selectionStart, input.selectionEnd).trim();
-            if (sel) {
+            if (sel && (!cfg._trState || sel !== cfg._trState.lastAppliedFormula)) {
               var selTokens = splitKeywordTokens(sel).filter(function (t) {
                 return !isSearchOperatorToken(t);
               });
-              return {
-                terms: (selTokens.length ? selTokens : [sel]).slice(0, 5),
-                operators: [],
-                fromSelection: true,
-              };
+              if (selTokens.length) {
+                return {
+                  terms: selTokens.slice(0, 5),
+                  operators: [],
+                  fromSelection: true,
+                };
+              }
             }
           }
 
           var raw = (input.value || '').trim();
           if (!raw) return { terms: [], operators: [], fromSelection: false };
 
+          var foreignMap = st && st.appliedForeignTokens ? st.appliedForeignTokens : {};
           var allTokens = splitKeywordTokens(raw);
           var operators = [];
           var terms = [];
@@ -3275,12 +3367,16 @@
           allTokens.forEach(function (tok) {
             if (isSearchOperatorToken(tok)) {
               operators.push(tok);
-            } else {
-              var normKey = tok.replace(/^"+|"+$/g, '').toLowerCase();
-              if (normKey && !seen[normKey]) {
-                seen[normKey] = true;
-                terms.push(tok);
-              }
+              return;
+            }
+            var normKey = tok.replace(/^"+|"+$/g, '').toLowerCase();
+            var bareKey = normalizeTokenKey(tok);
+            if (st && bareKey && foreignMap[bareKey]) {
+              return;
+            }
+            if (normKey && !seen[normKey]) {
+              seen[normKey] = true;
+              terms.push(tok);
             }
           });
           return {
@@ -3312,70 +3408,52 @@
           return trItem.keyword_token || formatTokenClient(trItem.text || trItem.token, false);
         }
 
-        function buildTranslatedFormula(st) {
-          if (!st || !st.terms || !st.terms.length) return '';
-          var selectedLangs = TRANSLATE_LANGS.filter(function (l) {
-            return Boolean(st.selectedLangs && st.selectedLangs[l.code]);
+        function getActiveFormulaLangs(st) {
+          var srcLang = st.sourceLang || 'zh';
+          var scopeMode = st.scopeMode || 'include_source';
+          var foreignSelected = TRANSLATE_LANGS.filter(function (l) {
+            return l.code !== srcLang && Boolean(st.selectedLangs && st.selectedLangs[l.code]);
           }).map(function (l) {
             return l.code;
           });
 
-          if (!selectedLangs.length) return '';
+          if (!foreignSelected.length) {
+            return scopeMode === 'include_source' ? [srcLang] : [];
+          }
+          if (scopeMode === 'include_source') {
+            return [srcLang].concat(foreignSelected);
+          }
+          return foreignSelected;
+        }
 
-          // Single-term composition
+        function buildTranslatedFormula(st) {
+          if (!st || !st.terms || !st.terms.length) return '';
+          var langs = getActiveFormulaLangs(st);
+          if (!langs.length) return '';
+
           if (st.terms.length === 1) {
-            var srcLang = st.terms[0].source_lang || st.sourceLang || 'zh';
-            var mode = st.singleMode || 'append';
             var list = [];
             var seen = {};
-            var pushTok = function (tok) {
+            langs.forEach(function (lc) {
+              var tok = getTranslatorToken(st, 0, lc);
               var k = String(tok || '').replace(/^"+|"+$/g, '').toLowerCase();
               if (k && !seen[k]) {
                 seen[k] = true;
                 list.push(tok);
               }
-            };
-            if (mode === 'append') {
-              pushTok(getTranslatorToken(st, 0, srcLang));
-            }
-            selectedLangs.forEach(function (lc) {
-              if (mode === 'append' && lc === srcLang) return;
-              pushTok(getTranslatorToken(st, 0, lc));
             });
             if (!list.length) return '';
             if (list.length === 1) return list[0];
             return '(' + list.join(' OR ') + ')';
           }
 
-          // Multi-term composition
           var strategy = st.multiStrategy || 'per_lang_or';
-          if (strategy === 'replace_single') {
-            var repLangs = selectedLangs.filter(function (lc) {
-              return lc !== st.sourceLang;
-            });
-            if (!repLangs.length) repLangs = selectedLangs;
-            var repGroups = [];
-            repLangs.forEach(function (lc) {
-              var rowToks = [];
-              for (var i = 0; i < st.terms.length; i++) {
-                var tk = getTranslatorToken(st, i, lc);
-                if (tk) rowToks.push(tk);
-              }
-              if (rowToks.length) {
-                repGroups.push(rowToks);
-              }
-            });
-            if (!repGroups.length) return '';
-            if (repGroups.length === 1) return repGroups[0].join(' ');
-            return '(' + repGroups.map(function (g) { return g.length > 1 ? '(' + g.join(' ') + ')' : g[0]; }).join(' OR ') + ')';
-          }
-
           if (strategy === 'cross_and') {
             var conceptGroups = [];
             for (var ti = 0; ti < st.terms.length; ti++) {
               var variants = [];
               var vSeen = {};
-              selectedLangs.forEach(function (lc) {
+              langs.forEach(function (lc) {
                 var tk = getTranslatorToken(st, ti, lc);
                 var vk = String(tk || '').replace(/^"+|"+$/g, '').toLowerCase();
                 if (vk && !vSeen[vk]) {
@@ -3394,7 +3472,7 @@
           // Default: per_lang_or -> ((#早泄 #黑丝) OR (#조루 #검스))
           var langGroups = [];
           var gSeen = {};
-          selectedLangs.forEach(function (lc) {
+          langs.forEach(function (lc) {
             var toks = [];
             for (var ti = 0; ti < st.terms.length; ti++) {
               var tk = getTranslatorToken(st, ti, lc);
@@ -3421,25 +3499,13 @@
           var checkedLangs = getSelectedLangs(cfg.langOptName);
           if (!checkedLangs.length) return;
 
-          var neededLangs = [];
-          if (st.terms.length === 1) {
-            if (st.singleMode !== 'replace') {
-              neededLangs.push(st.sourceLang);
-            }
-            TRANSLATE_LANGS.forEach(function (l) {
-              if (st.selectedLangs[l.code] && neededLangs.indexOf(l.code) === -1) neededLangs.push(l.code);
-            });
-          } else {
-            TRANSLATE_LANGS.forEach(function (l) {
-              if (st.selectedLangs[l.code]) neededLangs.push(l.code);
-            });
-          }
+          var neededLangs = getActiveFormulaLangs(st);
           var hasForeignSelected = neededLangs.some(function (lc) {
             return checkedLangs.indexOf('lang:' + lc) === -1;
           });
           if (hasForeignSelected) {
             setSelectedLangs([], cfg.langOptName, cfg.langSummaryId);
-            st.langConflictNotice = '已自动将语言筛选放开为「不限语言」，避免 ' + checkedLangs.join('+') + ' 屏蔽译文语言推文。';
+            st.langConflictNotice = '已自动放开语言筛选为「不限语言」，避免 ' + checkedLangs.join('+') + ' 屏蔽译文推文。';
           }
         }
 
@@ -3451,7 +3517,6 @@
 
           var formula = buildTranslatedFormula(st);
           if (!formula) {
-            // If user unchecked all foreign targets in single append mode, revert cleanly to original source term(s)
             formula = st.terms.map(function (t) {
               return formatTokenClient(t.clean_query, st.asHashtag);
             }).join(' ');
@@ -3461,6 +3526,7 @@
           var finalVal = formula ? (ops ? formula + ' ' + ops : formula) : ops;
           input.value = finalVal;
           st.lastAppliedFormula = finalVal;
+          st.appliedForeignTokens = collectAppliedForeignTokens(st);
 
           if (orBox) {
             if (st.terms.length === 1) {
@@ -3471,7 +3537,6 @@
           }
 
           maybeUnlockConflictingXLangFilter(cfg, st);
-          renderKeywordSuggestionsFor(cfg);
           if (typeof cfg.onChange === 'function') cfg.onChange();
           renderTranslatePanelFor(cfg);
         }
@@ -3487,11 +3552,8 @@
           input.value = ops ? orig + ' ' + ops : orig;
           st.lastAppliedFormula = '';
           st.selectedLangs = {};
-          if (st.terms.length > 1) {
-            st.selectedLangs[st.sourceLang] = true;
-          }
+          st.scopeMode = 'include_source';
           st.langConflictNotice = '';
-          renderKeywordSuggestionsFor(cfg);
           if (typeof cfg.onChange === 'function') cfg.onChange();
           renderTranslatePanelFor(cfg);
         }
@@ -3518,7 +3580,7 @@
               applyTranslatorToInput(cfg);
             } else {
               delete st.editedTokens[editKey];
-              renderTranslatePanelFor(cfg);
+              applyTranslatorToInput(cfg);
             }
           };
 
@@ -3555,11 +3617,11 @@
             var loadRow = document.createElement('div');
             loadRow.className = 'flex items-center justify-between gap-2 text-xs text-blue-600 dark:text-blue-400';
             var loadTxt = document.createElement('span');
-            loadTxt.textContent = '正在翻译「' + st.sourceSummary + '」...';
+            loadTxt.textContent = '正在同步翻译「' + st.sourceSummary + '」...';
             var cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';
             cancelBtn.className = 'px-2 py-0.5 text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 whitespace-nowrap shrink-0';
-            cancelBtn.textContent = '关闭翻译';
+            cancelBtn.textContent = '收起';
             cancelBtn.addEventListener('click', function () {
               st.open = false;
               renderTranslatePanelFor(cfg);
@@ -3578,7 +3640,7 @@
             var errClose = document.createElement('button');
             errClose.type = 'button';
             errClose.className = 'px-2 py-0.5 text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 whitespace-nowrap shrink-0';
-            errClose.textContent = '关闭翻译';
+            errClose.textContent = '收起';
             errClose.addEventListener('click', function () {
               st.open = false;
               renderTranslatePanelFor(cfg);
@@ -3589,7 +3651,27 @@
             return;
           }
 
-          var isMulti = st.terms && st.terms.length > 1;
+          if (!st.terms || !st.terms.length) {
+            var emptyRow = document.createElement('div');
+            emptyRow.className = 'flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400';
+            var emptyTxt = document.createElement('span');
+            emptyTxt.textContent = '在上方输入关键词或 #标签后，此处将自动同步对应外语。';
+            var emptyClose = document.createElement('button');
+            emptyClose.type = 'button';
+            emptyClose.className = 'px-2 py-0.5 text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 whitespace-nowrap shrink-0';
+            emptyClose.textContent = '收起';
+            emptyClose.addEventListener('click', function () {
+              st.open = false;
+              renderTranslatePanelFor(cfg);
+            });
+            emptyRow.appendChild(emptyTxt);
+            emptyRow.appendChild(emptyClose);
+            panel.appendChild(emptyRow);
+            return;
+          }
+
+          var isMulti = st.terms.length > 1;
+          var scopeMode = st.scopeMode || 'include_source';
 
           // Header row: info + #hashtag/keyword toggle + close
           var topRow = document.createElement('div');
@@ -3601,8 +3683,8 @@
           var titleSpan = document.createElement('span');
           titleSpan.className = 'text-xs font-semibold text-slate-800 dark:text-slate-200';
           titleSpan.textContent = isMulti
-            ? '多词分组翻译（' + st.terms.length + ' 词 · 仅选需要的语种，防止跨语混搭搜不到）'
-            : '单词翻译「' + st.terms[0].source_text + '」（' + st.sourceLabel + '）· 点选需要的语种：';
+            ? '多语言对照（' + st.sourceSummary + ' · 已与上方输入联动）'
+            : '多语言对照「' + st.terms[0].source_text + '」（' + st.sourceLabel + ' · 已与上方输入联动）';
           leftInfo.appendChild(titleSpan);
 
           var rightCtrls = document.createElement('div');
@@ -3620,7 +3702,7 @@
           hashBtn.addEventListener('click', function () {
             if (!st.asHashtag) {
               st.asHashtag = true;
-              if (buildTranslatedFormula(st) && Object.keys(st.selectedLangs || {}).some(function (k) { return st.selectedLangs[k]; })) {
+              if (Object.keys(st.selectedLangs || {}).some(function (k) { return st.selectedLangs[k]; })) {
                 applyTranslatorToInput(cfg);
               } else {
                 renderTranslatePanelFor(cfg);
@@ -3637,7 +3719,7 @@
           kwBtn.addEventListener('click', function () {
             if (st.asHashtag) {
               st.asHashtag = false;
-              if (buildTranslatedFormula(st) && Object.keys(st.selectedLangs || {}).some(function (k) { return st.selectedLangs[k]; })) {
+              if (Object.keys(st.selectedLangs || {}).some(function (k) { return st.selectedLangs[k]; })) {
                 applyTranslatorToInput(cfg);
               } else {
                 renderTranslatePanelFor(cfg);
@@ -3650,7 +3732,7 @@
           var closeBtn = document.createElement('button');
           closeBtn.type = 'button';
           closeBtn.className = 'px-2 py-1 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0';
-          closeBtn.textContent = '✕ 关闭翻译';
+          closeBtn.textContent = '✕ 收起';
           closeBtn.addEventListener('click', function () {
             st.open = false;
             renderTranslatePanelFor(cfg);
@@ -3662,71 +3744,102 @@
           topRow.appendChild(rightCtrls);
           panel.appendChild(topRow);
 
-          if (!isMulti) {
-            // ---------------- Single-term Mode ----------------
-            var ctrlBar = document.createElement('div');
-            ctrlBar.className = 'flex flex-wrap items-center justify-between gap-2';
+          // Unified Intuitive Controls Bar
+          var ctrlBar = document.createElement('div');
+          ctrlBar.className = 'flex flex-wrap items-center justify-between gap-2';
 
-            var modeWrap = document.createElement('div');
-            modeWrap.className = 'inline-flex p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-[11px]';
+          var leftModes = document.createElement('div');
+          leftModes.className = 'flex flex-wrap items-center gap-2';
 
-            var appendBtn = document.createElement('button');
-            appendBtn.type = 'button';
-            appendBtn.className = st.singleMode !== 'replace'
+          var scopeWrap = document.createElement('div');
+          scopeWrap.className = 'inline-flex p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-[11px]';
+          [
+            { id: 'include_source', label: '保留原词 + 选中外语' },
+            { id: 'foreign_only', label: '只用选中外语' },
+          ].forEach(function (opt) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = scopeMode === opt.id
               ? 'px-2 py-0.5 rounded-md bg-white dark:bg-slate-700 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap'
               : 'px-2 py-0.5 rounded-md text-slate-500 dark:text-slate-400 whitespace-nowrap';
-            appendBtn.textContent = '追加所选 (OR)';
-            appendBtn.addEventListener('click', function () {
-              st.singleMode = 'append';
-              applyTranslatorToInput(cfg);
-            });
-
-            var replaceBtn = document.createElement('button');
-            replaceBtn.type = 'button';
-            replaceBtn.className = st.singleMode === 'replace'
-              ? 'px-2 py-0.5 rounded-md bg-white dark:bg-slate-700 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap'
-              : 'px-2 py-0.5 rounded-md text-slate-500 dark:text-slate-400 whitespace-nowrap';
-            replaceBtn.textContent = '仅用所选语种';
-            replaceBtn.addEventListener('click', function () {
-              st.singleMode = 'replace';
-              if (Object.keys(st.selectedLangs).some(function (k) { return st.selectedLangs[k]; })) {
+            b.textContent = opt.label;
+            b.addEventListener('click', function () {
+              st.scopeMode = opt.id;
+              if (opt.id === 'include_source' || Object.keys(st.selectedLangs).some(function (k) { return st.selectedLangs[k]; })) {
                 applyTranslatorToInput(cfg);
               } else {
                 renderTranslatePanelFor(cfg);
               }
             });
+            scopeWrap.appendChild(b);
+          });
+          leftModes.appendChild(scopeWrap);
 
-            modeWrap.appendChild(appendBtn);
-            modeWrap.appendChild(replaceBtn);
-
-            var quickActions = document.createElement('div');
-            quickActions.className = 'flex items-center gap-2';
-
-            var selAllBtn = document.createElement('button');
-            selAllBtn.type = 'button';
-            selAllBtn.className = 'text-[11px] font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 whitespace-nowrap';
-            selAllBtn.textContent = '全选三语';
-            selAllBtn.addEventListener('click', function () {
-              TRANSLATE_LANGS.forEach(function (l) {
-                if (l.code !== st.sourceLang) st.selectedLangs[l.code] = true;
+          if (isMulti) {
+            var stratWrap = document.createElement('div');
+            stratWrap.className = 'inline-flex p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-[11px]';
+            [
+              { id: 'per_lang_or', label: '按语言分组（推荐）' },
+              { id: 'cross_and', label: '跨语言混搭' },
+            ].forEach(function (opt) {
+              var sBtn = document.createElement('button');
+              sBtn.type = 'button';
+              sBtn.className = (st.multiStrategy || 'per_lang_or') === opt.id
+                ? 'px-2 py-0.5 rounded-md bg-white dark:bg-slate-700 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap'
+                : 'px-2 py-0.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 whitespace-nowrap';
+              sBtn.textContent = opt.label;
+              sBtn.title = opt.id === 'per_lang_or'
+                ? '例如：((#早泄 #黑丝) OR (#조루 #검스))，同推文内语言一致更容易搜到'
+                : '例如：((#早泄 OR #조루) (#黑丝 OR #검스))，允许同一条推文混用不同语言标签';
+              sBtn.addEventListener('click', function () {
+                st.multiStrategy = opt.id;
+                applyTranslatorToInput(cfg);
               });
-              applyTranslatorToInput(cfg);
+              stratWrap.appendChild(sBtn);
             });
+            leftModes.appendChild(stratWrap);
+          }
 
-            var resetBtn = document.createElement('button');
-            resetBtn.type = 'button';
-            resetBtn.className = 'text-[11px] text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 whitespace-nowrap';
-            resetBtn.textContent = '↺ 恢复原词';
-            resetBtn.addEventListener('click', function () {
-              restoreOriginalTermsToInput(cfg);
+          var quickActions = document.createElement('div');
+          quickActions.className = 'flex items-center gap-2.5 shrink-0';
+
+          var selAllBtn = document.createElement('button');
+          selAllBtn.type = 'button';
+          selAllBtn.className = 'text-[11px] font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 whitespace-nowrap';
+          selAllBtn.textContent = '全选外语';
+          selAllBtn.addEventListener('click', function () {
+            TRANSLATE_LANGS.forEach(function (l) {
+              if (l.code !== st.sourceLang) st.selectedLangs[l.code] = true;
             });
+            applyTranslatorToInput(cfg);
+          });
 
-            quickActions.appendChild(selAllBtn);
-            quickActions.appendChild(resetBtn);
-            ctrlBar.appendChild(modeWrap);
-            ctrlBar.appendChild(quickActions);
-            panel.appendChild(ctrlBar);
+          var clearSelBtn = document.createElement('button');
+          clearSelBtn.type = 'button';
+          clearSelBtn.className = 'text-[11px] text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 whitespace-nowrap';
+          clearSelBtn.textContent = '清空所选';
+          clearSelBtn.addEventListener('click', function () {
+            st.selectedLangs = {};
+            applyTranslatorToInput(cfg);
+          });
 
+          var resetBtn = document.createElement('button');
+          resetBtn.type = 'button';
+          resetBtn.className = 'text-[11px] text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 whitespace-nowrap';
+          resetBtn.textContent = '↺ 恢复原词';
+          resetBtn.addEventListener('click', function () {
+            restoreOriginalTermsToInput(cfg);
+          });
+
+          quickActions.appendChild(selAllBtn);
+          quickActions.appendChild(clearSelBtn);
+          quickActions.appendChild(resetBtn);
+          ctrlBar.appendChild(leftModes);
+          ctrlBar.appendChild(quickActions);
+          panel.appendChild(ctrlBar);
+
+          if (!isMulti) {
+            // ---------------- Single-term Mode (1 accurate term per language) ----------------
             var chipsRow = document.createElement('div');
             chipsRow.className = 'flex flex-wrap gap-2';
 
@@ -3743,6 +3856,7 @@
               }
 
               var isSelected = Boolean(st.selectedLangs[lang.code]);
+              var isEdited = Boolean(st.editedTokens && st.editedTokens['0:' + lang.code]);
               var card = document.createElement('div');
               card.className = isSelected
                 ? 'inline-flex items-center rounded-lg border border-blue-500 bg-blue-50 dark:bg-blue-950/60 overflow-hidden'
@@ -3761,7 +3875,7 @@
 
               var editBtn = document.createElement('button');
               editBtn.type = 'button';
-              editBtn.title = '微调译文（如改为推特常用标签）';
+              editBtn.title = '微调译文（可改成你想搜的标签）';
               editBtn.className = 'px-1.5 py-1 text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 border-l border-slate-200/80 dark:border-slate-700/80 whitespace-nowrap';
               editBtn.textContent = '✎';
               editBtn.addEventListener('click', function (e) {
@@ -3771,74 +3885,44 @@
 
               card.appendChild(pickBtn);
               card.appendChild(editBtn);
+
+              if (isEdited) {
+                var revertBtn = document.createElement('button');
+                revertBtn.type = 'button';
+                revertBtn.title = '恢复默认译文';
+                revertBtn.className = 'px-1.5 py-1 text-[11px] text-slate-400 hover:text-rose-600 border-l border-slate-200/80 dark:border-slate-700/80 whitespace-nowrap';
+                revertBtn.textContent = '↺';
+                revertBtn.addEventListener('click', function (e) {
+                  e.stopPropagation();
+                  delete st.editedTokens['0:' + lang.code];
+                  applyTranslatorToInput(cfg);
+                });
+                card.appendChild(revertBtn);
+              }
+
               chipsRow.appendChild(card);
             });
             panel.appendChild(chipsRow);
           } else {
             // ---------------- Multi-Term Matrix Mode ----------------
-            var stratBar = document.createElement('div');
-            stratBar.className = 'flex flex-wrap items-center justify-between gap-2';
-
-            var stratWrap = document.createElement('div');
-            stratWrap.className = 'inline-flex flex-wrap p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-[11px] gap-0.5';
-
-            [
-              { id: 'per_lang_or', label: '同语种内 AND · 语种间 OR（推荐）' },
-              { id: 'cross_and', label: '同词跨语 OR · 词间 AND' },
-              { id: 'replace_single', label: '仅用选中外语整组' },
-            ].forEach(function (opt) {
-              var sBtn = document.createElement('button');
-              sBtn.type = 'button';
-              sBtn.className = (st.multiStrategy || 'per_lang_or') === opt.id
-                ? 'px-2 py-0.5 rounded-md bg-white dark:bg-slate-700 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap'
-                : 'px-2 py-0.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 whitespace-nowrap';
-              sBtn.textContent = opt.label;
-              sBtn.addEventListener('click', function () {
-                st.multiStrategy = opt.id;
-                applyTranslatorToInput(cfg);
-              });
-              stratWrap.appendChild(sBtn);
-            });
-
-            var mResetBtn = document.createElement('button');
-            mResetBtn.type = 'button';
-            mResetBtn.className = 'text-[11px] text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 whitespace-nowrap shrink-0';
-            mResetBtn.textContent = '↺ 恢复原词';
-            mResetBtn.addEventListener('click', function () {
-              restoreOriginalTermsToInput(cfg);
-            });
-
-            stratBar.appendChild(stratWrap);
-            stratBar.appendChild(mResetBtn);
-            panel.appendChild(stratBar);
-
             var matrixBox = document.createElement('div');
             matrixBox.className = 'rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-200/70 dark:divide-slate-800';
 
-            // Show source language first, then other languages
-            var orderedLangs = TRANSLATE_LANGS.slice().sort(function (a, b) {
-              if (a.code === st.sourceLang) return -1;
-              if (b.code === st.sourceLang) return 1;
-              return 0;
+            var foreignLangs = TRANSLATE_LANGS.filter(function (l) {
+              return l.code !== st.sourceLang;
             });
 
-            orderedLangs.forEach(function (lang) {
-              var isSrc = lang.code === st.sourceLang;
-              var isDisabledByReplace = (st.multiStrategy === 'replace_single') && isSrc;
-              var isChecked = !isDisabledByReplace && Boolean(st.selectedLangs[lang.code]);
-
+            foreignLangs.forEach(function (lang) {
+              var isChecked = Boolean(st.selectedLangs[lang.code]);
               var row = document.createElement('div');
               row.className = 'px-2.5 py-2 flex flex-wrap items-center justify-between gap-2';
 
               var langBtn = document.createElement('button');
               langBtn.type = 'button';
-              langBtn.disabled = isDisabledByReplace;
-              langBtn.className = isDisabledByReplace
-                ? 'px-2 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed whitespace-nowrap shrink-0'
-                : isChecked
-                  ? 'px-2 py-1 rounded-md text-xs font-medium border border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 whitespace-nowrap shrink-0'
-                  : 'px-2 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:border-blue-400 whitespace-nowrap shrink-0';
-              langBtn.textContent = (isChecked ? '✓ ' : '+ ') + lang.label + (isSrc ? '（原语）' : '');
+              langBtn.className = isChecked
+                ? 'px-2 py-1 rounded-md text-xs font-medium border border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 whitespace-nowrap shrink-0'
+                : 'px-2 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:border-blue-400 whitespace-nowrap shrink-0';
+              langBtn.textContent = (isChecked ? '✓ ' : '+ ') + lang.label;
               langBtn.addEventListener('click', function () {
                 st.selectedLangs[lang.code] = !st.selectedLangs[lang.code];
                 applyTranslatorToInput(cfg);
@@ -3869,7 +3953,7 @@
 
                   var tokEdit = document.createElement('button');
                   tokEdit.type = 'button';
-                  tokEdit.title = '点击修改为更准确的圈内词（例如 #검스）';
+                  tokEdit.title = '微调这个译词';
                   tokEdit.className = 'text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 pl-0.5';
                   tokEdit.textContent = '✎';
                   tokEdit.addEventListener('click', function () {
@@ -3878,6 +3962,21 @@
 
                   tokChip.appendChild(tokLabel);
                   tokChip.appendChild(tokEdit);
+
+                  if (st.editedTokens && st.editedTokens[termIdx + ':' + lang.code]) {
+                    var tokRevert = document.createElement('button');
+                    tokRevert.type = 'button';
+                    tokRevert.title = '恢复默认译词';
+                    tokRevert.className = 'text-[11px] text-slate-400 hover:text-rose-600 pl-0.5';
+                    tokRevert.textContent = '↺';
+                    tokRevert.addEventListener('click', function (e) {
+                      e.stopPropagation();
+                      delete st.editedTokens[termIdx + ':' + lang.code];
+                      applyTranslatorToInput(cfg);
+                    });
+                    tokChip.appendChild(tokRevert);
+                  }
+
                   tokensBox.appendChild(tokChip);
                 })(ti);
               }
@@ -3889,7 +3988,19 @@
             panel.appendChild(matrixBox);
           }
 
-          // Footer: X language conflict protection toggle + formula preview
+          // Live Preview of Resulting Expression
+          var previewFormula = buildTranslatedFormula(st);
+          var previewRow = document.createElement('div');
+          previewRow.className = 'rounded-lg bg-white/80 dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-800 px-2.5 py-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-300 break-all';
+          if (previewFormula) {
+            previewRow.textContent = '当前检索式：' + previewFormula;
+          } else {
+            previewRow.className = 'rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300';
+            previewRow.textContent = '请至少勾选一种外语，或切换为「保留原词 + 选中外语」。';
+          }
+          panel.appendChild(previewRow);
+
+          // Footer: X language conflict protection toggle
           var footer = document.createElement('div');
           footer.className = 'flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]';
 
@@ -3914,7 +4025,7 @@
 
           var tipSpan = document.createElement('span');
           tipSpan.className = 'text-slate-400 dark:text-slate-500';
-          tipSpan.textContent = '提示：点任意译文旁的 ✎ 可直接改成推特常用词';
+          tipSpan.textContent = '修改上方关键词将自动同步译文 · 点 ✎ 可自定义写法';
           footer.appendChild(tipSpan);
           panel.appendChild(footer);
 
@@ -3926,35 +4037,62 @@
           }
         }
 
-        async function fetchTranslationsFor(cfg) {
-          var extracted = extractTermsAndOperators(cfg);
-          var terms = extracted.terms;
-          var inputVal = (el(cfg.inputId) ? el(cfg.inputId).value : '').trim();
-
+        async function fetchTranslationsFor(cfg, options) {
+          var opts = options || {};
           if (!cfg._trState) {
             cfg._trState = {
               open: true,
               loading: false,
               error: '',
               sourceSummary: '',
+              lastSyncedSourceKey: '',
               sourceLang: 'zh',
               sourceLabel: '中文',
               asHashtag: false,
-              singleMode: 'append',
+              scopeMode: 'include_source',
               multiStrategy: 'per_lang_or',
               selectedLangs: {},
               editedTokens: {},
+              appliedForeignTokens: {},
               preservedOperators: [],
               terms: [],
               autoUnlockLangFilter: true,
               langConflictNotice: '',
               lastAppliedFormula: '',
+              reqSeq: 0,
+              syncTimer: null,
             };
           }
           var st = cfg._trState;
+          var inputVal = (el(cfg.inputId) ? el(cfg.inputId).value : '').trim();
 
-          // Re-open cached translation immediately if input already reflects last applied formula
-          if (st.lastAppliedFormula && inputVal === st.lastAppliedFormula && st.terms && st.terms.length) {
+          // If triggered by manual button click while already open & synced to current input, toggle collapsed
+          if (
+            !opts.fromInputSync &&
+            st.open &&
+            !st.loading &&
+            st.lastAppliedFormula &&
+            inputVal === st.lastAppliedFormula &&
+            st.terms &&
+            st.terms.length
+          ) {
+            st.open = false;
+            renderTranslatePanelFor(cfg);
+            return;
+          }
+
+          var extracted = extractTermsAndOperators(cfg, opts.fromInputSync ? st : null);
+          var terms = extracted.terms;
+          var sourceKey = terms.join(' ').toLowerCase();
+
+          // Re-open cached translation immediately if source hasn't changed
+          if (
+            !opts.force &&
+            sourceKey &&
+            sourceKey === st.lastSyncedSourceKey &&
+            st.terms &&
+            st.terms.length
+          ) {
             st.open = true;
             st.error = '';
             renderTranslatePanelFor(cfg);
@@ -3964,9 +4102,16 @@
           st.open = true;
           if (!terms.length) {
             st.loading = false;
-            st.error = '请先在上方输入框填写要翻译的关键词或 #标签（例如：#早泄 或 #早泄 #黑丝）';
+            st.terms = [];
+            st.sourceSummary = '';
+            st.lastSyncedSourceKey = '';
+            st.lastAppliedFormula = '';
+            st.appliedForeignTokens = {};
+            st.error = opts.fromInputSync
+              ? ''
+              : '请先在上方输入框填写要翻译的关键词或 #标签（例如：#早泄 或 #早泄 #黑丝）';
             renderTranslatePanelFor(cfg);
-            if (el(cfg.inputId)) el(cfg.inputId).focus();
+            if (!opts.fromInputSync && el(cfg.inputId)) el(cfg.inputId).focus();
             return;
           }
 
@@ -3980,11 +4125,12 @@
             return;
           }
 
+          var reqSeq = ++st.reqSeq;
+          var prevSelected = Object.assign({}, st.selectedLangs || {});
           st.sourceSummary = terms.join(' ');
           st.preservedOperators = extracted.operators || [];
           st.asHashtag = terms.some(function (t) { return t.charAt(0) === '#'; });
           st.editedTokens = {};
-          st.lastAppliedFormula = '';
           st.langConflictNotice = '';
           st.error = '';
           st.loading = true;
@@ -4000,9 +4146,12 @@
               }),
             });
 
+            if (reqSeq !== st.reqSeq) return;
+
             st.loading = false;
             st.sourceLang = res.source_lang || 'zh';
             st.sourceLabel = res.source_label || TRANSLATE_LANG_LABEL[st.sourceLang] || '中文';
+            st.lastSyncedSourceKey = sourceKey;
             st.terms = (res.terms || []).map(function (tItem) {
               var byLang = {};
               (tItem.translations || []).forEach(function (tr) {
@@ -4021,13 +4170,23 @@
               };
             });
 
-            // Selective default: in single-term mode nothing foreign auto-added; in multi-term mode only source lang checked
-            st.selectedLangs = {};
-            if (st.terms.length > 1) {
-              st.selectedLangs[st.sourceLang] = true;
+            if (opts.preserveSelections) {
+              var kept = {};
+              Object.keys(prevSelected).forEach(function (k) {
+                if (prevSelected[k] && k !== st.sourceLang) kept[k] = true;
+              });
+              st.selectedLangs = kept;
+              if (Object.keys(kept).length) {
+                applyTranslatorToInput(cfg);
+                return;
+              }
+            } else {
+              st.selectedLangs = {};
             }
+            st.appliedForeignTokens = collectAppliedForeignTokens(st);
             renderTranslatePanelFor(cfg);
           } catch (err) {
+            if (reqSeq !== st.reqSeq) return;
             st.loading = false;
             st.error = formatApiError(err, '翻译失败');
             renderTranslatePanelFor(cfg);
@@ -4036,36 +4195,31 @@
 
         function bindTranslatorFor(cfg) {
           var btn = el(cfg.translateBtnId);
-          if (!btn) return;
-          btn.addEventListener('click', function () {
-            fetchTranslationsFor(cfg);
-          });
+          var input = el(cfg.inputId);
+          if (btn) {
+            btn.addEventListener('click', function () {
+              fetchTranslationsFor(cfg, { fromInputSync: false });
+            });
+          }
+          if (input) {
+            input.addEventListener('input', function () {
+              var st = cfg._trState;
+              if (!st || !st.open) return;
+              if (st.syncTimer) clearTimeout(st.syncTimer);
+              st.syncTimer = setTimeout(function () {
+                st.syncTimer = null;
+                if (!st.open) return;
+                var val = (input.value || '').trim();
+                if (st.lastAppliedFormula && val === st.lastAppliedFormula) return;
+                fetchTranslationsFor(cfg, { fromInputSync: true, preserveSelections: true });
+              }, 450);
+            });
+          }
         }
 
         bindTranslatorFor(SEARCH_SUGGEST_CFG);
         bindTranslatorFor(LINKS_SUGGEST_CFG);
         bindTranslatorFor(TG_SUGGEST_CFG);
-
-        function renderKeywordSuggestions() {
-          renderKeywordSuggestionsFor(SEARCH_SUGGEST_CFG);
-          if (SEARCH_SUGGEST_CFG._trState && SEARCH_SUGGEST_CFG._trState.open) {
-            renderTranslatePanelFor(SEARCH_SUGGEST_CFG);
-          }
-        }
-
-        function renderLinksKeywordSuggestions() {
-          renderKeywordSuggestionsFor(LINKS_SUGGEST_CFG);
-          if (LINKS_SUGGEST_CFG._trState && LINKS_SUGGEST_CFG._trState.open) {
-            renderTranslatePanelFor(LINKS_SUGGEST_CFG);
-          }
-        }
-
-        function renderTgTagSuggestions() {
-          renderKeywordSuggestionsFor(TG_SUGGEST_CFG);
-          if (TG_SUGGEST_CFG._trState && TG_SUGGEST_CFG._trState.open) {
-            renderTranslatePanelFor(TG_SUGGEST_CFG);
-          }
-        }
 
         function getLinksTargetUrls() {
           if (state.batchMode) {
@@ -4124,12 +4278,21 @@
           var author = el('search-author').value.trim().replace(/^@+/, '');
           var lang = buildLangQueryExpr();
           var media = el('search-media').value.trim();
+          var sinceVal = el('search-since') ? el('search-since').value.trim() : '';
+          var untilVal = el('search-until') ? el('search-until').value.trim() : '';
+          var minFavesRaw = el('search-min-faves') ? el('search-min-faves').value.trim() : '';
+          var minFaves = parseInt(minFavesRaw, 10);
           if (kw) parts.push(kw);
           if (author) parts.push('from:' + author);
           if (lang) parts.push(lang);
           if (media) parts.push(media);
           if (media === 'filter:images' && el('search-exclude-videos') && el('search-exclude-videos').checked) {
             parts.push('-filter:videos');
+          }
+          if (sinceVal && !/\bsince:/i.test(kw)) parts.push('since:' + sinceVal);
+          if (untilVal && !/\buntil:/i.test(kw)) parts.push('until:' + untilVal);
+          if (Number.isFinite(minFaves) && minFaves > 0 && !/\bmin_faves:/i.test(kw)) {
+            parts.push('min_faves:' + minFaves);
           }
           if (el('search-exclude-replies').checked) parts.push('-filter:replies');
           if (el('search-exclude-retweets').checked) parts.push('-filter:nativeretweets');
@@ -4183,6 +4346,118 @@
           return fullUrl;
         }
 
+        var AUTO_SYNC_MIN_INTERVAL_MS = 3000;
+
+        function resetTranslateStateFor(cfg) {
+          if (!cfg || !cfg._trState) return;
+          if (cfg._trState.syncTimer) {
+            clearTimeout(cfg._trState.syncTimer);
+            cfg._trState.syncTimer = null;
+          }
+          cfg._trState.open = false;
+          cfg._trState.loading = false;
+          cfg._trState.error = '';
+          cfg._trState.sourceSummary = '';
+          cfg._trState.lastSyncedSourceKey = '';
+          cfg._trState.appliedForeignTokens = {};
+          cfg._trState.selectedLangs = {};
+          cfg._trState.editedTokens = {};
+          cfg._trState.preservedOperators = [];
+          cfg._trState.terms = [];
+          cfg._trState.langConflictNotice = '';
+          cfg._trState.lastAppliedFormula = '';
+          renderTranslatePanelFor(cfg);
+        }
+
+        function loadRecentSearches() {
+          try {
+            var raw = localStorage.getItem('gdl_recent_searches');
+            if (!raw) return [];
+            var arr = JSON.parse(raw);
+            return Array.isArray(arr) ? arr.slice(0, 8) : [];
+          } catch (e) {
+            return [];
+          }
+        }
+
+        function saveRecentSearches() {
+          try {
+            localStorage.setItem('gdl_recent_searches', JSON.stringify(state.recentSearches.slice(0, 8)));
+          } catch (e) {}
+        }
+
+        function renderRecentSearches() {
+          var bar = el('recent-searches-bar');
+          var list = el('recent-searches-list');
+          if (!bar || !list) return;
+          list.innerHTML = '';
+          if (!state.recentSearches || !state.recentSearches.length) {
+            bar.classList.add('hidden');
+            bar.classList.remove('flex');
+            return;
+          }
+          bar.classList.remove('hidden');
+          bar.classList.add('flex');
+          state.recentSearches.forEach(function (item) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className =
+              'px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors max-w-[220px] truncate';
+            btn.textContent = item.label;
+            btn.title = item.query || item.label;
+            btn.addEventListener('click', function () {
+              el('search-keyword').value = item.keyword || '';
+              el('search-author').value = item.author || '';
+              if (el('search-since')) el('search-since').value = item.since || '';
+              if (el('search-until')) el('search-until').value = item.until || '';
+              if (el('search-min-faves')) el('search-min-faves').value = item.minFaves || '';
+              if (item.media !== undefined) el('search-media').value = item.media;
+              if (Array.isArray(item.langs)) setSelectedLangs(item.langs, 'search-lang-opt', 'search-lang-summary');
+              if (item.tab) setRadioValue('search-tab', item.tab);
+              resetTranslateStateFor(SEARCH_SUGGEST_CFG);
+              syncXMediaControlsFromTab();
+              updateSearchPreview();
+              scheduleAutoSearchSync(600);
+            });
+            list.appendChild(btn);
+          });
+        }
+
+        function recordCurrentSearchToRecent() {
+          var q = buildSearchQueryParts();
+          var kw = el('search-keyword').value.trim();
+          var author = el('search-author').value.trim().replace(/^@+/, '');
+          if (!q || (!kw && !author)) return;
+          var entry = {
+            query: q,
+            label: (kw || ('@' + author)).slice(0, 36),
+            keyword: kw,
+            author: author,
+            since: el('search-since') ? el('search-since').value.trim() : '',
+            until: el('search-until') ? el('search-until').value.trim() : '',
+            minFaves: el('search-min-faves') ? el('search-min-faves').value.trim() : '',
+            media: el('search-media').value,
+            langs: getSelectedLangs('search-lang-opt'),
+            tab: getSearchTab(),
+          };
+          state.recentSearches = [entry].concat(
+            (state.recentSearches || []).filter(function (x) {
+              return x.query !== entry.query;
+            })
+          ).slice(0, 8);
+          saveRecentSearches();
+          renderRecentSearches();
+        }
+
+        state.recentSearches = loadRecentSearches();
+        if (el('btn-clear-recent-searches')) {
+          el('btn-clear-recent-searches').addEventListener('click', function () {
+            state.recentSearches = [];
+            saveRecentSearches();
+            renderRecentSearches();
+          });
+        }
+
         async function syncSearchToXNow(forceNavigate) {
           if (state.searchSyncTimer) {
             clearTimeout(state.searchSyncTimer);
@@ -4193,8 +4468,26 @@
             updateSearchSyncStatus('搜索条件为空，暂不同步右侧 X。', 'muted');
             return;
           }
+          if (forceNavigate) {
+            recordCurrentSearchToRecent();
+          }
           if (!forceNavigate && targetUrl === state.lastAutoSyncedUrl) {
             return;
+          }
+          if (!forceNavigate) {
+            var elapsed = Date.now() - (state.lastAutoSyncDispatchedAt || 0);
+            if (elapsed < AUTO_SYNC_MIN_INTERVAL_MS) {
+              var waitMs = AUTO_SYNC_MIN_INTERVAL_MS - elapsed + 100;
+              updateSearchSyncStatus('防频刷保护：' + (waitMs / 1000).toFixed(1) + ' 秒后平滑同步右侧 X...', 'active');
+              state.searchSyncTimer = setTimeout(function () {
+                state.searchSyncTimer = null;
+                syncSearchToXNow(false);
+              }, waitMs);
+              return;
+            }
+          }
+          if (!forceNavigate) {
+            state.lastAutoSyncDispatchedAt = Date.now();
           }
           var res = await openInXBrowser(targetUrl, {
             autoTriggered: !forceNavigate,
@@ -4203,7 +4496,11 @@
           if (res && res.ok) {
             state.lastAutoSyncedUrl = targetUrl;
             var ts = new Date().toTimeString().slice(0, 8);
-            updateSearchSyncStatus('已于 ' + ts + ' 自动同步搜索至右侧 X。', 'success');
+            if (res.queued) {
+              updateSearchSyncStatus('右侧 X 正在加载，已合并最新条件并将在完成后切换 (' + ts + ')。', 'active');
+            } else {
+              updateSearchSyncStatus('已于 ' + ts + ' 同步搜索至右侧 X。', 'success');
+            }
           } else if (res && res.reason === 'NO_BRIDGE') {
             updateSearchSyncStatus('未检测到 X 联动通道：请安装「拆分视图插件」或点击「在右侧 X 打开」。', 'warn');
           }
@@ -4228,13 +4525,17 @@
           if (state.searchSyncTimer) {
             clearTimeout(state.searchSyncTimer);
           }
-          if (delayMs >= 400) {
-            updateSearchSyncStatus('链接已更新，停顿 0.8 秒后自动同步右侧 X...', 'active');
-          }
+          var elapsed = Date.now() - (state.lastAutoSyncDispatchedAt || 0);
+          var minWait = elapsed < AUTO_SYNC_MIN_INTERVAL_MS ? AUTO_SYNC_MIN_INTERVAL_MS - elapsed + 100 : 0;
+          var effectiveDelay = Math.max(Number(delayMs) || 900, minWait);
+          updateSearchSyncStatus(
+            '条件已更新，将在 ' + (effectiveDelay / 1000).toFixed(1) + ' 秒后平滑同步右侧 X...',
+            'active'
+          );
           state.searchSyncTimer = setTimeout(function () {
             state.searchSyncTimer = null;
             syncSearchToXNow(false);
-          }, delayMs);
+          }, effectiveDelay);
         }
 
         try {
@@ -4258,14 +4559,13 @@
             }
             updateSearchSyncStatus('已暂停自动联动：可随时点击「在右侧 X 打开」手动跳转。', 'muted');
           } else {
-            updateSearchSyncStatus('已开启实时联动：条件变化后将自动在右侧 X 搜索。', 'active');
+            updateSearchSyncStatus('已开启实时联动：条件变化后将平滑同步右侧 X。', 'active');
             syncSearchToXNow(false);
           }
         });
 
         el('search-keyword').addEventListener('input', function () {
-          renderKeywordSuggestions();
-          scheduleAutoSearchSync(800);
+          scheduleAutoSearchSync(1200);
         });
         el('search-keyword').addEventListener('keydown', function (e) {
           if (e.key === 'Enter') {
@@ -4273,9 +4573,46 @@
             syncSearchToXNow(true);
           }
         });
+        el('btn-clear-search-kw').addEventListener('click', function () {
+          el('search-keyword').value = '';
+          el('opt-keyword-or').checked = false;
+          resetTranslateStateFor(SEARCH_SUGGEST_CFG);
+          scheduleAutoSearchSync(900);
+          el('search-keyword').focus();
+        });
+        el('btn-reset-search-filters').addEventListener('click', function () {
+          el('search-keyword').value = '';
+          el('search-author').value = '';
+          if (el('search-since')) el('search-since').value = '';
+          if (el('search-until')) el('search-until').value = '';
+          if (el('search-min-faves')) el('search-min-faves').value = '';
+          el('opt-keyword-or').checked = false;
+          setSelectedLangs([], 'search-lang-opt', 'search-lang-summary');
+          el('search-media').value = 'filter:images';
+          el('search-exclude-videos').checked = false;
+          el('search-exclude-replies').checked = true;
+          el('search-exclude-retweets').checked = true;
+          setRadioValue('search-tab', 'live');
+          resetTranslateStateFor(SEARCH_SUGGEST_CFG);
+          syncXMediaControlsFromTab();
+          updateSearchPreview();
+          scheduleAutoSearchSync(900);
+        });
+
+        ['search-since', 'search-until', 'search-min-faves'].forEach(function (id) {
+          var node = el(id);
+          if (node) {
+            node.addEventListener('change', function () {
+              scheduleAutoSearchSync(900);
+            });
+            node.addEventListener('input', function () {
+              scheduleAutoSearchSync(1200);
+            });
+          }
+        });
 
         el('search-author').addEventListener('input', function () {
-          scheduleAutoSearchSync(800);
+          scheduleAutoSearchSync(1200);
         });
         el('search-author').addEventListener('keydown', function (e) {
           if (e.key === 'Enter') {
@@ -4291,7 +4628,7 @@
         document.querySelectorAll('input[name="search-lang-opt"]').forEach(function (cb) {
           cb.addEventListener('change', function () {
             updateLangSummary('search-lang-opt', 'search-lang-summary');
-            scheduleAutoSearchSync(120);
+            scheduleAutoSearchSync(900);
           });
         });
 
@@ -4356,7 +4693,7 @@
               el('search-media').value = 'filter:media';
             }
             updateSearchMediaNote();
-            scheduleAutoSearchSync(120);
+            scheduleAutoSearchSync(900);
           }
         }
 
@@ -4381,6 +4718,7 @@
           btn.addEventListener('click', function () {
             el('adv-range').value = btn.getAttribute('data-range') || '';
             updateXLimitChipUI();
+            if (typeof saveNonSensitivePrefs === 'function') saveNonSensitivePrefs();
           });
         });
 
@@ -4408,7 +4746,7 @@
           el(id).addEventListener('change', function () {
             if (id === 'search-media') syncXMediaControlsFromTab();
             else if (id === 'search-exclude-videos') updateSearchMediaNote();
-            scheduleAutoSearchSync(120);
+            scheduleAutoSearchSync(900);
           });
         });
 
@@ -4426,13 +4764,19 @@
               localStorage.setItem('gdl_x_search_tab', chosen);
             } catch (e) {}
             updateSearchPreview();
-            scheduleAutoSearchSync(120);
+            scheduleAutoSearchSync(900);
           });
         });
 
         el('links-keyword').addEventListener('input', function () {
-          renderLinksKeywordSuggestions();
           updateLinksPreview();
+        });
+        el('btn-clear-links-kw').addEventListener('click', function () {
+          el('links-keyword').value = '';
+          el('links-opt-keyword-or').checked = false;
+          resetTranslateStateFor(LINKS_SUGGEST_CFG);
+          updateLinksPreview();
+          el('links-keyword').focus();
         });
         el('links-opt-keyword-or').addEventListener('change', function () {
           reformatKeywordTokensByOrModeFor(LINKS_SUGGEST_CFG);
@@ -4456,12 +4800,12 @@
         el('btn-reset-links-filters').addEventListener('click', function () {
           el('links-keyword').value = '';
           el('links-opt-keyword-or').checked = false;
+          resetTranslateStateFor(LINKS_SUGGEST_CFG);
           setSelectedLangs([], 'links-lang-opt', 'links-lang-summary');
           el('links-media').value = '';
           el('links-exclude-replies').checked = false;
           el('links-exclude-retweets').checked = false;
           syncXMediaControlsFromTab();
-          renderLinksKeywordSuggestions();
           updateLinksPreview();
         });
 
@@ -4524,10 +4868,95 @@
         }
 
         el('input-single-url').addEventListener('input', updateLinksPreview);
+        if (el('btn-clear-single-url')) {
+          el('btn-clear-single-url').addEventListener('click', function () {
+            el('input-single-url').value = '';
+            updateLinksPreview();
+            el('input-single-url').focus();
+          });
+        }
         el('input-batch-urls').addEventListener('input', function () {
           renderBatchLinksPreview();
           updateLinksPreview();
         });
+
+        if (el('btn-import-batch-txt') && el('input-batch-txt-file')) {
+          el('btn-import-batch-txt').addEventListener('click', function () {
+            el('input-batch-txt-file').click();
+          });
+          el('input-batch-txt-file').addEventListener('change', function (e) {
+            var file = e.target.files && e.target.files[0];
+            if (!file) return;
+            var reader = new FileReader();
+            reader.onload = function () {
+              var text = String(reader.result || '');
+              var incoming = text
+                .split(/\r?\n/)
+                .map(function (s) {
+                  return s.trim();
+                })
+                .filter(function (s) {
+                  return s && !s.startsWith('#');
+                });
+              var existing = el('input-batch-urls')
+                .value.split(/\r?\n/)
+                .map(function (s) {
+                  return s.trim();
+                })
+                .filter(Boolean);
+              var seen = {};
+              var merged = [];
+              existing.concat(incoming).forEach(function (u) {
+                if (!seen[u]) {
+                  seen[u] = true;
+                  merged.push(u);
+                }
+              });
+              el('input-batch-urls').value = merged.join('\n');
+              renderBatchLinksPreview();
+              updateLinksPreview();
+              appendLocalLog('已从 ' + file.name + ' 导入并合并，当前共 ' + merged.length + ' 条链接。', 'info');
+              el('input-batch-txt-file').value = '';
+            };
+            reader.readAsText(file, 'utf-8');
+          });
+        }
+
+        if (el('btn-dedupe-batch-urls')) {
+          el('btn-dedupe-batch-urls').addEventListener('click', function () {
+            var lines = el('input-batch-urls')
+              .value.split(/\r?\n/)
+              .map(function (s) {
+                return s.trim();
+              })
+              .filter(Boolean);
+            var seen = {};
+            var deduped = [];
+            lines.forEach(function (u) {
+              if (!seen[u]) {
+                seen[u] = true;
+                deduped.push(u);
+              }
+            });
+            var removed = lines.length - deduped.length;
+            el('input-batch-urls').value = deduped.join('\n');
+            renderBatchLinksPreview();
+            updateLinksPreview();
+            appendLocalLog(
+              removed > 0 ? '已移除 ' + removed + ' 条重复链接，剩余 ' + deduped.length + ' 条。' : '当前链接列表中无重复项。',
+              'info'
+            );
+          });
+        }
+
+        if (el('btn-clear-batch-urls')) {
+          el('btn-clear-batch-urls').addEventListener('click', function () {
+            el('input-batch-urls').value = '';
+            renderBatchLinksPreview();
+            updateLinksPreview();
+            el('input-batch-urls').focus();
+          });
+        }
 
         // ---------------- Step 2: Folder, Caption, Advanced ----------------
         function setRadioValue(name, val) {
@@ -4557,6 +4986,34 @@
         el('tg-filename-select').addEventListener('change', function () {
           var isCustom = el('tg-filename-select').value === 'custom';
           el('tg-wrap-custom-filename').classList.toggle('hidden', !isCustom);
+        });
+
+        el('btn-pick-folder').addEventListener('click', async function () {
+          var dir = el('input-output-dir').value.trim() || './downloads';
+          if (!state.backendAvailable) {
+            appendLocalLog('未连接到本地后端服务，请手动输入保存目录路径。', 'warn');
+            return;
+          }
+          var pickBtn = el('btn-pick-folder');
+          pickBtn.disabled = true;
+          try {
+            var res = await apiJson('/api/pick-folder', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ initial_dir: dir }),
+            });
+            if (res && res.ok && !res.cancelled && res.path) {
+              el('input-output-dir').value = res.path;
+              if (typeof saveNonSensitivePrefs === 'function') saveNonSensitivePrefs();
+              appendLocalLog('已选择保存目录：' + res.path, 'success');
+            } else if (res && res.unsupported) {
+              appendLocalLog(res.detail || '当前系统环境不支持图形化目录选择器，请手动输入路径。', 'warn');
+            }
+          } catch (err) {
+            appendLocalLog(formatApiError(err, '选择保存目录失败'), 'error');
+          } finally {
+            pickBtn.disabled = false;
+          }
         });
 
         el('btn-open-folder').addEventListener('click', async function () {
@@ -4606,7 +5063,6 @@
 
           // X-only vs Telegram-only sections
           el('x-health-section').classList.toggle('hidden', isTg);
-          el('x-presets-section').classList.toggle('hidden', isTg);
           el('x-step1-section').classList.toggle('hidden', isTg);
           el('x-advanced-wrapper').classList.toggle('hidden', isTg);
 
@@ -5296,6 +5752,13 @@
           setTgSourceMode('link');
         });
         el('tg-dialog-search').addEventListener('input', renderTgDialogs);
+        if (el('btn-clear-tg-dialog-search')) {
+          el('btn-clear-tg-dialog-search').addEventListener('click', function () {
+            el('tg-dialog-search').value = '';
+            renderTgDialogs();
+            el('tg-dialog-search').focus();
+          });
+        }
         el('tg-dialog-type-filter').addEventListener('change', function () {
           renderTgDialogs();
           updateTgPreview();
@@ -5312,8 +5775,14 @@
           renderTgDialogs();
         });
         el('tg-chat-link').addEventListener('input', updateTgPreview);
+        if (el('btn-clear-tg-chat-link')) {
+          el('btn-clear-tg-chat-link').addEventListener('click', function () {
+            el('tg-chat-link').value = '';
+            updateTgPreview();
+            el('tg-chat-link').focus();
+          });
+        }
         el('tg-tags-input').addEventListener('input', function () {
-          renderTgTagSuggestions();
           updateTgPreview();
         });
         el('tg-opt-tag-or').addEventListener('change', function () {
@@ -5324,7 +5793,8 @@
         el('tg-message-limit').addEventListener('change', updateTgPreview);
         el('btn-tg-clear-tags').addEventListener('click', function () {
           el('tg-tags-input').value = '';
-          renderTgTagSuggestions();
+          el('tg-opt-tag-or').checked = false;
+          resetTranslateStateFor(TG_SUGGEST_CFG);
           updateTgPreview();
         });
 
@@ -5336,8 +5806,296 @@
           return (n / (1024 * 1024)).toFixed(2) + ' MB';
         }
 
+        var dlBrowserState = {
+          files: [],
+          filteredFiles: [],
+          dir: './downloads',
+          kind: 'all',
+          selectedRelPath: '',
+          deleteConfirmPath: '',
+          deleteConfirmTimer: null,
+        };
+
+        function stepDownloadPreview(delta) {
+          var list = dlBrowserState.filteredFiles || [];
+          if (!list.length) return;
+          var idx = list.findIndex(function (x) {
+            return x.relPath === dlBrowserState.selectedRelPath;
+          });
+          var nextIdx = idx === -1 ? 0 : idx + delta;
+          if (nextIdx < 0 || nextIdx >= list.length) return;
+          previewDownloadedFile(list[nextIdx]);
+          renderDownloadsFileList();
+        }
+
+        async function previewDownloadedFile(f) {
+          dlBrowserState.selectedRelPath = f.relPath;
+          var pane = el('downloads-preview-pane');
+          if (!pane) return;
+          pane.innerHTML = '';
+
+          var dirParam = encodeURIComponent(dlBrowserState.dir || './downloads');
+          var pathParam = encodeURIComponent(f.relPath);
+          var rawUrl = '/api/downloads/file?path=' + pathParam + '&dir=' + dirParam + '&inline=1';
+
+          var list = dlBrowserState.filteredFiles || [];
+          var curIdx = list.findIndex(function (x) {
+            return x.relPath === f.relPath;
+          });
+
+          var header = document.createElement('div');
+          header.className = 'w-full flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-200/70 dark:border-slate-800 text-left';
+          var title = document.createElement('span');
+          title.className = 'font-mono text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate min-w-0 flex-1';
+          title.textContent = (curIdx >= 0 ? '[' + (curIdx + 1) + '/' + list.length + '] ' : '') + (f.name || f.relPath);
+          title.title = f.relPath;
+
+          var navGroup = document.createElement('div');
+          navGroup.className = 'flex items-center gap-1 shrink-0';
+          var prevBtn = document.createElement('button');
+          prevBtn.type = 'button';
+          prevBtn.textContent = '← 上一个';
+          prevBtn.disabled = curIdx <= 0;
+          prevBtn.className =
+            'px-2 py-0.5 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';
+          prevBtn.addEventListener('click', function () {
+            stepDownloadPreview(-1);
+          });
+
+          var nextBtn = document.createElement('button');
+          nextBtn.type = 'button';
+          nextBtn.textContent = '下一个 →';
+          nextBtn.disabled = curIdx === -1 || curIdx >= list.length - 1;
+          nextBtn.className =
+            'px-2 py-0.5 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';
+          nextBtn.addEventListener('click', function () {
+            stepDownloadPreview(1);
+          });
+
+          navGroup.appendChild(prevBtn);
+          navGroup.appendChild(nextBtn);
+          header.appendChild(title);
+          header.appendChild(navGroup);
+          pane.appendChild(header);
+
+          if (f.kind === 'image') {
+            var img = document.createElement('img');
+            img.src = rawUrl;
+            img.alt = f.name || 'image preview';
+            img.className = 'max-h-72 max-w-full rounded-lg object-contain mx-auto';
+            pane.appendChild(img);
+            return;
+          }
+          if (f.kind === 'video') {
+            var video = document.createElement('video');
+            video.src = rawUrl;
+            video.controls = true;
+            video.preload = 'metadata';
+            video.className = 'max-h-72 w-full rounded-lg bg-black mx-auto';
+            pane.appendChild(video);
+            return;
+          }
+          if (f.kind === 'text' || f.kind === 'json') {
+            var preLoading = document.createElement('div');
+            preLoading.className = 'text-xs text-slate-400 py-6';
+            preLoading.textContent = '正在读取文本预览...';
+            pane.appendChild(preLoading);
+            try {
+              var pRes = await apiJson('/api/downloads/preview?path=' + pathParam + '&dir=' + dirParam);
+              pane.removeChild(preLoading);
+              var pre = document.createElement('pre');
+              pre.className = 'w-full text-left text-[11px] font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-all bg-white dark:bg-slate-900 rounded-lg p-2.5 border border-slate-200/70 dark:border-slate-800 max-h-72 overflow-y-auto';
+              pre.textContent = (pRes && pRes.content) ? pRes.content : '（空文件）';
+              pane.appendChild(pre);
+              if (pRes && pRes.truncated) {
+                var truncHint = document.createElement('div');
+                truncHint.className = 'mt-1.5 text-[11px] text-amber-600 dark:text-amber-400';
+                truncHint.textContent = '文件较大，仅展示前 64 KB 内容，点击左侧「下载」可查看完整文件。';
+                pane.appendChild(truncHint);
+              }
+            } catch (err) {
+              preLoading.textContent = formatApiError(err, '预览失败');
+            }
+            return;
+          }
+          var unsupported = document.createElement('div');
+          unsupported.className = 'py-8 text-xs text-slate-500 dark:text-slate-400';
+          unsupported.textContent = '此文件类型暂不支持在线预览，请点击左侧「定位」或「下载」查看。';
+          pane.appendChild(unsupported);
+        }
+
+        function renderDownloadsFileList() {
+          var box = el('downloads-file-list');
+          if (!box) return;
+          box.innerHTML = '';
+
+          var q = (el('downloads-search-input') ? el('downloads-search-input').value : '').trim().toLowerCase();
+          var kindFilter = dlBrowserState.kind || 'all';
+          var filtered = (dlBrowserState.files || []).filter(function (f) {
+            if (kindFilter !== 'all' && f.kind !== kindFilter) return false;
+            if (!q) return true;
+            return (f.relPath || f.name || '').toLowerCase().indexOf(q) !== -1;
+          });
+          dlBrowserState.filteredFiles = filtered;
+
+          if (el('downloads-count-label')) {
+            el('downloads-count-label').textContent = String(filtered.length);
+          }
+
+          if (!filtered.length) {
+            var empty = document.createElement('div');
+            empty.className = 'p-6 text-center text-xs text-slate-500 dark:text-slate-400';
+            empty.textContent = dlBrowserState.files.length
+              ? '没有匹配当前筛选条件的文件。'
+              : '当前保存目录下暂无文件。完成下载任务后，所有媒体和文案文件都会展示在这里。';
+            box.appendChild(empty);
+            return;
+          }
+
+          var kindLabels = { image: '照片', video: '视频', text: '文案', json: 'JSON', other: '文件' };
+          var dirParam = encodeURIComponent(dlBrowserState.dir || './downloads');
+
+          filtered.forEach(function (f) {
+            var isSelected = dlBrowserState.selectedRelPath === f.relPath;
+            var row = document.createElement('div');
+            row.className = isSelected
+              ? 'px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs bg-blue-50/80 dark:bg-blue-950/40 cursor-pointer'
+              : 'px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-slate-100/70 dark:hover:bg-slate-900/60 cursor-pointer';
+            row.addEventListener('click', function () {
+              previewDownloadedFile(f);
+              renderDownloadsFileList();
+            });
+
+            var info = document.createElement('div');
+            info.className = 'min-w-0 flex-1 flex items-center gap-2';
+
+            var badge = document.createElement('span');
+            badge.className =
+              'px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0';
+            badge.textContent = kindLabels[f.kind] || '文件';
+
+            var pathSpan = document.createElement('span');
+            pathSpan.className = 'font-mono text-slate-800 dark:text-slate-200 truncate';
+            pathSpan.textContent = f.relPath || f.name;
+            pathSpan.title = f.relPath || f.name;
+
+            info.appendChild(badge);
+            info.appendChild(pathSpan);
+
+            var right = document.createElement('div');
+            right.className = 'flex items-center gap-1.5 shrink-0';
+
+            var sizeSpan = document.createElement('span');
+            sizeSpan.className = 'font-mono tabular-nums text-slate-500 dark:text-slate-400 mr-1';
+            sizeSpan.textContent = formatBytes(f.size);
+
+            var revealBtn = document.createElement('button');
+            revealBtn.type = 'button';
+            revealBtn.title = '在本地文件管理器中定位该文件';
+            revealBtn.className =
+              'px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 font-medium whitespace-nowrap';
+            revealBtn.textContent = '定位';
+            revealBtn.addEventListener('click', async function (e) {
+              e.stopPropagation();
+              try {
+                var revRes = await apiJson('/api/downloads/reveal', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ path: f.relPath, dir: dlBrowserState.dir }),
+                });
+                if (revRes && !revRes.opened && revRes.message) {
+                  appendLocalLog(revRes.message, 'warn');
+                }
+              } catch (err) {
+                appendLocalLog(formatApiError(err, '定位文件失败'), 'warn');
+              }
+            });
+
+            var dlLink = document.createElement('a');
+            dlLink.href = '/api/downloads/file?path=' + encodeURIComponent(f.relPath) + '&dir=' + dirParam;
+            dlLink.setAttribute('download', f.name || 'download');
+            dlLink.className =
+              'px-2 py-1 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 font-medium whitespace-nowrap';
+            dlLink.textContent = '下载';
+            dlLink.addEventListener('click', function (e) {
+              e.stopPropagation();
+            });
+
+            var isConfirmingDel = dlBrowserState.deleteConfirmPath === f.relPath;
+            var delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.title = isConfirmingDel ? '再次点击确认删除该文件' : '从本地目录删除该文件';
+            delBtn.className = isConfirmingDel
+              ? 'px-2 py-1 rounded-lg border border-rose-500 bg-rose-600 text-white font-medium whitespace-nowrap'
+              : 'px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800/80 bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-medium whitespace-nowrap';
+            delBtn.textContent = isConfirmingDel ? '确认?' : '删除';
+            delBtn.addEventListener('click', async function (e) {
+              e.stopPropagation();
+              if (dlBrowserState.deleteConfirmPath !== f.relPath) {
+                dlBrowserState.deleteConfirmPath = f.relPath;
+                if (dlBrowserState.deleteConfirmTimer) clearTimeout(dlBrowserState.deleteConfirmTimer);
+                dlBrowserState.deleteConfirmTimer = setTimeout(function () {
+                  dlBrowserState.deleteConfirmPath = '';
+                  renderDownloadsFileList();
+                }, 3500);
+                renderDownloadsFileList();
+                return;
+              }
+              dlBrowserState.deleteConfirmPath = '';
+              if (dlBrowserState.deleteConfirmTimer) {
+                clearTimeout(dlBrowserState.deleteConfirmTimer);
+                dlBrowserState.deleteConfirmTimer = null;
+              }
+              delBtn.disabled = true;
+              delBtn.textContent = '...';
+              try {
+                await apiJson('/api/downloads/delete', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ path: f.relPath, dir: dlBrowserState.dir }),
+                });
+                dlBrowserState.files = dlBrowserState.files.filter(function (item) {
+                  return item.relPath !== f.relPath;
+                });
+                if (dlBrowserState.selectedRelPath === f.relPath) {
+                  dlBrowserState.selectedRelPath = '';
+                  if (el('downloads-preview-pane')) {
+                    el('downloads-preview-pane').textContent = '文件已删除，点击左侧其他文件即可预览';
+                  }
+                }
+                renderDownloadsFileList();
+                appendLocalLog('已删除本地文件：' + (f.relPath || f.name), 'info');
+              } catch (err) {
+                appendLocalLog(formatApiError(err, '删除文件失败'), 'warn');
+                renderDownloadsFileList();
+              }
+            });
+
+            right.appendChild(sizeSpan);
+            right.appendChild(revealBtn);
+            right.appendChild(dlLink);
+            right.appendChild(delBtn);
+
+            row.appendChild(info);
+            row.appendChild(right);
+            box.appendChild(row);
+          });
+        }
+
         async function loadDownloadedFiles() {
           var box = el('downloads-file-list');
+          var dirVal = (el('input-output-dir') ? el('input-output-dir').value : '').trim() || './downloads';
+          dlBrowserState.dir = dirVal;
+          dlBrowserState.selectedRelPath = '';
+          dlBrowserState.deleteConfirmPath = '';
+
+          if (el('downloads-current-dir')) {
+            el('downloads-current-dir').textContent = '目录：' + dirVal + '（按修改时间倒序，点击任意项可预览或定位）';
+          }
+          if (el('downloads-preview-pane')) {
+            el('downloads-preview-pane').textContent = '点击左侧任意文件即可在此预览内容（支持键盘 ← / → 切换）';
+          }
+
           box.innerHTML = '';
           var loading = document.createElement('div');
           loading.className = 'p-6 text-center text-xs text-slate-500 dark:text-slate-400';
@@ -5345,58 +6103,13 @@
           box.appendChild(loading);
 
           try {
-            var res = await apiJson('/api/downloads/list');
-            var files = Array.isArray(res.files) ? res.files : [];
-            box.innerHTML = '';
-            if (!files.length) {
-              var empty = document.createElement('div');
-              empty.className = 'p-6 text-center text-xs text-slate-500 dark:text-slate-400';
-              empty.textContent = '当前下载区暂无文件。完成下载任务后，所有媒体和文案文件都会展示在这里。';
-              box.appendChild(empty);
-              return;
+            var res = await apiJson('/api/downloads/list?dir=' + encodeURIComponent(dirVal));
+            dlBrowserState.files = Array.isArray(res.files) ? res.files : [];
+            var resolvedRoot = (res && (res.root || res.dir)) || '';
+            if (resolvedRoot && el('downloads-current-dir')) {
+              el('downloads-current-dir').textContent = '目录：' + resolvedRoot;
             }
-            var kindLabels = { image: '照片', video: '视频', text: '文案', json: 'JSON', other: '文件' };
-            files.forEach(function (f) {
-              var row = document.createElement('div');
-              row.className = 'px-4 py-2.5 flex items-center justify-between gap-3 text-xs';
-
-              var info = document.createElement('div');
-              info.className = 'min-w-0 flex-1 flex items-center gap-2';
-
-              var badge = document.createElement('span');
-              badge.className =
-                'px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0';
-              badge.textContent = kindLabels[f.kind] || '文件';
-
-              var pathSpan = document.createElement('span');
-              pathSpan.className = 'font-mono text-slate-800 dark:text-slate-200 truncate';
-              pathSpan.textContent = f.relPath || f.name;
-              pathSpan.title = f.relPath || f.name;
-
-              info.appendChild(badge);
-              info.appendChild(pathSpan);
-
-              var right = document.createElement('div');
-              right.className = 'flex items-center gap-3 shrink-0';
-
-              var sizeSpan = document.createElement('span');
-              sizeSpan.className = 'font-mono tabular-nums text-slate-500 dark:text-slate-400';
-              sizeSpan.textContent = formatBytes(f.size);
-
-              var dlLink = document.createElement('a');
-              dlLink.href = '/api/downloads/file?path=' + encodeURIComponent(f.relPath);
-              dlLink.setAttribute('download', f.name || 'download');
-              dlLink.className =
-                'px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 font-medium whitespace-nowrap';
-              dlLink.textContent = '下载';
-
-              right.appendChild(sizeSpan);
-              right.appendChild(dlLink);
-
-              row.appendChild(info);
-              row.appendChild(right);
-              box.appendChild(row);
-            });
+            renderDownloadsFileList();
           } catch (err) {
             box.innerHTML = '';
             var errDiv = document.createElement('div');
@@ -5416,9 +6129,40 @@
 
         el('btn-view-downloads').addEventListener('click', openDownloadsModal);
         el('btn-refresh-downloads').addEventListener('click', loadDownloadedFiles);
+        if (el('btn-downloads-open-dir')) {
+          el('btn-downloads-open-dir').addEventListener('click', async function () {
+            try {
+              var res = await apiJson('/api/open-folder', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ dir: dlBrowserState.dir || './downloads' }),
+              });
+              if (res && !res.opened && res.message) {
+                appendLocalLog(res.message, 'warn');
+              }
+            } catch (err) {
+              appendLocalLog(formatApiError(err, '打开本地目录失败'), 'warn');
+            }
+          });
+        }
         el('btn-close-downloads').addEventListener('click', closeDownloadsModal);
         el('downloads-modal').addEventListener('click', function (e) {
           if (e.target === el('downloads-modal')) closeDownloadsModal();
+        });
+        if (el('downloads-search-input')) {
+          el('downloads-search-input').addEventListener('input', renderDownloadsFileList);
+        }
+        document.querySelectorAll('.dl-filter-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            dlBrowserState.kind = btn.getAttribute('data-dl-kind') || 'all';
+            document.querySelectorAll('.dl-filter-btn').forEach(function (b) {
+              var active = b === btn;
+              b.className = active
+                ? 'dl-filter-btn px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap'
+                : 'dl-filter-btn px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-400 whitespace-nowrap';
+            });
+            renderDownloadsFileList();
+          });
         });
 
         // ---------------- Global Deduplication Ledger Modal ----------------
@@ -5652,62 +6396,6 @@
           }
         });
 
-        // ---------------- Quick Presets ----------------
-        function applyPreset(presetKey) {
-          document.querySelectorAll('.preset-btn').forEach(function (btn) {
-            var active = btn.getAttribute('data-preset') === presetKey;
-            btn.classList.toggle('border-blue-500', active);
-            btn.classList.toggle('text-blue-600', active);
-            btn.classList.toggle('dark:text-blue-400', active);
-          });
-
-          if (presetKey === 'zh_beta') {
-            setMode('search');
-            el('search-keyword').value = '#beta';
-            el('search-author').value = '';
-            setSelectedLangs(['lang:zh']);
-            el('search-media').value = 'filter:images';
-            el('search-exclude-videos').checked = false;
-            el('search-exclude-replies').checked = true;
-            el('search-exclude-retweets').checked = true;
-            setRadioValue('folder_mode', 'flat');
-            setRadioValue('caption_mode', 'txt');
-            el('opt-use-archive').checked = true;
-            syncXMediaControlsFromTab();
-            renderKeywordSuggestions();
-            updateSearchPreview();
-            if (state.autoSyncSearch) syncSearchToXNow(false);
-          } else if (presetKey === 'author_archive') {
-            setMode('links');
-            setBatchMode(false);
-            setRadioValue('folder_mode', 'author');
-            setRadioValue('caption_mode', 'txt');
-            el('opt-use-archive').checked = true;
-            el('links-media').value = 'filter:images';
-            syncXMediaControlsFromTab();
-            updateLinksPreview();
-            el('input-single-url').focus();
-            if (el('input-single-url').value.trim()) {
-              el('input-single-url').select();
-            }
-          } else if (presetKey === 'video_batch') {
-            setMode('search');
-            el('search-media').value = 'filter:videos';
-            el('search-exclude-videos').checked = false;
-            el('search-exclude-replies').checked = true;
-            el('search-exclude-retweets').checked = true;
-            syncXMediaControlsFromTab();
-            updateSearchPreview();
-            if (state.autoSyncSearch) syncSearchToXNow(false);
-          }
-        }
-
-        document.querySelectorAll('.preset-btn').forEach(function (btn) {
-          btn.addEventListener('click', function () {
-            applyPreset(btn.getAttribute('data-preset'));
-          });
-        });
-
         // ---------------- Step 3: Execution & Logs ----------------
         function collectPayload(simulate) {
           var urls = [];
@@ -5738,6 +6426,9 @@
             lang: buildLangQueryExpr(),
             langs: getSelectedLangs('search-lang-opt'),
             media_filter: el('search-media').value,
+            since_date: el('search-since') ? el('search-since').value.trim() : '',
+            until_date: el('search-until') ? el('search-until').value.trim() : '',
+            min_faves: el('search-min-faves') ? (parseInt(el('search-min-faves').value.trim(), 10) || 0) : 0,
             search_tab: getSearchTab(),
             exclude_replies: el('search-exclude-replies').checked,
             exclude_retweets: el('search-exclude-retweets').checked,
@@ -5941,19 +6632,53 @@
           renderCapturedLinksBar();
         });
 
+        function rowMatchesLogFilter(level) {
+          var f = state.logFilter || 'all';
+          if (f === 'success') return level === 'success' || level === 'simulate';
+          if (f === 'issues') return level === 'warn' || level === 'error';
+          return true;
+        }
+
+        function applyLogFilter() {
+          var consoleBox = el('log-console');
+          if (!consoleBox) return;
+          Array.prototype.forEach.call(consoleBox.children, function (row) {
+            var lv = row.getAttribute('data-log-level') || 'info';
+            row.classList.toggle('hidden', !rowMatchesLogFilter(lv));
+          });
+          document.querySelectorAll('.log-filter-btn').forEach(function (btn) {
+            var active = (btn.getAttribute('data-log-filter') || 'all') === (state.logFilter || 'all');
+            btn.className = active
+              ? 'log-filter-btn px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium shadow-xs whitespace-nowrap'
+              : 'log-filter-btn px-2 py-0.5 rounded-md text-slate-600 dark:text-slate-400 whitespace-nowrap';
+          });
+        }
+
+        document.querySelectorAll('.log-filter-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            state.logFilter = btn.getAttribute('data-log-filter') || 'all';
+            applyLogFilter();
+          });
+        });
+
         function appendLogItems(items) {
           if (!items || !items.length) return;
           var consoleBox = el('log-console');
           items.forEach(function (entry) {
+            var level = entry.level || 'info';
             var row = document.createElement('div');
-            row.className = (LEVEL_CLASSES[entry.level] || LEVEL_CLASSES.info) + ' flex items-start justify-between gap-2 break-all';
+            row.setAttribute('data-log-level', level);
+            row.className =
+              (LEVEL_CLASSES[level] || LEVEL_CLASSES.info) +
+              ' flex items-start justify-between gap-2 break-all' +
+              (rowMatchesLogFilter(level) ? '' : ' hidden');
 
             var textSpan = document.createElement('span');
             textSpan.className = 'min-w-0 flex-1';
             textSpan.textContent = (entry.ts ? '[' + entry.ts + '] ' : '') + entry.text;
             row.appendChild(textSpan);
 
-            if (entry.level !== 'cmd') {
+            if (level !== 'cmd') {
               var links = extractLinksFromText(entry.text);
               if (links.length) {
                 addCapturedLinks(links);
@@ -5981,6 +6706,36 @@
           var now = new Date();
           var ts = now.toTimeString().slice(0, 8);
           appendLogItems([{ ts: ts, level: level || 'info', text: text }]);
+        }
+
+        if (el('btn-copy-logs')) {
+          el('btn-copy-logs').addEventListener('click', async function () {
+            var consoleBox = el('log-console');
+            if (!consoleBox) return;
+            var lines = [];
+            Array.prototype.forEach.call(consoleBox.children, function (row) {
+              if (row.classList.contains('hidden')) return;
+              var span = row.querySelector('span');
+              var txt = span ? span.textContent : row.textContent;
+              if (txt && txt.trim()) lines.push(txt.trim());
+            });
+            if (!lines.length) {
+              appendLocalLog('当前视图中没有可复制的日志内容。', 'warn');
+              return;
+            }
+            try {
+              await navigator.clipboard.writeText(lines.join('\n'));
+              var btn = el('btn-copy-logs');
+              var orig = btn.innerHTML;
+              btn.textContent = '已复制';
+              setTimeout(function () {
+                btn.innerHTML = orig;
+                refreshIcons();
+              }, 1400);
+            } catch (e) {
+              appendLocalLog('复制日志失败，请检查浏览器剪贴板权限。', 'warn');
+            }
+          });
         }
 
         el('btn-clear-logs').addEventListener('click', function () {
@@ -6130,6 +6885,10 @@
             return;
           }
 
+          if (payload.mode === 'search') {
+            recordCurrentSearchToRecent();
+          }
+
           el('log-console').innerHTML = '';
           state.logOffset = 0;
           state.capturedLinks = [];
@@ -6208,14 +6967,97 @@
           }
         });
 
+        // ---------------- Safe Local Preferences Persistence (never stores secrets) ----------------
+        function saveNonSensitivePrefs() {
+          try {
+            var prefs = {
+              output_dir: el('input-output-dir').value.trim(),
+              folder_mode: getRadioValue('folder_mode', 'flat'),
+              caption_mode: getRadioValue('caption_mode', 'txt'),
+              use_archive: el('opt-use-archive').checked,
+              skip_existing_by_name: el('opt-skip-by-name').checked,
+              adv_range: el('adv-range').value.trim(),
+              adv_filename_select: el('adv-filename-select').value,
+              adv_filename_custom: el('adv-filename-custom').value,
+              adv_abort_after: el('adv-abort-after').value,
+              adv_sleep_request: el('adv-sleep-request').value,
+              tg_filename_select: el('tg-filename-select').value,
+              tg_filename_custom: el('tg-filename-custom').value,
+              tg_message_limit: el('tg-message-limit').value,
+              tg_media_type: el('tg-media-type').value,
+              tg_api_id: el('tg-login-api-id').value.trim(),
+              tg_phone: el('tg-login-phone').value.trim(),
+            };
+            localStorage.setItem('gdl_non_secret_prefs', JSON.stringify(prefs));
+          } catch (e) {}
+        }
+
+        function restoreNonSensitivePrefs() {
+          try {
+            var raw = localStorage.getItem('gdl_non_secret_prefs');
+            if (!raw) return;
+            var p = JSON.parse(raw);
+            if (!p || typeof p !== 'object') return;
+            if (typeof p.output_dir === 'string' && p.output_dir.trim()) el('input-output-dir').value = p.output_dir;
+            if (p.folder_mode === 'flat' || p.folder_mode === 'author') setRadioValue('folder_mode', p.folder_mode);
+            if (p.caption_mode === 'txt' || p.caption_mode === 'none' || p.caption_mode === 'json') setRadioValue('caption_mode', p.caption_mode);
+            if (typeof p.use_archive === 'boolean') el('opt-use-archive').checked = p.use_archive;
+            if (typeof p.skip_existing_by_name === 'boolean') el('opt-skip-by-name').checked = p.skip_existing_by_name;
+            if (typeof p.adv_range === 'string') el('adv-range').value = p.adv_range;
+            if (typeof p.adv_filename_select === 'string' && p.adv_filename_select) {
+              el('adv-filename-select').value = p.adv_filename_select;
+              el('wrap-custom-filename').classList.toggle('hidden', p.adv_filename_select !== 'custom');
+            }
+            if (typeof p.adv_filename_custom === 'string') el('adv-filename-custom').value = p.adv_filename_custom;
+            if (typeof p.adv_abort_after === 'string') el('adv-abort-after').value = p.adv_abort_after;
+            if (typeof p.adv_sleep_request === 'string') el('adv-sleep-request').value = p.adv_sleep_request;
+            if (typeof p.tg_filename_select === 'string' && p.tg_filename_select) {
+              el('tg-filename-select').value = p.tg_filename_select;
+              el('tg-wrap-custom-filename').classList.toggle('hidden', p.tg_filename_select !== 'custom');
+            }
+            if (typeof p.tg_filename_custom === 'string') el('tg-filename-custom').value = p.tg_filename_custom;
+            if (typeof p.tg_message_limit === 'string' && p.tg_message_limit) el('tg-message-limit').value = p.tg_message_limit;
+            if (typeof p.tg_media_type === 'string' && p.tg_media_type) el('tg-media-type').value = p.tg_media_type;
+            if (typeof p.tg_api_id === 'string') el('tg-login-api-id').value = p.tg_api_id;
+            if (typeof p.tg_phone === 'string') el('tg-login-phone').value = p.tg_phone;
+          } catch (e) {}
+        }
+
+        [
+          'input-output-dir',
+          'opt-use-archive',
+          'opt-skip-by-name',
+          'adv-range',
+          'adv-filename-select',
+          'adv-filename-custom',
+          'adv-abort-after',
+          'adv-sleep-request',
+          'tg-filename-select',
+          'tg-filename-custom',
+          'tg-message-limit',
+          'tg-media-type',
+          'tg-login-api-id',
+          'tg-login-phone',
+        ].forEach(function (id) {
+          var node = el(id);
+          if (node) {
+            node.addEventListener('change', saveNonSensitivePrefs);
+            if (node.tagName === 'INPUT' && node.type !== 'checkbox') {
+              node.addEventListener('input', saveNonSensitivePrefs);
+            }
+          }
+        });
+        document.querySelectorAll('input[name="folder_mode"], input[name="caption_mode"]').forEach(function (rb) {
+          rb.addEventListener('change', saveNonSensitivePrefs);
+        });
+
         // Initial setup
+        restoreNonSensitivePrefs();
+        renderRecentSearches();
         updateLangSummary('search-lang-opt', 'search-lang-summary');
         updateLangSummary('links-lang-opt', 'links-lang-summary');
         syncXMediaControlsFromTab();
         updateXLimitChipUI();
-        renderKeywordSuggestions();
-        renderLinksKeywordSuggestions();
-        renderTgTagSuggestions();
         renderTgDialogs();
         updateTgPreview();
         updateLinksPreview();
@@ -6240,6 +7082,20 @@
             closeTgLoginModal();
             closeDownloadsModal();
             closeHistoryModal();
+            return;
+          }
+          var dlModal = el('downloads-modal');
+          if (dlModal && !dlModal.classList.contains('hidden')) {
+            var tag = (document.activeElement && document.activeElement.tagName) || '';
+            if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                stepDownloadPreview(-1);
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                stepDownloadPreview(1);
+              }
+            }
           }
         });
         loadHealth();

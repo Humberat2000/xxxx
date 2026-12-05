@@ -246,9 +246,14 @@ export function recordXDownloadLine(line: string): boolean {
   if (!MEDIA_EXTENSIONS.has(ext)) return false;
 
   const fname = path.basename(cleanPath);
-  const tidMatch = fname.match(/(\d{15,20})/);
+  const pairMatch = fname.match(/(\d{15,20})_(\d{1,3})(?=[._\s-]|$)/);
+  const tidMatch = pairMatch || fname.match(/(\d{15,20})/);
   const urlMatch = stripped.match(/https?:\/\/(?:x|twitter)\.com\/[^\s)]+/i);
-  const platformId = tidMatch ? `x:${tidMatch[1]}` : `x:${stripExtLower(fname)}`;
+  const platformId = pairMatch
+    ? `x:${pairMatch[1]}_${pairMatch[2]}`
+    : tidMatch
+      ? `x:${tidMatch[1]}`
+      : `x:${stripExtLower(fname)}`;
   const url = urlMatch ? urlMatch[0] : tidMatch ? `https://x.com/i/web/status/${tidMatch[1]}` : '';
   return appendHistoryEntry({ filename: fname, platformId, url });
 }

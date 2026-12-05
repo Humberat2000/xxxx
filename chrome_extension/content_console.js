@@ -33,7 +33,9 @@
 
     if (data.type === 'NAVIGATE_X') {
       try {
-        chrome.runtime.sendMessage({ type: 'NAVIGATE_X', url: data.url }, function (resp) {
+        chrome.runtime.sendMessage(
+          { type: 'NAVIGATE_X', url: data.url, autoTriggered: Boolean(data.autoTriggered) },
+          function (resp) {
           if (chrome.runtime.lastError || !resp) {
             postToPage({
               type: 'NAVIGATE_RESULT',

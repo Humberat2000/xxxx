@@ -21,12 +21,13 @@ import uvicorn
 
 try:
     from telethon import TelegramClient, utils as tg_utils
-    from telethon.errors import SessionPasswordNeededError
+    from telethon.errors import FloodWaitError, SessionPasswordNeededError
     from telethon.sessions import StringSession
     from telethon.tl import types as tl_types
     from telethon.tl.functions.messages import GetDialogFiltersRequest
     TELETHON_AVAILABLE = True
 except Exception:
+    FloodWaitError = Exception  # type: ignore
     TELETHON_AVAILABLE = False
 
 try:
@@ -246,9 +247,15 @@ def record_x_download_line(line: str) -> bool:
     if ext not in MEDIA_EXTENSIONS:
         return False
     fname = Path(clean_path).name
-    m_tid = re.search(r"(\d{15,20})", fname)
+    m_pair = re.search(r"(\d{15,20})_(\d{1,3})(?=[._\s-]|$)", fname)
+    m_tid = m_pair or re.search(r"(\d{15,20})", fname)
     m_url = re.search(r"https?://(?:x|twitter)\.com/[^\s)]+", stripped, flags=re.I)
-    pid = f"x:{m_tid.group(1)}" if m_tid else f"x:{_strip_ext_lower(fname)}"
+    if m_pair:
+        pid = f"x:{m_pair.group(1)}_{m_pair.group(2)}"
+    elif m_tid:
+        pid = f"x:{m_tid.group(1)}"
+    else:
+        pid = f"x:{_strip_ext_lower(fname)}"
     url = m_url.group(0) if m_url else (f"https://x.com/i/web/status/{m_tid.group(1)}" if m_tid else "")
     return append_history_entry(fname, pid, url)
 
@@ -352,9 +359,14 @@ def resolve_local_output_dir(raw_dir: Optional[str]) -> Tuple[Path, str]:
 
 
 def find_gallery_dl_binary() -> Optional[str]:
+    exe_dir = Path(sys.executable).resolve().parent
     candidates = [
         APP_DIR / "gallery-dl.exe",
         APP_DIR / "gallery-dl",
+        exe_dir / "gallery-dl.exe",
+        exe_dir / "gallery-dl",
+        exe_dir / "Scripts" / "gallery-dl.exe",
+        exe_dir / "Scripts" / "gallery-dl",
     ]
     for c in candidates:
         if c.is_file():
@@ -808,6 +820,18 @@ def build_search_url(payload: Dict[str, Any]) -> str:
         parts.append(media_filter)
     if media_filter == "filter:images" and payload.get("exclude_videos"):
         parts.append("-filter:videos")
+    since_date = str(payload.get("since_date") or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since_date) and not re.search(r"\bsince:", kw, re.I):
+        parts.append(f"since:{since_date}")
+    until_date = str(payload.get("until_date") or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", until_date) and not re.search(r"\buntil:", kw, re.I):
+        parts.append(f"until:{until_date}")
+    try:
+        min_faves = int(payload.get("min_faves") or 0)
+    except Exception:
+        min_faves = 0
+    if min_faves > 0 and not re.search(r"\bmin_faves:", kw, re.I):
+        parts.append(f"min_faves:{min_faves}")
     if payload.get("exclude_replies", True):
         parts.append("-filter:replies")
     if payload.get("exclude_retweets", True):
@@ -1613,13 +1637,17 @@ def build_tg_filename(tpl: str, msg_id: int, num: int, ext: str, chat_title: str
     dt = datetime.fromtimestamp(ts, tz=timezone.utc) if ts else datetime.now(tz=timezone.utc)
     date_str = dt.strftime("%Y%m%d")
     base = (tpl or "{msg_id}_{num}.{extension}").strip()
+    safe_chat = sanitize_filename_part(chat_title)
+    safe_sender = sanitize_filename_part(sender)
     out = (
         base.replace("{msg_id}", str(msg_id))
         .replace("{tweet_id}", str(msg_id))
         .replace("{num}", str(num))
         .replace("{extension}", ext)
-        .replace("{chat[title]}", sanitize_filename_part(chat_title))
-        .replace("{sender}", sanitize_filename_part(sender))
+        .replace("{chat[title]}", safe_chat)
+        .replace("{chat}", safe_chat)
+        .replace("{sender}", safe_sender)
+        .replace("{author[name]}", safe_sender)
     )
     out = re.sub(r"\{date:[^}]+\}", date_str, out)
     out = sanitize_filename_part(out)
@@ -1788,6 +1816,14 @@ async def api_xbrowser_sync_token():
     }
 
 
+@app.post("/api/x-browser/mode")
+async def api_xbrowser_mode(req: Request):
+    body = await req.json()
+    mode = "dual_tabs" if body.get("mode") == "dual_tabs" else "split_windows"
+    x_browser_state["mode"] = mode
+    return {"ok": True, "mode": mode}
+
+
 @app.post("/api/x-browser/extension-token")
 async def api_xbrowser_extension_token(req: Request):
     body = await req.json()
@@ -1799,6 +1835,84 @@ async def api_xbrowser_extension_token(req: Request):
     x_browser_state["token_synced"] = True
     x_browser_state["last_sync_at"] = now_hms()
     return {"ok": True, "synced": True, "has_token": True, "last_sync_at": x_browser_state["last_sync_at"]}
+
+
+def _probe_http_endpoint_sync(url: str, proxy_url: str = "", timeout_sec: float = 5.5) -> Dict[str, Any]:
+    started = time.time()
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    if proxy_url and proxy_url.lower().startswith("socks"):
+        curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+        if not curl_bin:
+            return {"reachable": False, "status": 0, "latency_ms": 0, "error": "缺少 curl 以测试 SOCKS 代理"}
+        try:
+            proc = subprocess.run(
+                [curl_bin, "-sS", "-o", "NUL" if sys.platform == "win32" else "/dev/null", "-w", "%{http_code}", "-I", "-m", str(int(timeout_sec)), "--proxy", proxy_url, "-A", ua, url],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec + 2,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+            )
+            code = int((proc.stdout or "0").strip() or "0")
+            ms = int((time.time() - started) * 1000)
+            return {"reachable": 200 <= code < 500, "status": code, "latency_ms": ms, "error": proc.stderr.strip() if code == 0 else ""}
+        except Exception as exc:
+            return {"reachable": False, "status": 0, "latency_ms": int((time.time() - started) * 1000), "error": str(exc)}
+
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": ua})
+    try:
+        if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+            resp = opener.open(req, timeout=timeout_sec)
+        else:
+            resp = urllib.request.urlopen(req, timeout=timeout_sec)
+        with resp:
+            code = int(getattr(resp, "status", 200) or 200)
+        return {"reachable": 200 <= code < 500, "status": code, "latency_ms": int((time.time() - started) * 1000), "error": ""}
+    except urllib.error.HTTPError as he:
+        return {"reachable": 200 <= he.code < 500, "status": he.code, "latency_ms": int((time.time() - started) * 1000), "error": ""}
+    except Exception as exc:
+        return {"reachable": False, "status": 0, "latency_ms": int((time.time() - started) * 1000), "error": str(exc)}
+
+
+@app.post("/api/test-proxy")
+async def api_test_proxy(req: Request):
+    body = await req.json()
+    try:
+        raw_proxy = body.get("proxy") if "proxy" in body else user_settings.get("proxy", "")
+        proxy_url = normalize_proxy_url(str(raw_proxy or ""))
+        token_val = str(body.get("auth_token") if "auth_token" in body else user_settings.get("auth_token", "")).strip()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    x_probe, tr_probe = await asyncio.gather(
+        asyncio.to_thread(_probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5),
+        asyncio.to_thread(_probe_http_endpoint_sync, "https://translate.googleapis.com/generate_204", proxy_url, 5.5),
+    )
+
+    if not token_val:
+        token_status = "未填写 auth_token"
+    elif re.fullmatch(r"[a-fA-F0-9]{32,64}", token_val):
+        token_status = "auth_token 格式正常"
+    elif len(token_val) >= 20:
+        token_status = "auth_token 已填写"
+    else:
+        token_status = "auth_token 长度偏短，请确认复制完整"
+
+    ok = bool(x_probe["reachable"] or tr_probe["reachable"])
+    parts = [
+        f"X 连通正常 ({x_probe['latency_ms']}ms)" if x_probe["reachable"] else f"X 连接失败 ({x_probe['error'] or '超时'})",
+        f"翻译服务正常 ({tr_probe['latency_ms']}ms)" if tr_probe["reachable"] else f"翻译服务不可达 ({tr_probe['error'] or '超时'})",
+        token_status,
+    ]
+    return {
+        "ok": ok,
+        "proxy": proxy_url,
+        "x_reachable": x_probe["reachable"],
+        "translate_reachable": tr_probe["reachable"],
+        "latency_ms": x_probe["latency_ms"] if x_probe["reachable"] else tr_probe["latency_ms"],
+        "token_status": token_status,
+        "detail": " · ".join(parts),
+    }
 
 
 @app.get("/api/settings")
@@ -1867,7 +1981,88 @@ TRANSLATE_LANG_ORDER = ["zh", "en", "ja", "ko"]
 TRANSLATE_CACHE_TTL_SEC = 1800.0
 TRANSLATE_CACHE_MAX = 1000
 _translate_cache_lock = threading.Lock()
-_translate_cache: Dict[Tuple[str, str, str], Tuple[float, Dict[str, str]]] = {}
+_translate_cache: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
+
+
+def _load_translation_lexicon() -> Dict[str, Any]:
+    exact_by_lang: Dict[str, Dict[str, List[str]]] = {}
+    exact_any: Dict[str, Dict[str, List[str]]] = {}
+    entries: List[Dict[str, List[str]]] = []
+    lex_path = APP_DIR / "translation_lexicon.json"
+    if lex_path.is_file():
+        try:
+            raw = json.loads(lex_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                entries = [e for e in raw if isinstance(e, dict)]
+        except Exception:
+            entries = []
+    for entry in entries:
+        for lc in TRANSLATE_LANG_ORDER:
+            for item in entry.get(lc) or []:
+                k = str(item or "").strip().lower()
+                if not k:
+                    continue
+                exact_by_lang.setdefault(f"{lc}:{k}", entry)
+                exact_any.setdefault(k, entry)
+    return {
+        "entries": entries,
+        "exact_by_lang": exact_by_lang,
+        "exact_any": exact_any,
+    }
+
+
+LEXICON = _load_translation_lexicon()
+
+_MT_LITERAL_FIXES: Dict[str, List[Tuple[re.Pattern, str]]] = {
+    "en": [
+        (re.compile(r"\bblack silk\b", re.I), "black pantyhose"),
+        (re.compile(r"\bwhite silk\b", re.I), "white stockings"),
+        (re.compile(r"\b(?:meat|flesh)\s*silk\b", re.I), "nude pantyhose"),
+        (re.compile(r"\bgray silk\b|\bgrey silk\b", re.I), "grey pantyhose"),
+        (re.compile(r"\boriginal flavor\b|\boriginal taste\b", re.I), "worn"),
+        (re.compile(r"\bsweat feet\b", re.I), "sweaty feet"),
+        (re.compile(r"\bsmell socks\b", re.I), "sock sniffing"),
+        (re.compile(r"\bsmell shoes\b", re.I), "shoe sniffing"),
+        (re.compile(r"\bsmell feet\b", re.I), "foot sniffing"),
+        (re.compile(r"\bfemale\s*s\b", re.I), "femdom"),
+        (re.compile(r"\bmale\s*m\b", re.I), "male sub"),
+        (re.compile(r"\bfoot control\b|\blove feet\b", re.I), "foot fetish"),
+    ],
+    "ja": [
+        (re.compile(r"黒シルク"), "黒スト"),
+        (re.compile(r"白シルク"), "白タイツ"),
+        (re.compile(r"肉シルク"), "肌スト"),
+        (re.compile(r"オリジナル味|元の味|元の風味"), "使用済み"),
+        (re.compile(r"女性S"), "女王様"),
+        (re.compile(r"男性M"), "M男"),
+        (re.compile(r"足のコントロール|足を愛する"), "足フェチ"),
+    ],
+    "ko": [
+        (re.compile(r"검은\s*실크|블랙\s*실크"), "검스"),
+        (re.compile(r"흰\s*실크|화이트\s*실크"), "흰스"),
+        (re.compile(r"살\s*실크"), "살스"),
+        (re.compile(r"원래\s*맛|오리지널\s*맛"), "신던거"),
+        (re.compile(r"여성\s*S"), "여왕님"),
+        (re.compile(r"남성\s*M"), "마조남"),
+    ],
+    "zh": [],
+}
+
+
+def _post_process_mt_text(text: str, target_lang: str) -> str:
+    out = (text or "").strip()
+    if not out:
+        return ""
+    for pat, repl in _MT_LITERAL_FIXES.get(target_lang, []):
+        out = pat.sub(repl, out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _lookup_lexicon_exact(query: str, source_lang: str) -> Optional[Dict[str, List[str]]]:
+    k = query.strip().lstrip("#").strip().lower()
+    if not k:
+        return None
+    return LEXICON["exact_by_lang"].get(f"{source_lang}:{k}") or LEXICON["exact_any"].get(k)
 
 
 def detect_text_language(text: str) -> str:
@@ -1911,7 +2106,12 @@ def _http_get_json_sync(url: str, proxy_url: str = "", timeout_sec: float = 6.0)
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
-def _translate_single_sync(query: str, source_lang: str, target_lang: str, proxy_url: str) -> Dict[str, str]:
+def _translate_single_sync(query: str, source_lang: str, target_lang: str, proxy_url: str) -> Dict[str, Any]:
+    exact_hit = _lookup_lexicon_exact(query, source_lang)
+    if exact_hit and (exact_hit.get(target_lang) or []):
+        tlist = exact_hit[target_lang]
+        return {"text": tlist[0], "provider": "lexicon"}
+
     cache_key = (query.strip().lower(), source_lang, target_lang)
     now = time.time()
     with _translate_cache_lock:
@@ -1925,13 +2125,16 @@ def _translate_single_sync(query: str, source_lang: str, target_lang: str, proxy
     meta_sl = TRANSLATE_LANG_META.get(source_lang, TRANSLATE_LANG_META["zh"])
     g_url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={meta_tl['google']}&dt=t&q={quote(query)}"
 
-    def store_cache(res: Dict[str, str]) -> Dict[str, str]:
+    def store_cache(res: Dict[str, Any]) -> Dict[str, Any]:
         with _translate_cache_lock:
             if len(_translate_cache) >= TRANSLATE_CACHE_MAX:
                 oldest_key = next(iter(_translate_cache), None)
                 if oldest_key is not None:
                     _translate_cache.pop(oldest_key, None)
-            _translate_cache[cache_key] = (time.time() + TRANSLATE_CACHE_TTL_SEC, dict(res))
+            _translate_cache[cache_key] = (
+                time.time() + TRANSLATE_CACHE_TTL_SEC,
+                dict(res),
+            )
         return res
 
     proxy_candidates = [proxy_url, ""] if proxy_url else [""]
@@ -1939,10 +2142,10 @@ def _translate_single_sync(query: str, source_lang: str, target_lang: str, proxy
         try:
             data = _http_get_json_sync(g_url, pxy, timeout_sec=5.5)
             if isinstance(data, list) and data and isinstance(data[0], list):
-                translated = "".join(str(seg[0]) for seg in data[0] if isinstance(seg, list) and seg and seg[0]).strip()
-                detected_raw = str(data[2]).lower() if len(data) > 2 and data[2] else ""
+                raw_translated = "".join(str(seg[0]) for seg in data[0] if isinstance(seg, list) and seg and seg[0]).strip()
+                translated = _post_process_mt_text(raw_translated, target_lang)
                 if translated:
-                    return store_cache({"text": translated, "provider": "google", "detected": detected_raw})
+                    return store_cache({"text": translated, "provider": "google"})
         except Exception:
             continue
 
@@ -1955,9 +2158,9 @@ def _translate_single_sync(query: str, source_lang: str, target_lang: str, proxy
                 data = _http_get_json_sync(mm_url, pxy, timeout_sec=6.0)
                 if isinstance(data, dict):
                     resp_data = data.get("responseData") or {}
-                    translated = str(resp_data.get("translatedText") or "").strip()
+                    translated = _post_process_mt_text(str(resp_data.get("translatedText") or "").strip(), target_lang)
                     if translated and "MYMEMORY WARNING" not in translated.upper():
-                        return store_cache({"text": translated, "provider": "mymemory", "detected": source_lang})
+                        return store_cache({"text": translated, "provider": "mymemory"})
             except Exception:
                 continue
 
@@ -2066,6 +2269,7 @@ async def api_translate(req: Request):
                     "token": _format_translated_token(clean_q, term_hash),
                     "hashtag_token": _format_translated_token(clean_q, True),
                     "keyword_token": _format_translated_token(clean_q, False),
+                    "alternatives": [],
                     "provider": "source",
                     "ok": True,
                 }
@@ -2079,6 +2283,7 @@ async def api_translate(req: Request):
                     "token": _format_translated_token(text_out, term_hash),
                     "hashtag_token": _format_translated_token(text_out, True),
                     "keyword_token": _format_translated_token(text_out, False),
+                    "alternatives": [],
                     "provider": res.get("provider", "google"),
                     "ok": True,
                 }
@@ -2090,6 +2295,7 @@ async def api_translate(req: Request):
                     "token": "",
                     "hashtag_token": "",
                     "keyword_token": "",
+                    "alternatives": [],
                     "error": str(exc),
                     "ok": False,
                 }
@@ -2231,14 +2437,65 @@ async def api_status(offset: int = Query(0, ge=0)):
     return task_manager.get_status(offset)
 
 
+@app.post("/api/pick-folder")
+async def api_pick_folder():
+    if sys.platform != "win32":
+        return {
+            "ok": False,
+            "unsupported": True,
+            "detail": "非 Windows 环境不支持原生目录选择器，请直接在输入框中填写目录路径。",
+        }
+
+    def _run_picker() -> str:
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$dlg.Description = '选择媒体保存目录'; "
+            "$dlg.ShowNewFolderButton = $true; "
+            "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }"
+        )
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-STA", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return (proc.stdout or "").strip()
+
+    try:
+        picked = await asyncio.to_thread(_run_picker)
+        if not picked:
+            return {"ok": True, "cancelled": True, "path": ""}
+        return {"ok": True, "cancelled": False, "path": picked}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+def _resolve_downloads_browse_root(custom_dir: str) -> Path:
+    if custom_dir.strip():
+        resolved, _ = resolve_local_output_dir(custom_dir.strip())
+        return resolved
+    return last_output_dir.resolve()
+
+
 @app.get("/api/downloads/list")
-async def api_downloads_list():
-    root = last_output_dir
+async def api_downloads_list(dir: str = Query("")):
+    try:
+        root = _resolve_downloads_browse_root(dir)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if not root.exists():
         return {"ok": True, "root": str(root), "files": []}
-    items: List[Dict[str, Any]] = []
+    items: List[Tuple[float, Dict[str, Any]]] = []
     for p in root.rglob("*"):
         if not p.is_file() or p.name in ("tg_archive.json", "archive.sqlite3"):
+            continue
+        try:
+            st = p.stat()
+        except Exception:
             continue
         rel = p.relative_to(root).as_posix()
         ext = p.suffix.lower()
@@ -2251,19 +2508,16 @@ async def api_downloads_list():
             kind = "text"
         elif ext == ".json":
             kind = "json"
-        items.append({"name": p.name, "relPath": rel, "size": p.stat().st_size, "kind": kind})
-        if len(items) >= 300:
-            break
-    items.reverse()
-    return {"ok": True, "root": str(root), "files": items}
+        items.append((st.st_mtime, {"name": p.name, "relPath": rel, "size": st.st_size, "kind": kind}))
+    items.sort(key=lambda pair: pair[0], reverse=True)
+    return {"ok": True, "root": str(root), "files": [pair[1] for pair in items[:300]]}
 
 
-@app.get("/api/downloads/file")
-async def api_downloads_file(path: str = Query("")):
+def _resolve_safe_download_target(path: str, custom_dir: str) -> Path:
     if not path or "\x00" in path:
         raise HTTPException(status_code=400, detail="非法文件路径")
     cleaned = path.replace("\\", "/").lstrip("/")
-    root = last_output_dir.resolve()
+    root = _resolve_downloads_browse_root(custom_dir)
     target = (root / cleaned).resolve()
     try:
         target.relative_to(root)
@@ -2271,6 +2525,54 @@ async def api_downloads_file(path: str = Query("")):
         raise HTTPException(status_code=400, detail="非法文件路径")
     if not target.is_file() or target.is_symlink():
         raise HTTPException(status_code=404, detail="文件不存在")
+    return target
+
+
+@app.get("/api/downloads/preview")
+async def api_downloads_preview(path: str = Query(""), dir: str = Query("")):
+    target = _resolve_safe_download_target(path, dir)
+    max_bytes = 64 * 1024
+    raw = target.read_bytes()
+    truncated = len(raw) > max_bytes
+    content = raw[:max_bytes].decode("utf-8", errors="replace")
+    return {
+        "ok": True,
+        "name": target.name,
+        "size": len(raw),
+        "truncated": truncated,
+        "content": content,
+    }
+
+
+@app.post("/api/downloads/reveal")
+async def api_downloads_reveal(req: Request):
+    body = await req.json()
+    target = _resolve_safe_download_target(str(body.get("path") or ""), str(body.get("dir") or ""))
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer.exe", f"/select,{target}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": True, "opened": True, "message": "已在资源管理器中定位该文件"}
+    return {"ok": True, "opened": False, "message": "仅支持在 Windows 本地定位文件"}
+
+
+@app.post("/api/downloads/delete")
+async def api_downloads_delete(req: Request):
+    body = await req.json()
+    rel_path = str(body.get("path") or "")
+    custom_dir = str(body.get("dir") or "")
+    target = _resolve_safe_download_target(rel_path, custom_dir)
+    try:
+        target.unlink()
+        return {"ok": True, "deleted": rel_path, "message": "已删除文件"}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"删除文件失败: {exc}")
+
+
+@app.get("/api/downloads/file")
+async def api_downloads_file(path: str = Query(""), dir: str = Query(""), inline: str = Query("0")):
+    target = _resolve_safe_download_target(path, dir)
+    safe_inline_exts = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".mov", ".m4v", ".webm", ".txt", ".json"}
+    if inline == "1" and target.suffix.lower() in safe_inline_exts:
+        return FileResponse(target, headers={"X-Content-Type-Options": "nosniff"})
     return FileResponse(target, filename=target.name, headers={"X-Content-Type-Options": "nosniff"})
 
 
@@ -2423,6 +2725,11 @@ async def api_tg_run(req: Request):
 
     if source_mode == "dialog":
         if dialog_scope == "all_chats":
+            if not tg_mgr.dialogs and not simulate and not tags:
+                try:
+                    await tg_mgr.refresh_dialogs()
+                except Exception:
+                    pass
             target_label = "全部已加群组与频道（我的聊天）"
             target_dialog_ids = [
                 d["id"]
@@ -2431,6 +2738,8 @@ async def api_tg_run(req: Request):
                 or (type_filter == "group" and d["type"] in ("group", "supergroup"))
                 or (type_filter == "channel" and d["type"] == "channel")
             ]
+            if not simulate and not tags and not target_dialog_ids:
+                raise HTTPException(status_code=400, detail="群组列表尚未加载或暂无符合条件的群组，请先点击「刷新群组列表」后再试")
         elif dialog_scope == "folder":
             folder_id = str(payload.get("folder_id") or raw_dialog_id.replace("__FOLDER__:", "")).strip()
             matched_f = next((f for f in tg_mgr.folders if f["id"] == folder_id), None)
@@ -2733,7 +3042,16 @@ async def api_tg_run(req: Request):
                 continue
 
             try:
-                data_bytes = await client.download_media(msg, file=bytes)
+                try:
+                    data_bytes = await client.download_media(msg, file=bytes)
+                except FloodWaitError as fw:
+                    wait_sec = int(getattr(fw, "seconds", 0) or 0)
+                    if wait_sec > 0 and wait_sec <= 30 and not stop_ev.is_set():
+                        task_manager.append_log(f"[限流保护] Telegram 要求等待 {wait_sec} 秒后继续消息 #{mid}...", "warn")
+                        await asyncio.sleep(wait_sec + 1)
+                        data_bytes = await client.download_media(msg, file=bytes)
+                    else:
+                        raise
                 if stop_ev.is_set():
                     break
                 if not data_bytes:

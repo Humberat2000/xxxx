@@ -53,6 +53,9 @@ interface RunTaskPayload {
   langs?: string[];
   media_filter?: string;
   search_tab?: 'top' | 'live' | 'media' | 'list';
+  since_date?: string;
+  until_date?: string;
+  min_faves?: number | string;
   exclude_replies?: boolean;
   exclude_retweets?: boolean;
   exclude_videos?: boolean;
@@ -392,6 +395,18 @@ function buildSearchUrl(payload: RunTaskPayload): string {
   const mediaFilter = (payload.media_filter || '').trim();
   if (mediaFilter) parts.push(mediaFilter);
   if (mediaFilter === 'filter:images' && payload.exclude_videos) parts.push('-filter:videos');
+  const sinceDate = String(payload.since_date || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(sinceDate) && !/\bsince:/i.test(payload.keyword || '')) {
+    parts.push(`since:${sinceDate}`);
+  }
+  const untilDate = String(payload.until_date || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(untilDate) && !/\buntil:/i.test(payload.keyword || '')) {
+    parts.push(`until:${untilDate}`);
+  }
+  const minFaves = Number(payload.min_faves || 0);
+  if (Number.isInteger(minFaves) && minFaves > 0 && !/\bmin_faves:/i.test(payload.keyword || '')) {
+    parts.push(`min_faves:${minFaves}`);
+  }
   if (payload.exclude_replies ?? true) parts.push('-filter:replies');
   if (payload.exclude_retweets ?? true) parts.push('-filter:nativeretweets');
 
@@ -963,6 +978,12 @@ async function createServer() {
     });
   });
 
+  app.post('/api/x-browser/mode', (req: Request, res: Response) => {
+    const mode = req.body?.mode === 'dual_tabs' ? 'dual_tabs' : 'split_windows';
+    xBrowserState.mode = mode;
+    res.json({ ok: true, mode });
+  });
+
   app.post('/api/x-browser/extension-token', (req: Request, res: Response) => {
     const token = String(req.body?.auth_token || '').trim();
     if (!token) {
@@ -979,6 +1000,106 @@ async function createServer() {
       has_token: true,
       last_sync_at: xBrowserState.last_sync_at,
     });
+  });
+
+  async function probeEndpointStatus(
+    url: string,
+    proxyUrl: string,
+    timeoutMs = 5000,
+  ): Promise<{ reachable: boolean; status: number; latencyMs: number; error: string }> {
+    const started = Date.now();
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+    if (proxyUrl) {
+      try {
+        const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+        const { stdout } = await execFileAsync(
+          curlBin,
+          ['-sS', '-o', process.platform === 'win32' ? 'NUL' : '/dev/null', '-w', '%{http_code}', '-I', '-m', String(Math.ceil(timeoutMs / 1000)), '--proxy', proxyUrl, '-A', ua, url],
+          { timeout: timeoutMs + 2000, maxBuffer: 64 * 1024 },
+        );
+        const code = parseInt(String(stdout || '').trim(), 10) || 0;
+        return {
+          reachable: code >= 200 && code < 500,
+          status: code,
+          latencyMs: Date.now() - started,
+          error: code === 0 ? '代理无响应' : '',
+        };
+      } catch (err) {
+        return {
+          reachable: false,
+          status: 0,
+          latencyMs: Date.now() - started,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': ua }, signal: ctrl.signal });
+      return {
+        reachable: resp.status >= 200 && resp.status < 500,
+        status: resp.status,
+        latencyMs: Date.now() - started,
+        error: '',
+      };
+    } catch (err) {
+      return {
+        reachable: false,
+        status: 0,
+        latencyMs: Date.now() - started,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  app.post('/api/test-proxy', async (req: Request, res: Response) => {
+    try {
+      const rawProxy = req.body?.proxy !== undefined ? String(req.body.proxy) : userSettings.proxy;
+      const proxyUrl = normalizeProxyUrl(rawProxy);
+      const tokenVal = String(req.body?.auth_token !== undefined ? req.body.auth_token : userSettings.auth_token).trim();
+
+      const [xProbe, trProbe] = await Promise.all([
+        probeEndpointStatus('https://x.com', proxyUrl, 5500),
+        probeEndpointStatus('https://translate.googleapis.com/generate_204', proxyUrl, 5500),
+      ]);
+
+      const tokenStatus = !tokenVal
+        ? '未填写 auth_token'
+        : /^[a-fA-F0-9]{32,64}$/.test(tokenVal)
+          ? 'auth_token 格式正常'
+          : tokenVal.length >= 20
+            ? 'auth_token 已填写'
+            : 'auth_token 长度偏短，请确认复制完整';
+
+      const ok = xProbe.reachable || trProbe.reachable;
+      const parts: string[] = [];
+      parts.push(
+        xProbe.reachable
+          ? `X 连通正常 (${xProbe.latencyMs}ms)`
+          : `X 连接失败 (${xProbe.error || `HTTP ${xProbe.status || '超时'}`})`,
+      );
+      parts.push(
+        trProbe.reachable
+          ? `翻译服务正常 (${trProbe.latencyMs}ms)`
+          : `翻译服务不可达 (${trProbe.error || `HTTP ${trProbe.status || '超时'}`})`,
+      );
+      parts.push(tokenStatus);
+
+      res.json({
+        ok,
+        proxy: proxyUrl,
+        x_reachable: xProbe.reachable,
+        translate_reachable: trProbe.reachable,
+        latency_ms: xProbe.reachable ? xProbe.latencyMs : trProbe.latencyMs,
+        token_status: tokenStatus,
+        detail: parts.join(' · '),
+      });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.get('/api/settings', (_req: Request, res: Response) => {
@@ -1048,9 +1169,114 @@ async function createServer() {
     ko: { label: '韩文', google: 'ko', mymemory: 'ko' },
   };
 
+  interface LexiconEntry {
+    zh: string[];
+    en: string[];
+    ja: string[];
+    ko: string[];
+  }
+
+  function loadTranslationLexicon(): {
+    entries: LexiconEntry[];
+    exactByLang: Map<string, LexiconEntry>;
+    exactAny: Map<string, LexiconEntry>;
+  } {
+    const exactByLang = new Map<string, LexiconEntry>();
+    const exactAny = new Map<string, LexiconEntry>();
+    let entries: LexiconEntry[] = [];
+    try {
+      const lexPath = path.join(__dirname, 'translation_lexicon.json');
+      if (fs.existsSync(lexPath)) {
+        const parsed = JSON.parse(fs.readFileSync(lexPath, 'utf-8'));
+        if (Array.isArray(parsed)) {
+          entries = parsed.filter((x) => x && typeof x === 'object') as LexiconEntry[];
+        }
+      }
+    } catch {
+      entries = [];
+    }
+
+    for (const entry of entries) {
+      for (const lc of TRANSLATE_LANG_ORDER) {
+        const list = Array.isArray(entry[lc]) ? entry[lc] : [];
+        for (const rawTerm of list) {
+          const k = String(rawTerm || '').trim().toLowerCase();
+          if (!k) continue;
+          if (!exactByLang.has(`${lc}:${k}`)) exactByLang.set(`${lc}:${k}`, entry);
+          if (!exactAny.has(k)) exactAny.set(k, entry);
+        }
+      }
+    }
+    return { entries, exactByLang, exactAny };
+  }
+
+  const LEXICON = loadTranslationLexicon();
+
+  const MT_LITERAL_FIXES: Record<TranslateLangCode, Array<[RegExp, string]>> = {
+    en: [
+      [/\bblack silk\b/gi, 'black pantyhose'],
+      [/\bwhite silk\b/gi, 'white stockings'],
+      [/\b(?:meat|flesh)\s*silk\b/gi, 'nude pantyhose'],
+      [/\bgray silk\b/gi, 'grey pantyhose'],
+      [/\bgrey silk\b/gi, 'grey pantyhose'],
+      [/\boriginal flavor\b/gi, 'worn'],
+      [/\boriginal taste\b/gi, 'worn'],
+      [/\bsweat feet\b/gi, 'sweaty feet'],
+      [/\bsmell socks\b/gi, 'sock sniffing'],
+      [/\bsmell shoes\b/gi, 'shoe sniffing'],
+      [/\bsmell feet\b/gi, 'foot sniffing'],
+      [/\bfemale\s*s\b/gi, 'femdom'],
+      [/\bmale\s*m\b/gi, 'male sub'],
+      [/\bfoot control\b/gi, 'foot fetish'],
+      [/\blove feet\b/gi, 'foot fetish'],
+    ],
+    ja: [
+      [/黒シルク/g, '黒スト'],
+      [/白シルク/g, '白タイツ'],
+      [/肉シルク/g, '肌スト'],
+      [/オリジナル味/g, '使用済み'],
+      [/元の味/g, '使用済み'],
+      [/元の風味/g, '使用済み'],
+      [/女性S/g, '女王様'],
+      [/男性M/g, 'M男'],
+      [/足のコントロール/g, '足フェチ'],
+      [/足を愛する/g, '足フェチ'],
+    ],
+    ko: [
+      [/검은\s*실크/g, '검스'],
+      [/블랙\s*실크/g, '검스'],
+      [/흰\s*실크/g, '흰스'],
+      [/화이트\s*실크/g, '흰스'],
+      [/살\s*실크/g, '살스'],
+      [/원래\s*맛/g, '신던거'],
+      [/오리지널\s*맛/g, '신던거'],
+      [/여성\s*S/g, '여왕님'],
+      [/남성\s*M/g, '마조남'],
+    ],
+    zh: [],
+  };
+
+  function postProcessMtText(text: string, targetLang: TranslateLangCode): string {
+    let out = String(text || '').trim();
+    if (!out) return '';
+    for (const [pattern, replacement] of MT_LITERAL_FIXES[targetLang] || []) {
+      out = out.replace(pattern, replacement);
+    }
+    return out.replace(/\s+/g, ' ').trim();
+  }
+
+  function lookupLexiconExact(query: string, sourceLang: TranslateLangCode): LexiconEntry | null {
+    const k = query.trim().replace(/^#+/, '').trim().toLowerCase();
+    if (!k) return null;
+    return LEXICON.exactByLang.get(`${sourceLang}:${k}`) || LEXICON.exactAny.get(k) || null;
+  }
+
   const TRANSLATE_CACHE_TTL_MS = 30 * 60 * 1000;
   const TRANSLATE_CACHE_MAX = 1000;
-  const translateCache = new Map<string, { value: { text: string; provider: string }; expiresAt: number }>();
+  const translateCache = new Map<
+    string,
+    { value: { text: string; alternatives: string[]; provider: string }; expiresAt: number }
+  >();
 
   function detectTextLanguage(text: string): TranslateLangCode {
     const s = (text || '').trim();
@@ -1117,10 +1343,18 @@ async function createServer() {
     targetLang: TranslateLangCode,
     proxyUrl: string,
   ): Promise<{ text: string; provider: string }> {
+    const exactHit = lookupLexiconExact(query, sourceLang);
+    if (exactHit && Array.isArray(exactHit[targetLang]) && exactHit[targetLang].length > 0) {
+      return {
+        text: exactHit[targetLang][0],
+        provider: 'lexicon',
+      };
+    }
+
     const cacheKey = `${query.trim().toLowerCase()}|${sourceLang}|${targetLang}`;
     const cached = translateCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return { ...cached.value };
+      return { text: cached.value.text, provider: cached.value.provider };
     }
     if (cached) translateCache.delete(cacheKey);
 
@@ -1129,7 +1363,10 @@ async function createServer() {
         const firstKey = translateCache.keys().next().value;
         if (firstKey !== undefined) translateCache.delete(firstKey);
       }
-      translateCache.set(cacheKey, { value: { ...val }, expiresAt: Date.now() + TRANSLATE_CACHE_TTL_MS });
+      translateCache.set(cacheKey, {
+        value: { text: val.text, alternatives: [], provider: val.provider },
+        expiresAt: Date.now() + TRANSLATE_CACHE_TTL_MS,
+      });
       return val;
     };
 
@@ -1142,10 +1379,11 @@ async function createServer() {
       try {
         const data = (await httpGetJsonWithOptionalProxy(gUrl, pxy, 5500)) as unknown[];
         if (Array.isArray(data) && Array.isArray(data[0])) {
-          const translated = (data[0] as unknown[])
+          const rawTranslated = (data[0] as unknown[])
             .map((seg) => (Array.isArray(seg) && seg[0] ? String(seg[0]) : ''))
             .join('')
             .trim();
+          const translated = postProcessMtText(rawTranslated, targetLang);
           if (translated) return storeCache({ text: translated, provider: 'google' });
         }
       } catch {
@@ -1160,7 +1398,7 @@ async function createServer() {
           const data = (await httpGetJsonWithOptionalProxy(mmUrl, pxy, 6000)) as {
             responseData?: { translatedText?: string };
           };
-          const translated = String(data?.responseData?.translatedText || '').trim();
+          const translated = postProcessMtText(String(data?.responseData?.translatedText || '').trim(), targetLang);
           if (translated && !translated.toUpperCase().includes('MYMEMORY WARNING')) {
             return storeCache({ text: translated, provider: 'mymemory' });
           }
@@ -1262,6 +1500,7 @@ async function createServer() {
                 token: formatTranslatedToken(termInfo.clean_query, termInfo.has_hash),
                 hashtag_token: formatTranslatedToken(termInfo.clean_query, true),
                 keyword_token: formatTranslatedToken(termInfo.clean_query, false),
+                alternatives: [],
                 provider: 'source',
                 ok: true,
               };
@@ -1275,6 +1514,7 @@ async function createServer() {
                 token: formatTranslatedToken(out.text, termInfo.has_hash),
                 hashtag_token: formatTranslatedToken(out.text, true),
                 keyword_token: formatTranslatedToken(out.text, false),
+                alternatives: [],
                 provider: out.provider,
                 ok: true,
               };
@@ -1286,6 +1526,7 @@ async function createServer() {
                 token: '',
                 hashtag_token: '',
                 keyword_token: '',
+                alternatives: [],
                 error: err instanceof Error ? err.message : String(err),
                 ok: false,
               };
@@ -1533,20 +1774,138 @@ async function createServer() {
     }
   });
 
-  // ---------------- Confined Downloads Browser ----------------
-  app.get('/api/downloads/list', (_req: Request, res: Response) => {
-    res.json({ ok: true, files: listDownloadedFiles() });
+  // ---------------- Confined Downloads Browser & Folder Picker ----------------
+  app.post('/api/pick-folder', async (_req: Request, res: Response) => {
+    if (process.platform !== 'win32') {
+      res.json({
+        ok: false,
+        unsupported: true,
+        detail: '云端/非 Windows 环境不支持原生系统目录选择器，请直接编辑输入框中的相对目录（如 ./downloads）。',
+      });
+      return;
+    }
+    try {
+      const psScript = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
+        '$dlg.Description = "选择媒体保存目录"',
+        '$dlg.ShowNewFolderButton = $true',
+        'if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }',
+      ].join('; ');
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-STA', '-Command', psScript],
+        { timeout: 120000, maxBuffer: 256 * 1024 },
+      );
+      const picked = String(stdout || '').trim();
+      if (!picked) {
+        res.json({ ok: true, cancelled: true, path: '' });
+        return;
+      }
+      res.json({ ok: true, cancelled: false, path: picked });
+    } catch (err) {
+      res.status(500).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/downloads/list', (req: Request, res: Response) => {
+    try {
+      const customDir = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
+      const rootInfo = customDir ? resolveConfinedOutputDir(customDir) : null;
+      res.json({
+        ok: true,
+        root: rootInfo ? rootInfo.resolvedDir : undefined,
+        files: listDownloadedFiles(customDir || undefined),
+      });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/downloads/preview', (req: Request, res: Response) => {
+    try {
+      const relPath = String(req.query.path || '');
+      const customDir = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
+      const fullPath = resolveConfinedFilePath(relPath, customDir || undefined);
+      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+        res.status(404).json({ detail: '文件不存在' });
+        return;
+      }
+      const stat = fs.statSync(fullPath);
+      const maxBytes = 64 * 1024;
+      const fd = fs.openSync(fullPath, 'r');
+      try {
+        const len = Math.min(stat.size, maxBytes);
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, 0);
+        res.json({
+          ok: true,
+          name: path.basename(fullPath),
+          size: stat.size,
+          truncated: stat.size > maxBytes,
+          content: buf.toString('utf-8'),
+        });
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/downloads/reveal', (req: Request, res: Response) => {
+    try {
+      const relPath = String(req.body?.path || '');
+      const customDir = typeof req.body?.dir === 'string' ? req.body.dir.trim() : '';
+      const fullPath = resolveConfinedFilePath(relPath, customDir || undefined);
+      if (!fs.existsSync(fullPath)) {
+        res.status(404).json({ detail: '文件不存在' });
+        return;
+      }
+      if (process.platform === 'win32') {
+        spawn('explorer.exe', [`/select,${fullPath}`], { detached: true, stdio: 'ignore' }).unref();
+        res.json({ ok: true, opened: true, message: '已在资源管理器中定位该文件' });
+        return;
+      }
+      res.json({ ok: true, opened: false, message: '仅支持在 Windows 本地定位文件，请直接点击预览或下载' });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/downloads/delete', (req: Request, res: Response) => {
+    try {
+      const relPath = String(req.body?.path || '');
+      const customDir = typeof req.body?.dir === 'string' ? req.body.dir.trim() : '';
+      const fullPath = resolveConfinedFilePath(relPath, customDir || undefined);
+      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+        res.status(404).json({ detail: '文件不存在' });
+        return;
+      }
+      fs.unlinkSync(fullPath);
+      res.json({ ok: true, deleted: relPath, message: '已删除文件' });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.get('/api/downloads/file', (req: Request, res: Response) => {
     try {
       const relPath = String(req.query.path || '');
-      const fullPath = resolveConfinedFilePath(relPath);
+      const customDir = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
+      const inline = String(req.query.inline || '') === '1';
+      const fullPath = resolveConfinedFilePath(relPath, customDir || undefined);
       if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
         res.status(404).json({ detail: '文件不存在' });
         return;
       }
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      const ext = path.extname(fullPath).toLowerCase();
+      const safeInlineExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.mov', '.m4v', '.webm', '.txt', '.json']);
+      if (inline && safeInlineExts.has(ext)) {
+        res.sendFile(fullPath);
+        return;
+      }
       res.download(fullPath, path.basename(fullPath));
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });

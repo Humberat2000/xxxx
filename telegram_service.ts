@@ -134,11 +134,15 @@ export function resolveConfinedOutputDir(rawDir: string | undefined): {
   };
 }
 
-export function resolveConfinedFilePath(relPath: string): string {
+export function resolveConfinedFilePath(relPath: string, customDir?: string): string {
   if (!relPath || relPath.includes('\0')) {
     throw new Error('非法文件路径');
   }
-  const root = IS_CLOUD_SANDBOX ? SANDBOX_DOWNLOADS_ROOT : activeDownloadsRoot;
+  const root = customDir && customDir.trim()
+    ? resolveConfinedOutputDir(customDir).resolvedDir
+    : IS_CLOUD_SANDBOX
+      ? SANDBOX_DOWNLOADS_ROOT
+      : activeDownloadsRoot;
   const cleaned = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
   const target = path.resolve(root, cleaned);
   if (!target.startsWith(root + path.sep)) {
@@ -150,12 +154,16 @@ export function resolveConfinedFilePath(relPath: string): string {
   return target;
 }
 
-export function listDownloadedFiles(): DownloadedFileItem[] {
-  const root = IS_CLOUD_SANDBOX ? SANDBOX_DOWNLOADS_ROOT : activeDownloadsRoot;
+export function listDownloadedFiles(customDir?: string): DownloadedFileItem[] {
+  const root = customDir && customDir.trim()
+    ? resolveConfinedOutputDir(customDir).resolvedDir
+    : IS_CLOUD_SANDBOX
+      ? SANDBOX_DOWNLOADS_ROOT
+      : activeDownloadsRoot;
   if (!fs.existsSync(root)) {
     return [];
   }
-  const items: DownloadedFileItem[] = [];
+  const collected: Array<DownloadedFileItem & { mtimeMs: number }> = [];
   const walk = (dir: string) => {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
@@ -172,12 +180,13 @@ export function listDownloadedFiles(): DownloadedFileItem[] {
         else if (['.mp4', '.mov', '.m4v', '.webm'].includes(ext)) kind = 'video';
         else if (ext === '.txt') kind = 'text';
         else if (ext === '.json') kind = 'json';
-        items.push({ name: entry.name, relPath, size: stat.size, kind });
+        collected.push({ name: entry.name, relPath, size: stat.size, kind, mtimeMs: stat.mtimeMs });
       }
     }
   };
   walk(root);
-  return items.slice(-200).reverse();
+  collected.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return collected.slice(0, 300).map(({ mtimeMs: _m, ...rest }) => rest);
 }
 
 function sanitizeFilenamePart(raw: string): string {
@@ -506,6 +515,7 @@ function buildTgFilename(
     .replace(/\{tweet_id\}/g, String(msgId))
     .replace(/\{num\}/g, String(num))
     .replace(/\{extension\}/g, ext)
+    .replace(/\{chat\[title\]\}/g, sanitizeFilenamePart(chatLabel))
     .replace(/\{chat\}/g, sanitizeFilenamePart(chatLabel))
     .replace(/\{sender\}/g, sanitizeFilenamePart(senderLabel))
     .replace(/\{author\[name\]\}/g, sanitizeFilenamePart(senderLabel))
@@ -1072,6 +1082,9 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           return true;
         })
         .map((d) => d.id);
+      if (tgState.stage === 'authorized' && !simulate && tags.length === 0 && targetDialogIds.length === 0) {
+        throw new Error('群组列表尚未加载完成或暂无符合条件的群组，请先点击「刷新群组列表」后再试');
+      }
     } else if (dialogScope === 'folder') {
       const folderId = (payload.folder_id || rawDialogId.replace(/^__FOLDER__:/, '')).trim();
       const matchedFolder = tgState.folders.find((f) => f.id === folderId);
