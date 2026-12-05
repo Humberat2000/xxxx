@@ -15,8 +15,6 @@ interface SaveOptionsStepProps {
   activePlatform: Platform;
   saveOpts: SaveOptionsState;
   onUpdateSaveOpts: (patch: Partial<SaveOptionsState>) => void;
-  onAdvMediaTypeChanged: (mediaType: SaveOptionsState['advMediaType']) => void;
-  onAdvVideosChanged: (checked: boolean) => void;
   onPickFolder: () => void;
   onOpenFolder: () => void;
   onViewDownloads: () => void;
@@ -37,8 +35,6 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
   activePlatform,
   saveOpts,
   onUpdateSaveOpts,
-  onAdvMediaTypeChanged,
-  onAdvVideosChanged,
   onPickFolder,
   onOpenFolder,
   onViewDownloads,
@@ -280,40 +276,10 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
 
           {showAdvanced && (
             <div className="mt-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 space-y-4 text-xs">
-              {/* 1. X Content Scope */}
+              {/* 1. Scope, Quality & Size Filter */}
               <div className="space-y-2.5">
-                <h3 className="font-bold text-slate-800 dark:text-slate-100">1. X 内容范围</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-medium mb-1">转发推文</label>
-                    <select
-                      value={saveOpts.advRetweets}
-                      onChange={(e) =>
-                        onUpdateSaveOpts({ advRetweets: e.target.value as SaveOptionsState['advRetweets'] })
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                    >
-                      <option value="false">不包含转发</option>
-                      <option value="true">包含转发</option>
-                      <option value="original">提取原推文</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium mb-1">回复推文</label>
-                    <select
-                      value={saveOpts.advReplies}
-                      onChange={(e) =>
-                        onUpdateSaveOpts({ advReplies: e.target.value as SaveOptionsState['advReplies'] })
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                    >
-                      <option value="false">不包含回复</option>
-                      <option value="true">包含回复</option>
-                      <option value="self">仅作者自回复</option>
-                    </select>
-                  </div>
-
+                <h3 className="font-bold text-slate-800 dark:text-slate-100">1. 抓取范围、画质与体积过滤</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                   <div>
                     <label className="block text-[11px] font-medium mb-1">下载内容范围</label>
                     <select
@@ -341,19 +307,42 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
                       <option value="medium,small">中等尺寸 (medium)</option>
                     </select>
                   </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">最小文件体积</label>
+                    <input
+                      type="text"
+                      value={saveOpts.advFilesizeMin}
+                      onChange={(e) => onUpdateSaveOpts({ advFilesizeMin: e.target.value })}
+                      placeholder="例如 50k"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">最大文件体积</label>
+                    <input
+                      type="text"
+                      value={saveOpts.advFilesizeMax}
+                      onChange={(e) => onUpdateSaveOpts({ advFilesizeMax: e.target.value })}
+                      placeholder="例如 200M"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">自定义 Python 过滤条件</label>
+                    <input
+                      type="text"
+                      value={saveOpts.advCustomFilter}
+                      onChange={(e) => onUpdateSaveOpts({ advCustomFilter: e.target.value })}
+                      placeholder="例如 favorite_count >= 50"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                    />
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4 pt-1">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      id="adv-videos"
-                      type="checkbox"
-                      checked={saveOpts.advVideos}
-                      onChange={(e) => onAdvVideosChanged(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600"
-                    />
-                    <span>允许下载视频</span>
-                  </label>
                   <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -393,66 +382,9 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
                 </div>
               </div>
 
-              {/* 2. Media file filter */}
+              {/* 2. Naming & Anti-Ban */}
               <div className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
-                <h3 className="font-bold text-slate-800 dark:text-slate-100">2. 媒体文件过滤</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div>
-                    <label htmlFor="adv-media-type" className="block text-[11px] font-medium mb-1">
-                      媒体格式过滤
-                    </label>
-                    <select
-                      id="adv-media-type"
-                      value={saveOpts.advMediaType}
-                      onChange={(e) =>
-                        onAdvMediaTypeChanged(e.target.value as SaveOptionsState['advMediaType'])
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                    >
-                      <option value="all">不限 (图片与视频均可)</option>
-                      <option value="images">仅保存图片文件</option>
-                      <option value="videos">仅保存视频文件</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium mb-1">最小文件体积</label>
-                    <input
-                      type="text"
-                      value={saveOpts.advFilesizeMin}
-                      onChange={(e) => onUpdateSaveOpts({ advFilesizeMin: e.target.value })}
-                      placeholder="例如 50k"
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium mb-1">最大文件体积</label>
-                    <input
-                      type="text"
-                      value={saveOpts.advFilesizeMax}
-                      onChange={(e) => onUpdateSaveOpts({ advFilesizeMax: e.target.value })}
-                      placeholder="例如 200M"
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium mb-1">自定义 Python 过滤条件</label>
-                    <input
-                      type="text"
-                      value={saveOpts.advCustomFilter}
-                      onChange={(e) => onUpdateSaveOpts({ advCustomFilter: e.target.value })}
-                      placeholder="例如 favorite_count >= 50"
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* 3. Naming & Anti-Ban */}
-              <div className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
-                <h3 className="font-bold text-slate-800 dark:text-slate-100">3. 文件命名与防封控限速</h3>
+                <h3 className="font-bold text-slate-800 dark:text-slate-100">2. 文件命名与防封控限速</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-[11px] font-medium mb-1">X 文件命名模板</label>

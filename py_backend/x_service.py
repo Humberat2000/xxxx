@@ -108,9 +108,11 @@ def build_search_url(payload: Dict[str, Any]) -> str:
         min_faves = 0
     if min_faves > 0 and not re.search(r"\bmin_faves:", kw, re.I):
         parts.append(f"min_faves:{min_faves}")
-    if payload.get("exclude_replies", True):
+    exclude_replies = payload.get("exclude_replies") if "exclude_replies" in payload else (str(payload.get("replies") or "false") == "false")
+    exclude_retweets = payload.get("exclude_retweets") if "exclude_retweets" in payload else (str(payload.get("retweets") or "false") == "false")
+    if exclude_replies:
         parts.append("-filter:replies")
-    if payload.get("exclude_retweets", True):
+    if exclude_retweets:
         parts.append("-filter:nativeretweets")
     query = " ".join(parts).strip()
     if not query:

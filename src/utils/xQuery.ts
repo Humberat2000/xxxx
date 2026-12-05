@@ -471,8 +471,8 @@ export function buildSearchQueryParts(form: XSearchFormState): string {
   if (Number.isFinite(minFaves) && minFaves > 0 && !/\bmin_faves:/i.test(kw)) {
     parts.push(`min_faves:${minFaves}`);
   }
-  if (form.excludeReplies) parts.push('-filter:replies');
-  if (form.excludeRetweets) parts.push('-filter:nativeretweets');
+  if (form.repliesMode === 'false') parts.push('-filter:replies');
+  if (form.retweetsMode === 'false') parts.push('-filter:nativeretweets');
   return parts.join(' ').trim();
 }
 

@@ -411,8 +411,10 @@ function buildSearchUrl(payload: RunTaskPayload): string {
   if (Number.isInteger(minFaves) && minFaves > 0 && !/\bmin_faves:/i.test(payload.keyword || '')) {
     parts.push(`min_faves:${minFaves}`);
   }
-  if (payload.exclude_replies ?? true) parts.push('-filter:replies');
-  if (payload.exclude_retweets ?? true) parts.push('-filter:nativeretweets');
+  const excludeReplies = payload.exclude_replies ?? (payload.replies ? payload.replies === 'false' : true);
+  const excludeRetweets = payload.exclude_retweets ?? (payload.retweets ? payload.retweets === 'false' : true);
+  if (excludeReplies) parts.push('-filter:replies');
+  if (excludeRetweets) parts.push('-filter:nativeretweets');
 
   const query = parts.join(' ').trim();
   if (!query) {

@@ -90,8 +90,8 @@ const INITIAL_X_SEARCH: XSearchFormState = {
   langs: [],
   mediaFilter: 'filter:media',
   excludeVideos: false,
-  excludeReplies: true,
-  excludeRetweets: true,
+  repliesMode: 'false',
+  retweetsMode: 'false',
   searchTab: 'live',
   sinceDate: '',
   untilDate: '',
@@ -107,8 +107,8 @@ const INITIAL_X_LINKS: XLinksFormState = {
   keywordOr: false,
   langs: [],
   mediaFilter: '',
-  excludeReplies: false,
-  excludeRetweets: false,
+  repliesMode: 'false',
+  retweetsMode: 'false',
 };
 
 const INITIAL_TG_FORM: TgFormState = {
@@ -135,16 +135,12 @@ const INITIAL_SAVE_OPTS: SaveOptionsState = {
   skipExistingByName: true,
   tgFilenameSelect: '{msg_id}_{file_name}',
   tgFilenameCustom: '{msg_id}_{file_name}',
-  advRetweets: 'false',
-  advReplies: 'false',
   advInclude: 'default',
   advSize: 'orig,4096x4096,large,medium,small',
   advQuoted: false,
   advConversations: false,
   advPinned: false,
   advFilterAds: true,
-  advVideos: true,
-  advMediaType: 'all',
   advCustomFilter: '',
   advFilesizeMin: '',
   advFilesizeMax: '',
@@ -503,62 +499,7 @@ export function App() {
     };
   }, [refreshHealth, appendUiLog]);
 
-  // Bidirectional media sync helpers
-  const syncMediaToAdvanced = (tabMedia: string) => {
-    if (tabMedia === 'filter:images') {
-      setSaveOpts((prev) => ({ ...prev, advMediaType: 'images', advVideos: false }));
-    } else if (tabMedia === 'filter:videos') {
-      setSaveOpts((prev) => ({ ...prev, advMediaType: 'videos', advVideos: true }));
-    } else {
-      setSaveOpts((prev) => ({ ...prev, advMediaType: 'all', advVideos: true }));
-    }
-  };
 
-  const handleSearchMediaChanged = (mediaVal: string) => {
-    setSearchForm((prev) => ({
-      ...prev,
-      mediaFilter: mediaVal,
-      excludeVideos: mediaVal === 'filter:images' ? prev.excludeVideos : false,
-    }));
-    syncMediaToAdvanced(mediaVal);
-  };
-
-  const handleLinksMediaChanged = (mediaVal: string) => {
-    setLinksForm((prev) => ({ ...prev, mediaFilter: mediaVal }));
-    syncMediaToAdvanced(mediaVal);
-  };
-
-  const handleAdvMediaTypeChanged = (advType: SaveOptionsState['advMediaType']) => {
-    setSaveOpts((prev) => ({
-      ...prev,
-      advMediaType: advType,
-      advVideos: advType === 'images' ? false : true,
-    }));
-    const targetMedia = advType === 'images' ? 'filter:images' : advType === 'videos' ? 'filter:videos' : '';
-    if (xMode === 'search') {
-      setSearchForm((prev) => ({
-        ...prev,
-        mediaFilter: targetMedia || (prev.mediaFilter === 'filter:media' ? 'filter:media' : ''),
-      }));
-    } else {
-      setLinksForm((prev) => ({ ...prev, mediaFilter: targetMedia }));
-    }
-  };
-
-  const handleAdvVideosChanged = (checked: boolean) => {
-    setSaveOpts((prev) => ({
-      ...prev,
-      advVideos: checked,
-      advMediaType: !checked ? 'images' : prev.advMediaType === 'images' ? 'all' : prev.advMediaType,
-    }));
-    if (!checked) {
-      if (xMode === 'search') {
-        setSearchForm((prev) => ({ ...prev, mediaFilter: 'filter:images' }));
-      } else {
-        setLinksForm((prev) => ({ ...prev, mediaFilter: 'filter:images' }));
-      }
-    }
-  };
 
   // Helper to read/write input value by translator target
   const getTargetInput = useCallback(
@@ -1025,6 +966,14 @@ export function App() {
           ? saveOpts.advFilenameCustom.trim() || '{tweet_id}_{num}.{extension}'
           : saveOpts.advFilenameSelect;
 
+      const activeTabMedia = xMode === 'search' ? searchForm.mediaFilter : linksForm.mediaFilter;
+      const derivedMediaType =
+        activeTabMedia === 'filter:images'
+          ? 'images'
+          : activeTabMedia === 'filter:videos'
+            ? 'videos'
+            : 'all';
+
       const payload: Record<string, unknown> = {
         mode: xMode,
         simulate,
@@ -1033,8 +982,8 @@ export function App() {
         langs: searchForm.langs,
         media_filter: searchForm.mediaFilter,
         exclude_videos: searchForm.excludeVideos,
-        exclude_replies: searchForm.excludeReplies,
-        exclude_retweets: searchForm.excludeRetweets,
+        exclude_replies: searchForm.repliesMode === 'false',
+        exclude_retweets: searchForm.retweetsMode === 'false',
         search_tab: searchForm.searchTab,
         since_date: searchForm.sinceDate,
         until_date: searchForm.untilDate,
@@ -1044,23 +993,23 @@ export function App() {
         links_keyword: normalizeAdjacentHashtags(linksForm.keyword.trim()),
         links_langs: linksForm.langs,
         links_media_filter: linksForm.mediaFilter,
-        links_exclude_replies: linksForm.excludeReplies,
-        links_exclude_retweets: linksForm.excludeRetweets,
+        links_exclude_replies: linksForm.repliesMode === 'false',
+        links_exclude_retweets: linksForm.retweetsMode === 'false',
         output_dir: saveOpts.outputDir.trim() || './downloads',
         folder_mode: saveOpts.folderMode,
         caption_mode: saveOpts.captionMode,
         use_archive: saveOpts.useArchive,
         skip_existing_by_name: saveOpts.skipExistingByName,
-        retweets: saveOpts.advRetweets,
-        replies: saveOpts.advReplies,
+        retweets: xMode === 'search' ? searchForm.retweetsMode : linksForm.retweetsMode,
+        replies: xMode === 'search' ? searchForm.repliesMode : linksForm.repliesMode,
         include: saveOpts.advInclude,
         size_preset: saveOpts.advSize,
         quoted: saveOpts.advQuoted,
         conversations: saveOpts.advConversations,
         pinned: saveOpts.advPinned,
         filter_ads: saveOpts.advFilterAds,
-        videos: saveOpts.advVideos,
-        media_type_filter: saveOpts.advMediaType,
+        videos: activeTabMedia !== 'filter:images',
+        media_type_filter: derivedMediaType,
         custom_filter: saveOpts.advCustomFilter,
         filesize_min: saveOpts.advFilesizeMin,
         filesize_max: saveOpts.advFilesizeMax,
@@ -1272,14 +1221,12 @@ export function App() {
                 keywordOr: false,
                 langs: [],
                 mediaFilter: '',
-                excludeReplies: false,
-                excludeRetweets: false,
+                repliesMode: 'false',
+                retweetsMode: 'false',
               }))
             }
             linksTranslator={translators.links}
             onToggleLinksTranslator={() => handleToggleTranslator('links')}
-            onSearchMediaChanged={handleSearchMediaChanged}
-            onLinksMediaChanged={handleLinksMediaChanged}
           />
         ) : (
           <TelegramWorkspace
@@ -1305,8 +1252,6 @@ export function App() {
           activePlatform={activePlatform}
           saveOpts={saveOpts}
           onUpdateSaveOpts={(patch) => setSaveOpts((prev) => ({ ...prev, ...patch }))}
-          onAdvMediaTypeChanged={handleAdvMediaTypeChanged}
-          onAdvVideosChanged={handleAdvVideosChanged}
           onPickFolder={handlePickFolder}
           onOpenFolder={handleOpenFolder}
           onViewDownloads={() => setDownloadsModalOpen(true)}

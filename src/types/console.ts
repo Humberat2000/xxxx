@@ -121,6 +121,9 @@ export interface TranslatorState {
   lastAppliedFormula: string;
 }
 
+export type RetweetPolicy = 'false' | 'true' | 'original';
+export type ReplyPolicy = 'false' | 'true' | 'self';
+
 export interface XSearchFormState {
   keyword: string;
   keywordOr: boolean;
@@ -128,8 +131,8 @@ export interface XSearchFormState {
   langs: string[];
   mediaFilter: string;
   excludeVideos: boolean;
-  excludeReplies: boolean;
-  excludeRetweets: boolean;
+  repliesMode: ReplyPolicy;
+  retweetsMode: RetweetPolicy;
   searchTab: SearchTab;
   sinceDate: string;
   untilDate: string;
@@ -145,8 +148,8 @@ export interface XLinksFormState {
   keywordOr: boolean;
   langs: string[];
   mediaFilter: string;
-  excludeReplies: boolean;
-  excludeRetweets: boolean;
+  repliesMode: ReplyPolicy;
+  retweetsMode: RetweetPolicy;
 }
 
 export interface TgFormState {
@@ -173,16 +176,12 @@ export interface SaveOptionsState {
   skipExistingByName: boolean;
   tgFilenameSelect: string;
   tgFilenameCustom: string;
-  advRetweets: 'false' | 'true' | 'original';
-  advReplies: 'false' | 'true' | 'self';
   advInclude: string;
   advSize: string;
   advQuoted: boolean;
   advConversations: boolean;
   advPinned: boolean;
   advFilterAds: boolean;
-  advVideos: boolean;
-  advMediaType: 'all' | 'images' | 'videos';
   advCustomFilter: string;
   advFilesizeMin: string;
   advFilesizeMax: string;

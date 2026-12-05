@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import type {
   RecentSearchEntry,
+  ReplyPolicy,
+  RetweetPolicy,
   SearchTab,
   TranslateLangCode,
   TranslatorState,
@@ -67,8 +69,6 @@ interface XWorkspaceProps {
   onResetLinksFilters: () => void;
   linksTranslator: TranslatorState;
   onToggleLinksTranslator: () => void;
-  onSearchMediaChanged: (mediaVal: string) => void;
-  onLinksMediaChanged: (mediaVal: string) => void;
 }
 
 export const XWorkspace: React.FC<XWorkspaceProps> = ({
@@ -94,8 +94,6 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   onResetLinksFilters,
   linksTranslator,
   onToggleLinksTranslator,
-  onSearchMediaChanged,
-  onLinksMediaChanged,
 }) => {
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
   const [showLinksFilter, setShowLinksFilter] = useState(false);
@@ -268,7 +266,12 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               <select
                 id="search-media"
                 value={searchForm.mediaFilter}
-                onChange={(e) => onSearchMediaChanged(e.target.value)}
+                onChange={(e) =>
+                  onUpdateSearchForm({
+                    mediaFilter: e.target.value,
+                    excludeVideos: e.target.value === 'filter:images' ? searchForm.excludeVideos : false,
+                  })
+                }
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
               >
                 <option value="filter:media">包含图片或视频的推文</option>
@@ -326,33 +329,47 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Toggles + Advanced Search */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700 dark:text-slate-300">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input
-                  id="search-exclude-replies"
-                  type="checkbox"
-                  checked={searchForm.excludeReplies}
-                  onChange={(e) => onUpdateSearchForm({ excludeReplies: e.target.checked })}
-                  className="rounded border-slate-300 dark:border-slate-600 text-indigo-600"
-                />
-                <span>排除评论区回复</span>
-              </label>
+          {/* Replies / Retweets Policy + Advanced Search */}
+          <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-end gap-3 text-xs text-slate-700 dark:text-slate-300">
+              <div>
+                <label htmlFor="search-retweets-mode" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  转发推文策略
+                </label>
+                <select
+                  id="search-retweets-mode"
+                  value={searchForm.retweetsMode}
+                  onChange={(e) =>
+                    onUpdateSearchForm({ retweetsMode: e.target.value as RetweetPolicy })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs"
+                >
+                  <option value="false">排除纯转发（推荐）</option>
+                  <option value="true">包含转发推文</option>
+                  <option value="original">包含转发并提取原推文</option>
+                </select>
+              </div>
 
-              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input
-                  id="search-exclude-retweets"
-                  type="checkbox"
-                  checked={searchForm.excludeRetweets}
-                  onChange={(e) => onUpdateSearchForm({ excludeRetweets: e.target.checked })}
-                  className="rounded border-slate-300 dark:border-slate-600 text-indigo-600"
-                />
-                <span>排除纯转发</span>
-              </label>
+              <div>
+                <label htmlFor="search-replies-mode" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  回复推文策略
+                </label>
+                <select
+                  id="search-replies-mode"
+                  value={searchForm.repliesMode}
+                  onChange={(e) =>
+                    onUpdateSearchForm({ repliesMode: e.target.value as ReplyPolicy })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs"
+                >
+                  <option value="false">排除评论区回复（推荐）</option>
+                  <option value="true">包含回复推文</option>
+                  <option value="self">仅作者自回复</option>
+                </select>
+              </div>
 
               {searchForm.mediaFilter === 'filter:images' && (
-                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <label className="inline-flex items-center gap-1.5 pb-1.5 cursor-pointer select-none">
                   <input
                     id="search-exclude-videos"
                     type="checkbox"
@@ -678,7 +695,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   <select
                     id="links-media"
                     value={linksForm.mediaFilter}
-                    onChange={(e) => onLinksMediaChanged(e.target.value)}
+                    onChange={(e) => onUpdateLinksForm({ mediaFilter: e.target.value })}
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   >
                     <option value="">默认不限制媒体格式</option>
@@ -711,27 +728,42 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 text-xs">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    id="links-exclude-replies"
-                    type="checkbox"
-                    checked={linksForm.excludeReplies}
-                    onChange={(e) => onUpdateLinksForm({ excludeReplies: e.target.checked })}
-                    className="rounded border-slate-300 text-indigo-600"
-                  />
-                  <span>排除评论区回复</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    id="links-exclude-retweets"
-                    type="checkbox"
-                    checked={linksForm.excludeRetweets}
-                    onChange={(e) => onUpdateLinksForm({ excludeRetweets: e.target.checked })}
-                    className="rounded border-slate-300 text-indigo-600"
-                  />
-                  <span>排除纯转发</span>
-                </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="links-retweets-mode" className="block text-[11px] font-medium mb-1">
+                    转发推文策略
+                  </label>
+                  <select
+                    id="links-retweets-mode"
+                    value={linksForm.retweetsMode}
+                    onChange={(e) =>
+                      onUpdateLinksForm({ retweetsMode: e.target.value as RetweetPolicy })
+                    }
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  >
+                    <option value="false">排除纯转发（推荐）</option>
+                    <option value="true">包含转发推文</option>
+                    <option value="original">包含转发并提取原推文</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="links-replies-mode" className="block text-[11px] font-medium mb-1">
+                    回复推文策略
+                  </label>
+                  <select
+                    id="links-replies-mode"
+                    value={linksForm.repliesMode}
+                    onChange={(e) =>
+                      onUpdateLinksForm({ repliesMode: e.target.value as ReplyPolicy })
+                    }
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  >
+                    <option value="false">排除评论区回复（推荐）</option>
+                    <option value="true">包含回复推文</option>
+                    <option value="self">仅作者自回复</option>
+                  </select>
+                </div>
               </div>
             </div>
           )}
