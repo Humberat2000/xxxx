@@ -130,12 +130,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
           <span className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0">
             1
           </span>
-          <div>
-            <h2 className="text-sm sm:text-base font-bold">选择下载目标与筛选条件</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              支持构建多语言复合搜索表达式，或直接粘贴推文 / 主页链接下载
-            </p>
-          </div>
+          <h2 className="text-sm sm:text-base font-bold">选择下载目标与筛选条件</h2>
         </div>
 
         <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">

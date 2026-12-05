@@ -51,12 +51,7 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
           <span className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0">
             2
           </span>
-          <div>
-            <h2 className="text-sm sm:text-base font-bold">设置保存目录、去重与高级选项</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              全局 SQLite + 文本去重与同名文件扫描双保险，避免重复下载浪费流量
-            </p>
-          </div>
+          <h2 className="text-sm sm:text-base font-bold">设置保存目录、去重与高级选项</h2>
         </div>
       </div>
 

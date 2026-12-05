@@ -150,12 +150,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
           <span className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0">
             3
           </span>
-          <div>
-            <h2 className="text-sm sm:text-base font-bold">运行任务与实时终端监控</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              先点「试跑预览」确认匹配数量无误，再点击「开始下载」落盘并写入全局台账
-            </p>
-          </div>
+          <h2 className="text-sm sm:text-base font-bold">运行任务与实时终端监控</h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

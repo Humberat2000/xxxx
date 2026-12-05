@@ -117,12 +117,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           <span className="w-7 h-7 rounded-lg bg-sky-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
             1
           </span>
-          <div>
-            <h2 className="text-sm sm:text-base font-bold">选择 Telegram 群组、频道或消息链接</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              支持单群/频道下载、自定义文件夹批量检索、以及全域消息按标签过滤提取
-            </p>
-          </div>
+          <h2 className="text-sm sm:text-base font-bold">选择 Telegram 群组、频道或消息链接</h2>
         </div>
 
         <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
@@ -159,14 +154,9 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
         <div className="space-y-3">
           {!tgStatus.isAuthorized ? (
             <div className="rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5 text-xs">
-                <p className="font-semibold text-sky-900 dark:text-sky-200">
-                  需要先登录 Telegram 账号才能拉取已加入的群组与分组文件夹
-                </p>
-                <p className="text-sky-700/80 dark:text-sky-300/80">
-                  登录凭证仅保存在本地会话文件，安全可随时退出。
-                </p>
-              </div>
+              <p className="text-xs font-semibold text-sky-900 dark:text-sky-200">
+                需要先登录 Telegram 账号才能拉取已加入的群组与分组文件夹
+              </p>
               <button
                 type="button"
                 onClick={onOpenTgLogin}

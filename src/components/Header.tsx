@@ -45,9 +45,6 @@ export const Header: React.FC<HeaderProps> = ({
                 v2
               </span>
             </div>
-            <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
-              gallery-dl · Telethon MTProto · SQLite 统一任务与去重底座
-            </p>
           </div>
         </div>
 

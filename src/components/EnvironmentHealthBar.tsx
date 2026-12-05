@@ -148,9 +148,6 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
                 <div className="text-xs font-semibold truncate mt-0.5">
                   {health.has_token ? '已配置，支持搜索与受限媒体' : '未配置 (部分搜索可能受限)'}
                 </div>
-                <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                  点击可编辑或通过浏览器扩展同步
-                </div>
               </div>
             </button>
           </div>
@@ -179,9 +176,6 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
                     {extensionReady ? 'Chrome 扩展桥接已连接' : '扩展未连接 (可手动或安装扩展)'}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  支持一边浏览 X 搜索结果、一边同步链接与 auth_token 到本控制台
-                </p>
               </div>
             </div>
 
@@ -279,9 +273,11 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
                     ? `${tgStatus.user?.firstName || '已登录'}${tgStatus.user?.username ? ` (@${tgStatus.user.username})` : ''}`
                     : '未登录 — 点击填入 API ID 与手机号'}
                 </div>
-                <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                  {tgStatus.phoneMasked ? `手机号: ${tgStatus.phoneMasked}` : '支持两步验证密码与本地会话缓存'}
-                </div>
+                {tgStatus.phoneMasked && (
+                  <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                    手机号: {tgStatus.phoneMasked}
+                  </div>
+                )}
               </div>
             </button>
 
@@ -297,9 +293,6 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
                   {tgStatus.isAuthorized
                     ? `${tgStatus.dialogsCount} 个对话 · ${tgFoldersCount} 个自定义文件夹`
                     : '登录后自动同步全部对话与分组'}
-                </div>
-                <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                  支持多群全局标签检索与直接链接下载
                 </div>
               </div>
             </div>
