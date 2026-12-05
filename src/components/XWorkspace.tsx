@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
+  BookOpen,
+  ChevronDown,
   ClipboardCopy,
   Eraser,
   ExternalLink,
@@ -13,6 +15,9 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  BuiltinLexiconEntry,
+  BuiltinLexiconMutationResult,
+  BuiltinLexiconUpdatePayload,
   RecentSearchEntry,
   ReplyPolicy,
   RetweetPolicy,
@@ -31,6 +36,8 @@ import {
   LANG_FILTER_OPTIONS,
   SEARCH_TAB_LABELS,
 } from '../utils/xQuery';
+import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
+import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
 
 interface XWorkspaceProps {
@@ -58,7 +65,11 @@ interface XWorkspaceProps {
       | { type: 'toggleTerm'; termIdx: number }
       | { type: 'close' },
   ) => void;
-  onOpenCustomLexicon?: () => void;
+  lexiconWords: string[];
+  lexiconEntries: BuiltinLexiconEntry[];
+  onAddLexiconWord: (word: string, sourceLang?: 'auto' | TranslateLangCode) => Promise<BuiltinLexiconMutationResult>;
+  onUpdateLexiconEntry: (payload: BuiltinLexiconUpdatePayload) => Promise<BuiltinLexiconMutationResult>;
+  onDeleteLexiconWord: (word: string) => Promise<BuiltinLexiconMutationResult>;
   recentSearches: RecentSearchEntry[];
   onApplyRecentSearch: (entry: RecentSearchEntry) => void;
   onOpenSearchInX: (url: string) => void;
@@ -84,7 +95,11 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   searchTranslator,
   onToggleSearchTranslator,
   onTranslatorAction,
-  onOpenCustomLexicon,
+  lexiconWords,
+  lexiconEntries,
+  onAddLexiconWord,
+  onUpdateLexiconEntry,
+  onDeleteLexiconWord,
   recentSearches,
   onApplyRecentSearch,
   onOpenSearchInX,
@@ -100,6 +115,8 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
 }) => {
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
   const [showLinksFilter, setShowLinksFilter] = useState(false);
+  const [searchLexiconOpen, setSearchLexiconOpen] = useState(false);
+  const [linksLexiconOpen, setLinksLexiconOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const searchQueryPreview = buildSearchQueryParts(searchForm);
@@ -187,14 +204,32 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
 
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-              <input
+              <KeywordSuggestInput
                 id="search-keyword"
-                type="text"
                 value={searchForm.keyword}
-                onChange={(e) => onUpdateSearchForm({ keyword: e.target.value })}
-                placeholder="例如：#插画 原创 或 #早泄#阳痿"
-                className="flex-1 min-w-[200px] px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                onChange={(next) => onUpdateSearchForm({ keyword: next })}
+                placeholder="例如：#插画 原创 或打字匹配词库（如：早）"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                words={lexiconWords}
+                useOr={searchForm.keywordOr}
               />
+              <button
+                id="btn-toggle-search-lexicon"
+                type="button"
+                onClick={() => setSearchLexiconOpen((v) => !v)}
+                aria-expanded={searchLexiconOpen}
+                className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
+                  searchLexiconOpen
+                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>词库</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${searchLexiconOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
               <button
                 id="btn-translate-search-kw"
                 type="button"
@@ -222,8 +257,22 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               )}
             </div>
 
+            <BuiltinLexiconPanel
+              open={searchLexiconOpen}
+              onClose={() => setSearchLexiconOpen(false)}
+              words={lexiconWords}
+              entries={lexiconEntries}
+              currentQuery={searchForm.keyword}
+              useOr={searchForm.keywordOr}
+              onUpdateQuery={(nextQuery) => onUpdateSearchForm({ keyword: nextQuery })}
+              onAddWord={onAddLexiconWord}
+              onUpdateEntry={onUpdateLexiconEntry}
+              onDeleteWord={onDeleteLexiconWord}
+            />
+
             <KeywordTranslator
               translator={searchTranslator}
+              currentInput={searchForm.keyword}
               onChangeScope={(value) => onTranslatorAction('search', { type: 'scope', value })}
               onChangeStrategy={(value) => onTranslatorAction('search', { type: 'strategy', value })}
               onToggleLang={(lang) => onTranslatorAction('search', { type: 'toggleLang', lang })}
@@ -240,7 +289,6 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 onTranslatorAction('search', { type: 'toggleSynonym', termIdx, lang, synonym })
               }
               onToggleTermEnabled={(termIdx) => onTranslatorAction('search', { type: 'toggleTerm', termIdx })}
-              onOpenCustomLexicon={onOpenCustomLexicon}
               onClose={() => onTranslatorAction('search', { type: 'close' })}
             />
           </div>
@@ -491,7 +539,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     onChange={(e) => onUpdateSearchForm({ autoSyncSearch: e.target.checked })}
                     className="rounded border-slate-300 dark:border-slate-600 text-indigo-600"
                   />
-                  <span>输入即同步至分屏 X 窗口</span>
+                  <span>输入即同步至右侧分屏 X</span>
                 </label>
 
                 <button
@@ -499,6 +547,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   type="button"
                   disabled={!searchUrlPreview}
                   onClick={() => searchUrlPreview && onOpenSearchInX(searchUrlPreview)}
+                  title="优先在右侧 X 拆分视图中直接打开当前搜索"
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   <ExternalLink className="w-3 h-3" />
@@ -643,14 +692,32 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               </div>
 
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                <input
+                <KeywordSuggestInput
                   id="links-keyword"
-                  type="text"
                   value={linksForm.keyword}
-                  onChange={(e) => onUpdateLinksForm({ keyword: e.target.value })}
+                  onChange={(next) => onUpdateLinksForm({ keyword: next })}
                   placeholder="只下载正文中包含这些关键词或 #标签的推文..."
-                  className="flex-1 min-w-[180px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none"
+                  words={lexiconWords}
+                  useOr={linksForm.keywordOr}
                 />
+                <button
+                  id="btn-toggle-links-lexicon"
+                  type="button"
+                  onClick={() => setLinksLexiconOpen((v) => !v)}
+                  aria-expanded={linksLexiconOpen}
+                  className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer shrink-0 ${
+                    linksLexiconOpen
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>词库</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${linksLexiconOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
                 <button
                   type="button"
                   onClick={onToggleLinksTranslator}
@@ -659,6 +726,18 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   <Languages className="w-3.5 h-3.5" />
                   <span>多语言</span>
                 </button>
+                {linksForm.keyword && (
+                  <button
+                    id="btn-clear-links-kw"
+                    type="button"
+                    onClick={() => onUpdateLinksForm({ keyword: '' })}
+                    className="inline-flex items-center gap-1 px-2 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer shrink-0"
+                    title="清空关键词"
+                  >
+                    <Eraser className="w-3.5 h-3.5" />
+                    <span>清空</span>
+                  </button>
+                )}
                 <label className="inline-flex items-center gap-1 text-xs cursor-pointer shrink-0">
                   <input
                     id="links-opt-keyword-or"
@@ -671,8 +750,22 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 </label>
               </div>
 
+              <BuiltinLexiconPanel
+                open={linksLexiconOpen}
+                onClose={() => setLinksLexiconOpen(false)}
+                words={lexiconWords}
+                entries={lexiconEntries}
+                currentQuery={linksForm.keyword}
+                useOr={linksForm.keywordOr}
+                onUpdateQuery={(nextQuery) => onUpdateLinksForm({ keyword: nextQuery })}
+                onAddWord={onAddLexiconWord}
+                onUpdateEntry={onUpdateLexiconEntry}
+                onDeleteWord={onDeleteLexiconWord}
+              />
+
               <KeywordTranslator
                 translator={linksTranslator}
+                currentInput={linksForm.keyword}
                 onChangeScope={(value) => onTranslatorAction('links', { type: 'scope', value })}
                 onChangeStrategy={(value) => onTranslatorAction('links', { type: 'strategy', value })}
                 onToggleLang={(lang) => onTranslatorAction('links', { type: 'toggleLang', lang })}
@@ -689,7 +782,6 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   onTranslatorAction('links', { type: 'toggleSynonym', termIdx, lang, synonym })
                 }
                 onToggleTermEnabled={(termIdx) => onTranslatorAction('links', { type: 'toggleTerm', termIdx })}
-                onOpenCustomLexicon={onOpenCustomLexicon}
                 onClose={() => onTranslatorAction('links', { type: 'close' })}
               />
 

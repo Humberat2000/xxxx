@@ -1,4 +1,7 @@
 import type {
+  BuiltinLexiconEntry,
+  BuiltinLexiconMutationResult,
+  BuiltinLexiconUpdatePayload,
   CustomLexiconEntry,
   DownloadedFileItem,
   HealthData,
@@ -152,6 +155,32 @@ export const consoleApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    }),
+  getBuiltinLexicon: () =>
+    apiJson<{
+      ok: boolean;
+      entries: BuiltinLexiconEntry[];
+      zhWords: string[];
+      totalEntries: number;
+      totalZhWords: number;
+    }>('/api/lexicon/builtin'),
+  addBuiltinLexiconWord: (word: string, sourceLang: 'auto' | TranslateLangCode = 'auto') =>
+    apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ word, sourceLang }),
+    }),
+  updateBuiltinLexiconEntry: (payload: BuiltinLexiconUpdatePayload) =>
+    apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteBuiltinLexiconWord: (word: string) =>
+    apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ word }),
     }),
   setXBrowserMode: (mode: 'split_windows' | 'dual_tabs') =>
     apiJson('/api/x-browser/mode', {

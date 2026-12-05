@@ -102,6 +102,36 @@ export interface CustomLexiconEntry {
   updated_at: string;
 }
 
+export interface BuiltinLexiconEntry {
+  zh: string[];
+  en: string[];
+  ja: string[];
+  ko: string[];
+}
+
+export interface BuiltinLexiconMutationResult {
+  ok: boolean;
+  existed?: boolean;
+  removed?: number;
+  word: string;
+  sourceLang?: TranslateLangCode;
+  displayZh?: string;
+  entryIndex?: number;
+  entry?: BuiltinLexiconEntry;
+  warnings?: string[];
+  entries: BuiltinLexiconEntry[];
+  zhWords: string[];
+}
+
+export interface BuiltinLexiconUpdatePayload {
+  index?: number;
+  originalWord?: string;
+  zh: string[];
+  en: string[];
+  ja: string[];
+  ko: string[];
+}
+
 export interface TranslateTermState {
   index: number;
   source_text: string;

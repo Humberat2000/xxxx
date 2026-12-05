@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import translationLexiconSeed from '../translation_lexicon.json';
 import { consoleApi, formatApiError } from './api/client';
 import { EnvironmentHealthBar } from './components/EnvironmentHealthBar';
 import { ExecutionMonitorStep } from './components/ExecutionMonitorStep';
 import { Header } from './components/Header';
-import { CustomLexiconModal } from './components/modals/CustomLexiconModal';
 import { DownloadsModal } from './components/modals/DownloadsModal';
 import { ExtensionGuideModal } from './components/modals/ExtensionGuideModal';
 import { HistoryLedgerModal } from './components/modals/HistoryLedgerModal';
@@ -13,6 +13,8 @@ import { SaveOptionsStep } from './components/SaveOptionsStep';
 import { TelegramWorkspace } from './components/TelegramWorkspace';
 import { XWorkspace } from './components/XWorkspace';
 import type {
+  BuiltinLexiconEntry,
+  BuiltinLexiconUpdatePayload,
   CapturedLinkItem,
   HealthData,
   LogEntry,
@@ -46,12 +48,14 @@ import {
   formatTokenClient,
   getAllChatsScopeLabel,
   getTermSelectionKey,
+  isSearchOperatorToken,
   normalizeAdjacentHashtags,
   normalizeTokenKey,
   openExternalSafe,
   parseSynonymInputList,
   parseTgTagsList,
   reformatKeywordTokensByOrMode,
+  splitKeywordTokens,
   TRANSLATE_LANGS,
 } from './utils/xQuery';
 
@@ -64,6 +68,25 @@ const STORAGE_KEYS = {
   recentSearches: 'gdl_recent_searches',
   prefs: 'gdl_non_secret_prefs',
 };
+
+function extractZhWordsFromEntries(entries: BuiltinLexiconEntry[]): string[] {
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const entry of entries) {
+    for (const raw of entry.zh || []) {
+      const w = String(raw || '').trim();
+      if (!w) continue;
+      const k = w.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      words.push(w);
+    }
+  }
+  return words;
+}
+
+const INITIAL_LEXICON_ENTRIES = translationLexiconSeed as BuiltinLexiconEntry[];
+const INITIAL_LEXICON_ZH_WORDS = extractZhWordsFromEntries(INITIAL_LEXICON_ENTRIES);
 
 const INITIAL_HEALTH: HealthData = {
   ok: true,
@@ -176,6 +199,13 @@ function nowHms(): string {
   return d.toTimeString().slice(0, 8);
 }
 
+function isContextInvalidatedPayload(data: { errorCode?: string; error?: string } | null | undefined): boolean {
+  if (!data) return false;
+  if (data.errorCode === 'CONTEXT_INVALIDATED') return true;
+  const msg = String(data.error || '').toLowerCase();
+  return msg.includes('context invalidated') || msg.includes('receiving end does not exist');
+}
+
 function loadJsonStorage<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -205,20 +235,28 @@ export function App() {
   const [xMode, setXMode] = useState<XMode>('search');
   const [xBrowserMode, setXBrowserMode] = useState<XBrowserMode>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEYS.browserMode) === 'dual_tabs' ? 'dual_tabs' : 'split_windows';
+      return localStorage.getItem(STORAGE_KEYS.browserMode) === 'split_windows' ? 'split_windows' : 'dual_tabs';
     } catch {
-      return 'split_windows';
+      return 'dual_tabs';
     }
   });
 
   // Backend & Extension Status
   const [backendAvailable, setBackendAvailable] = useState(true);
   const [extensionReady, setExtensionReady] = useState(false);
+  const [extensionBridgeInfo, setExtensionBridgeInfo] = useState<{
+    hasXTab: boolean;
+    sameWindow: boolean;
+    inSplitView: boolean;
+    needsReload: boolean;
+  }>({ hasXTab: false, sameWindow: false, inSplitView: false, needsReload: false });
   const [health, setHealth] = useState<HealthData>(INITIAL_HEALTH);
   const [tgStatus, setTgStatus] = useState<TgStatus>(INITIAL_TG_STATUS);
   const [tgDialogs, setTgDialogs] = useState<TgDialogItem[]>([]);
   const [tgFolders, setTgFolders] = useState<TgDialogFolder[]>([]);
   const [historyCount, setHistoryCount] = useState(0);
+  const [lexiconEntries, setLexiconEntries] = useState<BuiltinLexiconEntry[]>(INITIAL_LEXICON_ENTRIES);
+  const [lexiconWords, setLexiconWords] = useState<string[]>(INITIAL_LEXICON_ZH_WORDS);
 
   // Forms (with safe localStorage restoration)
   const [searchForm, setSearchForm] = useState<XSearchFormState>(() => {
@@ -262,6 +300,16 @@ export function App() {
     links: null,
     tg: null,
   });
+  const translateReqEpochRef = useRef<Record<TranslatorTarget, number>>({
+    search: 0,
+    links: 0,
+    tg: 0,
+  });
+  const lexiconSnapshotRef = useRef<{ entries: BuiltinLexiconEntry[]; words: string[] }>({
+    entries: INITIAL_LEXICON_ENTRIES,
+    words: INITIAL_LEXICON_ZH_WORDS,
+  });
+  lexiconSnapshotRef.current = { entries: lexiconEntries, words: lexiconWords };
   const autoSyncTimerRef = useRef<number | null>(null);
   const [syncStatusText, setSyncStatusText] = useState('');
 
@@ -283,7 +331,6 @@ export function App() {
   const [tgAuthOpen, setTgAuthOpen] = useState(false);
   const [downloadsModalOpen, setDownloadsModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
-  const [customLexiconOpen, setCustomLexiconOpen] = useState(false);
 
   const appendUiLog = useCallback((text: string, level: LogEntry['level'] = 'info') => {
     setLogs((prev) => [...prev, { ts: nowHms(), level, text }]);
@@ -452,10 +499,82 @@ export function App() {
     statusTimerRef.current = window.setInterval(pollStatusOnce, 500);
   }, [pollStatusOnce]);
 
-  // Initial mount: check health, tasks, running task, Chrome extension bridge
+  const pushLexiconSnapshotToExtension = useCallback(
+    (entries: BuiltinLexiconEntry[], zhWords: string[]) => {
+      try {
+        window.postMessage(
+          {
+            source: 'x_console_page',
+            type: 'LEXICON_SNAPSHOT',
+            entries,
+            zhWords,
+          },
+          '*',
+        );
+      } catch {
+        // ignore
+      }
+    },
+    [],
+  );
+
+  const refreshBuiltinLexicon = useCallback(async () => {
+    try {
+      const res = await consoleApi.getBuiltinLexicon();
+      if (Array.isArray(res.entries) && Array.isArray(res.zhWords)) {
+        setLexiconEntries(res.entries);
+        setLexiconWords(res.zhWords);
+        pushLexiconSnapshotToExtension(res.entries, res.zhWords);
+      }
+    } catch {
+      // fallback to bundled seed / existing state
+    }
+  }, [pushLexiconSnapshotToExtension]);
+
+  const handleAddLexiconWord = useCallback(
+    async (word: string, sourceLang?: 'auto' | TranslateLangCode) => {
+      const res = await consoleApi.addBuiltinLexiconWord(word, sourceLang);
+      const nextEntries = res.entries || [];
+      const nextWords = res.zhWords || [];
+      setLexiconEntries(nextEntries);
+      setLexiconWords(nextWords);
+      pushLexiconSnapshotToExtension(nextEntries, nextWords);
+      return res;
+    },
+    [pushLexiconSnapshotToExtension],
+  );
+
+  const handleUpdateLexiconEntry = useCallback(
+    async (payload: BuiltinLexiconUpdatePayload) => {
+      const res = await consoleApi.updateBuiltinLexiconEntry(payload);
+      const nextEntries = res.entries || [];
+      const nextWords = res.zhWords || [];
+      setLexiconEntries(nextEntries);
+      setLexiconWords(nextWords);
+      pushLexiconSnapshotToExtension(nextEntries, nextWords);
+      return res;
+    },
+    [pushLexiconSnapshotToExtension],
+  );
+
+  const handleDeleteLexiconWord = useCallback(
+    async (word: string) => {
+      const res = await consoleApi.deleteBuiltinLexiconWord(word);
+      const nextEntries = res.entries || [];
+      const nextWords = res.zhWords || [];
+      setLexiconEntries(nextEntries);
+      setLexiconWords(nextWords);
+      pushLexiconSnapshotToExtension(nextEntries, nextWords);
+      return res;
+    },
+    [pushLexiconSnapshotToExtension],
+  );
+
+  // Initial mount: check health, tasks, built-in lexicon, running task, Chrome extension bridge
   useEffect(() => {
     refreshHealth();
     refreshRecentTasks();
+    refreshBuiltinLexicon();
     consoleApi
       .getStatus(0)
       .then((st) => {
@@ -477,38 +596,100 @@ export function App() {
         window.clearInterval(statusTimerRef.current);
       }
     };
-  }, [refreshHealth, refreshRecentTasks, startStatusPolling]);
+  }, [refreshHealth, refreshRecentTasks, refreshBuiltinLexicon, startStatusPolling]);
 
   // Chrome Extension Bridge listener + PING
   useEffect(() => {
+    const sendPing = () => {
+      window.postMessage({ source: 'x_console_page', type: 'PING' }, '*');
+    };
     const onMessage = (event: MessageEvent) => {
       const data = event.data;
       if (!data || data.source !== 'x_split_bridge') return;
-      if (data.type === 'BRIDGE_READY' || data.type === 'PONG') {
+      if (data.type === 'BRIDGE_READY') {
         setExtensionReady(true);
+        setExtensionBridgeInfo((prev) => ({ ...prev, needsReload: false }));
+        setSyncStatusText((prev) => (prev.includes('刷新') || prev.includes('invalidated') ? '' : prev));
+        sendPing();
+        pushLexiconSnapshotToExtension(lexiconSnapshotRef.current.entries, lexiconSnapshotRef.current.words);
+      } else if (data.type === 'PONG') {
+        if (data.ok === false) {
+          setExtensionReady(false);
+          setExtensionBridgeInfo((prev) => ({
+            ...prev,
+            hasXTab: false,
+            inSplitView: false,
+            needsReload: isContextInvalidatedPayload(data),
+          }));
+          return;
+        }
+        setExtensionReady(true);
+        setExtensionBridgeInfo({
+          hasXTab: Boolean(data.hasXTab),
+          sameWindow: Boolean(data.sameWindow),
+          inSplitView: Boolean(data.inSplitView),
+          needsReload: false,
+        });
+        setSyncStatusText((prev) => (prev.includes('刷新') || prev.includes('invalidated') ? '' : prev));
+      } else if (data.type === 'LEXICON_UPDATED') {
+        if (Array.isArray(data.entries) && Array.isArray(data.zhWords)) {
+          setLexiconEntries(data.entries);
+          setLexiconWords(data.zhWords);
+        } else {
+          refreshBuiltinLexicon();
+        }
       } else if (data.type === 'TOKEN_SYNCED' || data.type === 'SYNC_TOKEN_RESULT') {
-        setExtensionReady(true);
+        if (isContextInvalidatedPayload(data)) {
+          setExtensionReady(false);
+          setExtensionBridgeInfo((prev) => ({ ...prev, needsReload: true }));
+          appendUiLog('扩展刚更新或已重载，请刷新当前控制台页面 (F5) 后重试同步。', 'warn');
+          return;
+        }
+        if (data.ok !== false) {
+          setExtensionReady(true);
+        }
         refreshHealth();
         if (data.detail) appendUiLog(`扩展桥接: ${data.detail}`, data.synced ? 'success' : 'info');
       } else if (data.type === 'SPLIT_WINDOWS_RESULT' || data.type === 'DUAL_TABS_RESULT') {
-        setExtensionReady(true);
-        if (data.ok && data.detail) {
-          appendUiLog(data.detail, 'info');
-        } else if (!data.ok && data.error) {
+        if (isContextInvalidatedPayload(data)) {
+          setExtensionReady(false);
+          setExtensionBridgeInfo((prev) => ({ ...prev, needsReload: true }));
+          appendUiLog('扩展刚更新或已重载，请刷新当前控制台页面 (F5) 后重试分屏打开。', 'warn');
+          return;
+        }
+        if (data.ok) {
+          setExtensionReady(true);
+          setExtensionBridgeInfo((prev) => ({
+            ...prev,
+            hasXTab: true,
+            sameWindow: true,
+            inSplitView: Boolean(data.inSplitView),
+            needsReload: false,
+          }));
+          if (data.detail) appendUiLog(data.detail, 'info');
+        } else if (data.error) {
           appendUiLog(`扩展分屏失败: ${data.error}`, 'warn');
         }
       }
     };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        sendPing();
+        refreshBuiltinLexicon();
+      }
+    };
     window.addEventListener('message', onMessage);
-    window.postMessage({ source: 'x_console_page', type: 'PING' }, '*');
-    const pingTimer = window.setInterval(() => {
-      window.postMessage({ source: 'x_console_page', type: 'PING' }, '*');
-    }, 6000);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    sendPing();
+    const pingTimer = window.setInterval(sendPing, 6000);
     return () => {
       window.removeEventListener('message', onMessage);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.clearInterval(pingTimer);
     };
-  }, [refreshHealth, appendUiLog]);
+  }, [refreshHealth, refreshBuiltinLexicon, pushLexiconSnapshotToExtension, appendUiLog]);
 
 
 
@@ -580,22 +761,59 @@ export function App() {
     [searchForm.langs.length, linksForm.langs.length, setTargetInput],
   );
 
-  const fetchTranslationForTarget = useCallback(
-    async (target: TranslatorTarget, rawText: string, forceOpen = true): Promise<TranslatorState | null> => {
-      const curState = translatorsRef.current[target];
-      const extracted = extractTermsAndOperators(rawText, curState);
-      if (extracted.terms.length === 0) {
-        setTranslators((prev) => ({
+  const resetTranslatorForTarget = useCallback(
+    (target: TranslatorTarget, opts?: { keepOpen?: boolean; error?: string }) => {
+      if (translateTimerRef.current[target] !== null) {
+        window.clearTimeout(translateTimerRef.current[target]!);
+        translateTimerRef.current[target] = null;
+      }
+      translateReqEpochRef.current[target] += 1;
+      setTranslators((prev) => {
+        const old = prev[target];
+        return {
           ...prev,
           [target]: {
-            ...prev[target],
-            open: forceOpen ? true : prev[target].open,
-            terms: [],
-            sourceSummary: '',
-            error: forceOpen ? '请先在上方输入框填写需要翻译的关键词或 #标签' : '',
+            ...old,
+            open: typeof opts?.keepOpen === 'boolean' ? opts.keepOpen : old.open,
             loading: false,
+            error: opts?.error || '',
+            sourceSummary: '',
+            lastSyncedSourceKey: '',
+            scopeMode: 'include_source',
+            selectedLangs: {},
+            disabledTerms: {},
+            editedTokens: {},
+            selectedSynonyms: {},
+            appliedForeignTokens: {},
+            preservedOperators: [],
+            terms: [],
+            langConflictNotice: '',
+            lastAppliedFormula: '',
           },
-        }));
+        };
+      });
+    },
+    [],
+  );
+
+  const fetchTranslationForTarget = useCallback(
+    async (
+      target: TranslatorTarget,
+      rawText: string,
+      forceOpen = true,
+      options?: { ignoreForeignMap?: boolean; resetSelections?: boolean },
+    ): Promise<TranslatorState | null> => {
+      const reqEpoch = ++translateReqEpochRef.current[target];
+      const curState = translatorsRef.current[target];
+      const extracted = extractTermsAndOperators(
+        rawText,
+        options?.ignoreForeignMap ? null : curState,
+      );
+      if (extracted.terms.length === 0) {
+        resetTranslatorForTarget(target, {
+          keepOpen: forceOpen ? true : curState.open,
+          error: forceOpen ? '请先在上方输入框填写需要翻译的关键词或 #标签' : '',
+        });
         return null;
       }
 
@@ -610,11 +828,25 @@ export function App() {
           sourceSummary: extracted.terms.join(' '),
           lastSyncedSourceKey: sourceKey,
           preservedOperators: extracted.operators,
+          ...(options?.resetSelections
+            ? {
+                selectedLangs: {},
+                editedTokens: {},
+                selectedSynonyms: {},
+                disabledTerms: {},
+                appliedForeignTokens: {},
+                lastAppliedFormula: '',
+                langConflictNotice: '',
+              }
+            : {}),
         },
       }));
 
       try {
         const res = await consoleApi.translateTerms(extracted.terms, ['zh', 'en', 'ja', 'ko']);
+        if (translateReqEpochRef.current[target] !== reqEpoch) {
+          return null;
+        }
         const initialSynonyms: Record<string, string[]> = {};
         const mappedTerms: TranslateTermState[] = (res.terms || []).map((item, idx) => {
           const byLang: TranslateTermState['byLang'] = {};
@@ -650,6 +882,14 @@ export function App() {
           selectedSynonyms: initialSynonyms,
           editedTokens: {},
           preservedOperators: extracted.operators,
+          ...(options?.resetSelections
+            ? {
+                selectedLangs: {},
+                disabledTerms: {},
+                lastAppliedFormula: '',
+                langConflictNotice: '',
+              }
+            : {}),
         };
         nextUpdated.appliedForeignTokens = collectAppliedForeignTokens(nextUpdated);
 
@@ -660,18 +900,31 @@ export function App() {
             open: forceOpen ? true : old.open,
             loading: false,
             error: '',
+            sourceSummary: extracted.terms.join(' '),
+            lastSyncedSourceKey: sourceKey,
             sourceLang: res.source_lang || old.sourceLang,
             sourceLabel: res.source_label || old.sourceLabel,
             terms: mappedTerms,
             selectedSynonyms: initialSynonyms,
             editedTokens: {},
             preservedOperators: extracted.operators,
+            ...(options?.resetSelections
+              ? {
+                  selectedLangs: {},
+                  disabledTerms: {},
+                  lastAppliedFormula: '',
+                  langConflictNotice: '',
+                }
+              : {}),
           };
           updated.appliedForeignTokens = collectAppliedForeignTokens(updated);
           return { ...prev, [target]: updated };
         });
         return nextUpdated;
       } catch (err) {
+        if (translateReqEpochRef.current[target] !== reqEpoch) {
+          return null;
+        }
         setTranslators((prev) => ({
           ...prev,
           [target]: {
@@ -683,25 +936,57 @@ export function App() {
         return null;
       }
     },
-    [],
+    [resetTranslatorForTarget],
   );
 
   const scheduleTranslatorSync = useCallback(
     (target: TranslatorTarget, rawText: string) => {
-      if (!translatorsRef.current[target].open) return;
       if (translateTimerRef.current[target] !== null) {
         window.clearTimeout(translateTimerRef.current[target]!);
+        translateTimerRef.current[target] = null;
       }
-      translateTimerRef.current[target] = window.setTimeout(() => {
-        const st = translatorsRef.current[target];
-        const ext = extractTermsAndOperators(rawText, st);
-        const key = ext.terms.join(' | ');
-        if (key && key !== st.lastSyncedSourceKey) {
-          fetchTranslationForTarget(target, rawText, false);
+
+      if (!rawText.trim()) {
+        resetTranslatorForTarget(target);
+        return;
+      }
+
+      const cur = translatorsRef.current[target];
+      if (!cur.open) return;
+
+      const ext = extractTermsAndOperators(rawText, cur);
+      if (ext.terms.length === 0) {
+        const rawNonOps = splitKeywordTokens(rawText).filter((t) => !isSearchOperatorToken(t));
+        if (rawNonOps.length === 0) {
+          translateTimerRef.current[target] = window.setTimeout(() => {
+            translateTimerRef.current[target] = null;
+            resetTranslatorForTarget(target);
+          }, 150);
+          return;
         }
-      }, 380);
+        const hasForeignMatch = rawNonOps.some((tok) => Boolean(cur.appliedForeignTokens[normalizeTokenKey(tok)]));
+        if (cur.scopeMode === 'foreign_only' && hasForeignMatch) {
+          return;
+        }
+        translateTimerRef.current[target] = window.setTimeout(() => {
+          translateTimerRef.current[target] = null;
+          fetchTranslationForTarget(target, rawText, false, {
+            ignoreForeignMap: true,
+            resetSelections: true,
+          });
+        }, 300);
+        return;
+      }
+
+      const key = ext.terms.join(' | ');
+      if (key !== cur.lastSyncedSourceKey || cur.terms.length === 0) {
+        translateTimerRef.current[target] = window.setTimeout(() => {
+          translateTimerRef.current[target] = null;
+          fetchTranslationForTarget(target, rawText, false);
+        }, 320);
+      }
     },
-    [fetchTranslationForTarget],
+    [fetchTranslationForTarget, resetTranslatorForTarget],
   );
 
   const handleToggleTranslator = (target: TranslatorTarget) => {
@@ -735,6 +1020,17 @@ export function App() {
       return;
     }
     if (action.type === 'restoreOriginal') {
+      const liveInput = getTargetInput(target).trim();
+      if (!cur.terms.length || !liveInput) {
+        resetTranslatorForTarget(target);
+        return;
+      }
+      if (translateTimerRef.current[target] !== null) {
+        window.clearTimeout(translateTimerRef.current[target]!);
+        translateTimerRef.current[target] = null;
+      }
+      translateReqEpochRef.current[target] += 1;
+
       const restoredTerms = cur.terms
         .map((t) => formatTokenClient(t.source_text || t.clean_query, Boolean(t.has_hash)))
         .filter(Boolean);
@@ -742,6 +1038,7 @@ export function App() {
       const restoredText = formatKeywordsAndOperators(restoredTerms, cur.preservedOperators, useOr);
       const resetState: TranslatorState = {
         ...cur,
+        scopeMode: 'include_source',
         selectedLangs: {},
         editedTokens: {},
         selectedSynonyms: {},
@@ -932,26 +1229,103 @@ export function App() {
   const syncUrlToXWindow = useCallback(
     async (url: string) => {
       if (!url) return;
-      setSyncStatusText('正在同步到 X 窗口...');
       const hasExtension =
         extensionReady ||
         (typeof document !== 'undefined' && document.documentElement.dataset.xSplitExtension === '1');
-      if (hasExtension) {
-        window.postMessage({ source: 'x_console_page', type: 'NAVIGATE_X', url, autoTriggered: true }, '*');
-        setSyncStatusText('已同步至扩展 X 标签');
-        window.setTimeout(() => setSyncStatusText(''), 2000);
+      if (!hasExtension) {
+        setSyncStatusText(
+          extensionBridgeInfo.needsReload
+            ? '扩展刚更新，请按 F5 刷新控制台页面恢复同步'
+            : '扩展未连接，无法同步右侧 X（请检查扩展）',
+        );
+        window.setTimeout(() => setSyncStatusText(''), 3000);
         return;
       }
-      try {
-        await consoleApi.navigateXBrowser(url);
-        setSyncStatusText('已同步至 X 窗口');
-      } catch {
-        setSyncStatusText('');
-      } finally {
-        window.setTimeout(() => setSyncStatusText(''), 2000);
-      }
+
+      setSyncStatusText('正在同步到右侧 X...');
+      const requestId = `sync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      let settled = false;
+      let timerId = 0;
+      let invalidatedGraceId = 0;
+
+      const cleanup = () => {
+        window.removeEventListener('message', onSyncResult);
+        if (timerId) window.clearTimeout(timerId);
+        if (invalidatedGraceId) window.clearTimeout(invalidatedGraceId);
+      };
+
+      const markInvalidated = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        setExtensionReady(false);
+        setExtensionBridgeInfo((prev) => ({ ...prev, needsReload: true }));
+        setSyncStatusText('扩展已更新，请按 F5 刷新控制台恢复同步');
+        window.setTimeout(() => setSyncStatusText(''), 3500);
+      };
+
+      const onSyncResult = (event: MessageEvent) => {
+        const data = event.data;
+        if (
+          !data ||
+          data.source !== 'x_split_bridge' ||
+          data.type !== 'NAVIGATE_RESULT' ||
+          data.requestId !== requestId
+        ) {
+          return;
+        }
+        if (!data.ok && isContextInvalidatedPayload(data)) {
+          if (!invalidatedGraceId) {
+            invalidatedGraceId = window.setTimeout(markInvalidated, 550);
+          }
+          return;
+        }
+        settled = true;
+        cleanup();
+        if (data.ok) {
+          setExtensionReady(true);
+          setExtensionBridgeInfo((prev) => ({
+            ...prev,
+            hasXTab: true,
+            sameWindow: Boolean(data.sameWindow ?? prev.sameWindow),
+            inSplitView: Boolean(data.inSplitView),
+            needsReload: false,
+          }));
+          setSyncStatusText(
+            data.queued
+              ? '正在等待右侧 X 加载后同步...'
+              : data.inSplitView
+                ? '已同步至右侧 X 拆分视图'
+                : '已同步至右侧 X 标签',
+          );
+          window.setTimeout(() => setSyncStatusText(''), 2200);
+        } else {
+          setSyncStatusText(`同步失败: ${data.error || '未知原因'}`);
+          window.setTimeout(() => setSyncStatusText(''), 3200);
+        }
+      };
+
+      window.addEventListener('message', onSyncResult);
+      timerId = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        setSyncStatusText('扩展响应超时，请按 F5 刷新控制台页面重试');
+        window.setTimeout(() => setSyncStatusText(''), 3000);
+      }, 4000);
+
+      window.postMessage(
+        {
+          source: 'x_console_page',
+          type: 'NAVIGATE_X',
+          url,
+          autoTriggered: true,
+          requestId,
+        },
+        '*',
+      );
     },
-    [extensionReady],
+    [extensionReady, extensionBridgeInfo.needsReload],
   );
 
   const openInRightXWindow = useCallback(
@@ -963,7 +1337,14 @@ export function App() {
         (typeof document !== 'undefined' && document.documentElement.dataset.xSplitExtension === '1');
 
       if (!hasExtension) {
+        if (extensionBridgeInfo.needsReload) {
+          setSyncStatusText('扩展刚更新，请按 F5 刷新控制台后再在右侧分屏打开');
+          appendUiLog('检测到扩展刚重载导致连接失效，请按 F5 刷新当前控制台页面后再点击「在 X 打开」。', 'warn');
+          window.setTimeout(() => setSyncStatusText(''), 3500);
+          return;
+        }
         void consoleApi.navigateXBrowser(cleaned).catch(() => {});
+        appendUiLog('未检测到 Chrome 扩展桥接，已在新标签打开 X；如需在右侧拆分视图中打开，请安装/刷新扩展。', 'warn');
         openExternalSafe(cleaned);
         return;
       }
@@ -971,10 +1352,23 @@ export function App() {
       const requestId = `nav_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       let settled = false;
       let timerId = 0;
+      let invalidatedGraceId = 0;
 
       const cleanup = () => {
         window.removeEventListener('message', onNavResult);
         if (timerId) window.clearTimeout(timerId);
+        if (invalidatedGraceId) window.clearTimeout(invalidatedGraceId);
+      };
+
+      const markInvalidated = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        setExtensionReady(false);
+        setExtensionBridgeInfo((prev) => ({ ...prev, needsReload: true }));
+        setSyncStatusText('扩展已更新，请按 F5 刷新控制台页面后再试');
+        appendUiLog('检测到扩展刚更新或上下文已失效，请按 F5 刷新当前控制台页面后即可在右侧拆分视图打开。', 'warn');
+        window.setTimeout(() => setSyncStatusText(''), 3500);
       };
 
       const onNavResult = (event: MessageEvent) => {
@@ -987,12 +1381,35 @@ export function App() {
         ) {
           return;
         }
+        if (!data.ok && isContextInvalidatedPayload(data)) {
+          if (!invalidatedGraceId) {
+            invalidatedGraceId = window.setTimeout(markInvalidated, 550);
+          }
+          return;
+        }
         settled = true;
         cleanup();
         if (data.ok) {
-          setSyncStatusText(data.created ? '已在右侧打开 X 页面' : '已在右侧分屏 X 页面打开搜索');
-          window.setTimeout(() => setSyncStatusText(''), 2200);
+          setExtensionReady(true);
+          setExtensionBridgeInfo((prev) => ({
+            ...prev,
+            hasXTab: true,
+            sameWindow: Boolean(data.sameWindow ?? prev.sameWindow),
+            inSplitView: Boolean(data.inSplitView),
+            needsReload: false,
+          }));
+          setSyncStatusText(
+            data.inSplitView
+              ? '已在右侧 X 拆分视图打开搜索'
+              : data.created
+                ? '已在当前窗口右侧打开 X 页面'
+                : '已在右侧 X 标签页打开搜索',
+          );
+          window.setTimeout(() => setSyncStatusText(''), 2500);
         } else {
+          if (data.error) {
+            appendUiLog(`右侧打开 X 失败: ${data.error}`, 'warn');
+          }
           openExternalSafe(cleaned);
         }
       };
@@ -1002,10 +1419,11 @@ export function App() {
         if (settled) return;
         settled = true;
         cleanup();
+        appendUiLog('扩展未及时响应，已回退至新标签打开（请确认扩展已启用并刷新当前页面）。', 'warn');
         openExternalSafe(cleaned);
-      }, 2500);
+      }, 4000);
 
-      setSyncStatusText('正在在右侧 X 页面打开...');
+      setSyncStatusText('正在在右侧 X 拆分视图打开...');
       window.postMessage(
         {
           source: 'x_console_page',
@@ -1017,7 +1435,7 @@ export function App() {
         '*',
       );
     },
-    [extensionReady],
+    [extensionReady, extensionBridgeInfo.needsReload, appendUiLog],
   );
 
   useEffect(() => {
@@ -1063,7 +1481,7 @@ export function App() {
         },
         '*',
       );
-      appendUiLog(`已请求 Chrome 扩展以「${mode === 'split_windows' ? '左右分屏' : '双标签'}」模式打开 X。`, 'info');
+      appendUiLog('已请求 Chrome 扩展左右分屏打开 X。', 'info');
       return;
     }
     try {
@@ -1368,6 +1786,7 @@ export function App() {
           tgFoldersCount={tgFolders.length}
           backendAvailable={backendAvailable}
           extensionReady={extensionReady}
+          extensionBridgeInfo={extensionBridgeInfo}
           xBrowserMode={xBrowserMode}
           onChangeXBrowserMode={setXBrowserMode}
           onLaunchXBrowser={handleLaunchXBrowser}
@@ -1404,16 +1823,24 @@ export function App() {
             onToggleSearchLang={(val) =>
               setSearchForm((prev) => ({ ...prev, langs: toggleInArray(prev.langs, val) }))
             }
-            onResetSearchFilters={() => setSearchForm((prev) => ({ ...INITIAL_X_SEARCH, autoSyncSearch: prev.autoSyncSearch }))}
+            onResetSearchFilters={() => {
+              setSearchForm((prev) => ({ ...INITIAL_X_SEARCH, autoSyncSearch: prev.autoSyncSearch }));
+              resetTranslatorForTarget('search');
+            }}
             searchTranslator={translators.search}
             onToggleSearchTranslator={() => handleToggleTranslator('search')}
             onTranslatorAction={(target, action) => handleTranslatorAction(target, action)}
-            onOpenCustomLexicon={() => setCustomLexiconOpen(true)}
+            lexiconWords={lexiconWords}
+            lexiconEntries={lexiconEntries}
+            onAddLexiconWord={handleAddLexiconWord}
+            onUpdateLexiconEntry={handleUpdateLexiconEntry}
+            onDeleteLexiconWord={handleDeleteLexiconWord}
             recentSearches={recentSearches}
-            onApplyRecentSearch={(entry) =>
+            onApplyRecentSearch={(entry) => {
+              const nextKw = entry.keyword || '';
               setSearchForm((prev) => ({
                 ...prev,
-                keyword: entry.keyword || '',
+                keyword: nextKw,
                 author: entry.author || '',
                 sinceDate: entry.since || '',
                 untilDate: entry.until || '',
@@ -1421,8 +1848,9 @@ export function App() {
                 mediaFilter: entry.media || 'filter:media',
                 langs: entry.langs || [],
                 searchTab: entry.tab || 'live',
-              }))
-            }
+              }));
+              scheduleTranslatorSync('search', nextKw);
+            }}
             onOpenSearchInX={openInRightXWindow}
             onCopySearchUrl={handleCopySearchUrl}
             syncStatusText={syncStatusText}
@@ -1437,7 +1865,7 @@ export function App() {
             onToggleLinksLang={(val) =>
               setLinksForm((prev) => ({ ...prev, langs: toggleInArray(prev.langs, val) }))
             }
-            onResetLinksFilters={() =>
+            onResetLinksFilters={() => {
               setLinksForm((prev) => ({
                 ...prev,
                 keyword: '',
@@ -1446,8 +1874,9 @@ export function App() {
                 mediaFilter: '',
                 repliesMode: 'false',
                 retweetsMode: 'false',
-              }))
-            }
+              }));
+              resetTranslatorForTarget('links');
+            }}
             linksTranslator={translators.links}
             onToggleLinksTranslator={() => handleToggleTranslator('links')}
           />
@@ -1467,7 +1896,11 @@ export function App() {
             translator={translators.tg}
             onToggleTranslator={() => handleToggleTranslator('tg')}
             onTranslatorAction={(action) => handleTranslatorAction('tg', action)}
-            onOpenCustomLexicon={() => setCustomLexiconOpen(true)}
+            lexiconWords={lexiconWords}
+            lexiconEntries={lexiconEntries}
+            onAddLexiconWord={handleAddLexiconWord}
+            onUpdateLexiconEntry={handleUpdateLexiconEntry}
+            onDeleteLexiconWord={handleDeleteLexiconWord}
             onOpenTgLogin={() => setTgAuthOpen(true)}
           />
         )}
@@ -1554,31 +1987,6 @@ export function App() {
         open={historyModalOpen}
         onClose={() => setHistoryModalOpen(false)}
         onChanged={(total) => setHistoryCount(total)}
-      />
-      <CustomLexiconModal
-        open={customLexiconOpen}
-        onClose={() => setCustomLexiconOpen(false)}
-        onChanged={() => {
-          (['search', 'links', 'tg'] as TranslatorTarget[]).forEach((tKey) => {
-            const st = translatorsRef.current[tKey];
-            if (!st.open) return;
-            const srcText =
-              st.terms.length > 0
-                ? st.terms.map((t) => t.source_text || t.clean_query).join(' ')
-                : getTargetInput(tKey);
-            if (!srcText) return;
-            void fetchTranslationForTarget(tKey, srcText, false).then((refreshed) => {
-              if (refreshed && Object.values(st.selectedLangs).some(Boolean)) {
-                applyTranslatorToTarget(tKey, {
-                  ...refreshed,
-                  selectedLangs: st.selectedLangs,
-                  scopeMode: st.scopeMode,
-                  multiStrategy: st.multiStrategy,
-                });
-              }
-            });
-          });
-        }}
       />
     </div>
   );

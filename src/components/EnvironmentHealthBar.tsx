@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Columns2,
-  ExternalLink,
   FolderTree,
   Globe,
   HelpCircle,
@@ -24,6 +23,12 @@ interface EnvironmentHealthBarProps {
   tgFoldersCount: number;
   backendAvailable: boolean;
   extensionReady: boolean;
+  extensionBridgeInfo?: {
+    hasXTab: boolean;
+    sameWindow: boolean;
+    inSplitView: boolean;
+    needsReload: boolean;
+  };
   xBrowserMode: XBrowserMode;
   onChangeXBrowserMode: (mode: XBrowserMode) => void;
   onLaunchXBrowser: (mode: XBrowserMode) => void;
@@ -42,6 +47,7 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
   tgFoldersCount,
   backendAvailable,
   extensionReady,
+  extensionBridgeInfo,
   onLaunchXBrowser,
   onSyncTokenNow,
   onOpenExtensionGuide,
@@ -163,17 +169,31 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
                   <span className="text-xs font-semibold">X 联动分屏与 Cookie 自动同步</span>
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
-                      extensionReady
-                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                      extensionBridgeInfo?.needsReload
+                        ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70'
+                        : extensionReady
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                     }`}
                   >
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
-                        extensionReady ? 'bg-emerald-500' : 'bg-slate-400'
+                        extensionBridgeInfo?.needsReload
+                          ? 'bg-amber-500'
+                          : extensionReady
+                            ? 'bg-emerald-500'
+                            : 'bg-slate-400'
                       }`}
                     />
-                    {extensionReady ? 'Chrome 扩展桥接已连接' : '扩展未连接 (可手动或安装扩展)'}
+                    {extensionBridgeInfo?.needsReload
+                      ? '扩展刚更新，请刷新当前页面 (F5)'
+                      : extensionReady
+                        ? extensionBridgeInfo?.inSplitView
+                          ? '扩展已连接 · 已绑定右侧拆分视图'
+                          : extensionBridgeInfo?.hasXTab
+                            ? '扩展已连接 · 已发现 X 标签页'
+                            : 'Chrome 扩展桥接已连接'
+                        : '扩展未连接 (可手动或安装扩展)'}
                   </span>
                 </div>
               </div>
@@ -181,22 +201,13 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
 
             <div className="flex flex-wrap items-center gap-2">
               <button
-                id="btn-split-windows"
+                id="btn-dual-tabs"
                 type="button"
-                onClick={() => onLaunchXBrowser('split_windows')}
+                onClick={() => onLaunchXBrowser('dual_tabs')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer"
               >
                 <Columns2 className="w-3.5 h-3.5" />
                 <span>左右分屏打开 X</span>
-              </button>
-              <button
-                id="btn-dual-tabs"
-                type="button"
-                onClick={() => onLaunchXBrowser('dual_tabs')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>双标签打开</span>
               </button>
               <button
                 id="btn-sync-token-now"

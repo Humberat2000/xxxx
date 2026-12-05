@@ -28,6 +28,25 @@ _translate_cache_lock = threading.Lock()
 _translate_cache: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
 
 
+_lexicon_lock = threading.Lock()
+
+
+def _get_lexicon_zh_words(entries: List[Dict[str, List[str]]]) -> List[str]:
+    seen = set()
+    out: List[str] = []
+    for entry in entries:
+        for raw in entry.get("zh") or []:
+            w = str(raw or "").strip()
+            if not w:
+                continue
+            k = w.lower()
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append(w)
+    return out
+
+
 def _load_translation_lexicon() -> Dict[str, Any]:
     exact_by_lang: Dict[str, Dict[str, List[str]]] = {}
     exact_any: Dict[str, Dict[str, List[str]]] = {}
@@ -56,6 +75,18 @@ def _load_translation_lexicon() -> Dict[str, Any]:
 
 
 LEXICON = _load_translation_lexicon()
+
+
+def reload_translation_lexicon() -> Dict[str, Any]:
+    global LEXICON
+    LEXICON = _load_translation_lexicon()
+    return LEXICON
+
+
+def _save_translation_lexicon_unlocked(entries: List[Dict[str, List[str]]]) -> Dict[str, Any]:
+    lex_path = APP_DIR / "translation_lexicon.json"
+    lex_path.write_text(json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return reload_translation_lexicon()
 
 _MT_LITERAL_FIXES: Dict[str, List[Tuple[re.Pattern, str]]] = {
     "en": [
@@ -150,7 +181,13 @@ def _http_get_json_sync(url: str, proxy_url: str = "", timeout_sec: float = 6.0)
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
-def _translate_single_sync(query: str, source_lang: str, target_lang: str, proxy_url: str) -> Dict[str, Any]:
+def _translate_single_sync(
+    query: str,
+    source_lang: str,
+    target_lang: str,
+    proxy_url: str,
+    explicit_source: bool = False,
+) -> Dict[str, Any]:
     exact_hit = _lookup_lexicon_exact(query, source_lang)
     if exact_hit and (exact_hit.get(target_lang) or []):
         tlist = exact_hit[target_lang]
@@ -167,7 +204,8 @@ def _translate_single_sync(query: str, source_lang: str, target_lang: str, proxy
 
     meta_tl = TRANSLATE_LANG_META[target_lang]
     meta_sl = TRANSLATE_LANG_META.get(source_lang, TRANSLATE_LANG_META["zh"])
-    g_url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={meta_tl['google']}&dt=t&q={quote(query)}"
+    g_sl = meta_sl["google"] if explicit_source else "auto"
+    g_url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl={quote(g_sl)}&tl={quote(meta_tl['google'])}&dt=t&q={quote(query)}"
 
     def store_cache(res: Dict[str, Any]) -> Dict[str, Any]:
         with _translate_cache_lock:
@@ -457,3 +495,202 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
         "translations": first_term["translations"],
         "terms": term_outputs,
     }
+
+
+def list_builtin_lexicon() -> Dict[str, Any]:
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        zh_words = _get_lexicon_zh_words(current["entries"])
+        return {
+            "ok": True,
+            "entries": current["entries"],
+            "zhWords": zh_words,
+            "totalEntries": len(current["entries"]),
+            "totalZhWords": len(zh_words),
+        }
+
+
+def _normalize_lexicon_term_list(raw_list: Any) -> List[str]:
+    if not isinstance(raw_list, list):
+        return []
+    seen = set()
+    out: List[str] = []
+    for raw in raw_list:
+        cleaned = str(raw or "").strip().lstrip("#").strip()
+        if not cleaned:
+            continue
+        k = cleaned.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(cleaned)
+    return out
+
+
+async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto") -> Dict[str, Any]:
+    clean_word = str(raw_word or "").strip().lstrip("#").strip()
+    if not clean_word:
+        raise HTTPException(status_code=400, detail="请输入要添加的词汇")
+
+    req_lang = str(raw_source_lang or "auto").strip().lower()
+    explicit_source = req_lang in ("zh", "en", "ja", "ko")
+    src_lang = req_lang if explicit_source else detect_text_language(clean_word)
+
+    auto_sync_system_proxy()
+    proxy_url = user_settings.get("proxy", "")
+
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        lower_key = clean_word.lower()
+        for idx, entry in enumerate(current["entries"]):
+            if any(
+                str(w or "").strip().lower() == lower_key
+                for lc in TRANSLATE_LANG_ORDER
+                for w in (entry.get(lc) or [])
+            ):
+                zh_words = _get_lexicon_zh_words(current["entries"])
+                zh_list = entry.get("zh") or []
+                return {
+                    "ok": True,
+                    "existed": True,
+                    "word": clean_word,
+                    "sourceLang": src_lang,
+                    "displayZh": zh_list[0] if zh_list else clean_word,
+                    "entryIndex": idx,
+                    "entry": entry,
+                    "warnings": [],
+                    "entries": current["entries"],
+                    "zhWords": zh_words,
+                }
+
+    new_entry: Dict[str, List[str]] = {"zh": [], "en": [], "ja": [], "ko": []}
+    new_entry[src_lang] = [clean_word]
+    other_langs = [lc for lc in TRANSLATE_LANG_ORDER if lc != src_lang]
+    warnings: List[str] = []
+
+    async def fill_one(tl: str) -> None:
+        try:
+            tr = await asyncio.to_thread(_translate_single_sync, clean_word, src_lang, tl, proxy_url, explicit_source)
+            txt = str(tr.get("text") or "").strip()
+            if txt:
+                new_entry[tl] = [txt]
+        except Exception as exc:
+            warnings.append(f"{TRANSLATE_LANG_META[tl]['label']}: {exc}")
+
+    await asyncio.gather(*(fill_one(tl) for tl in other_langs))
+
+    if not new_entry["zh"]:
+        new_entry["zh"] = [clean_word]
+        warnings.append("中文未自动译出，已暂用原词展示，可点击「修改词条」调整中文写法")
+
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        next_entries = list(current["entries"]) + [new_entry]
+        updated = _save_translation_lexicon_unlocked(next_entries)
+        with _translate_cache_lock:
+            _translate_cache.clear()
+        zh_words = _get_lexicon_zh_words(updated["entries"])
+        return {
+            "ok": True,
+            "existed": False,
+            "word": clean_word,
+            "sourceLang": src_lang,
+            "displayZh": new_entry["zh"][0] if new_entry["zh"] else clean_word,
+            "entryIndex": len(next_entries) - 1,
+            "entry": new_entry,
+            "warnings": warnings,
+            "entries": updated["entries"],
+            "zhWords": zh_words,
+        }
+
+
+def update_builtin_lexicon_entry(body: Dict[str, Any]) -> Dict[str, Any]:
+    next_entry: Dict[str, List[str]] = {
+        "zh": _normalize_lexicon_term_list(body.get("zh")),
+        "en": _normalize_lexicon_term_list(body.get("en")),
+        "ja": _normalize_lexicon_term_list(body.get("ja")),
+        "ko": _normalize_lexicon_term_list(body.get("ko")),
+    }
+    if not next_entry["zh"]:
+        raise HTTPException(status_code=400, detail="中文写法至少需要保留一个词汇，以便在词库中展示")
+
+    original_word = str(body.get("originalWord") or "").strip().lstrip("#").strip().lower()
+    raw_idx = body.get("index")
+    idx_num = raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else -1
+
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        entries = list(current["entries"])
+        target_idx = -1
+
+        if 0 <= idx_num < len(entries):
+            if not original_word:
+                target_idx = idx_num
+            else:
+                cand_zh = entries[idx_num].get("zh") or []
+                if any(str(w or "").strip().lstrip("#").strip().lower() == original_word for w in cand_zh):
+                    target_idx = idx_num
+
+        if target_idx < 0 and original_word:
+            for i, entry in enumerate(entries):
+                if any(str(w or "").strip().lstrip("#").strip().lower() == original_word for w in (entry.get("zh") or [])):
+                    target_idx = i
+                    break
+
+        if target_idx < 0:
+            raise HTTPException(status_code=404, detail="未找到要修改的词条，请刷新后重试")
+
+        entries[target_idx] = next_entry
+        updated = _save_translation_lexicon_unlocked(entries)
+        with _translate_cache_lock:
+            _translate_cache.clear()
+        zh_words = _get_lexicon_zh_words(updated["entries"])
+        return {
+            "ok": True,
+            "word": next_entry["zh"][0],
+            "displayZh": next_entry["zh"][0],
+            "entryIndex": target_idx,
+            "entry": next_entry,
+            "entries": updated["entries"],
+            "zhWords": zh_words,
+        }
+
+
+def delete_builtin_lexicon_word(raw_word: str) -> Dict[str, Any]:
+    clean_word = str(raw_word or "").strip().lstrip("#").strip()
+    if not clean_word:
+        raise HTTPException(status_code=400, detail="请指定要删除的词汇")
+
+    target_lower = clean_word.lower()
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        removed = 0
+        next_entries: List[Dict[str, List[str]]] = []
+        for entry in current["entries"]:
+            orig_zh = list(entry.get("zh") or [])
+            filtered_zh: List[str] = []
+            for w in orig_zh:
+                if str(w or "").strip().lstrip("#").strip().lower() == target_lower:
+                    removed += 1
+                else:
+                    filtered_zh.append(w)
+            if orig_zh and not filtered_zh:
+                continue
+            next_entries.append({
+                "zh": filtered_zh,
+                "en": list(entry.get("en") or []),
+                "ja": list(entry.get("ja") or []),
+                "ko": list(entry.get("ko") or []),
+            })
+        if removed > 0:
+            _save_translation_lexicon_unlocked(next_entries)
+            with _translate_cache_lock:
+                _translate_cache.clear()
+        zh_words = _get_lexicon_zh_words(LEXICON["entries"])
+        return {
+            "ok": True,
+            "removed": removed,
+            "word": clean_word,
+            "entries": LEXICON["entries"],
+            "zhWords": zh_words,
+        }

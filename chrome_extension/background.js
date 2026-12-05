@@ -2,16 +2,224 @@
 
 var lastPushedToken = '';
 var lastSyncAt = '';
-var activeConsoleOrigin = 'http://127.0.0.1:8765';
+var activeConsoleOrigin = '';
+var cachedLexicon = {
+  zhWords: [],
+  termToZh: {},
+  updatedAt: 0,
+};
 
 function isXUrl(url) {
   if (!url) return false;
   return /^https?:\/\/([^/]+\.)?(x|twitter)\.com(\/|$)/i.test(url);
 }
 
+function isConsoleUrl(url) {
+  if (!url) return false;
+  try {
+    var u = new URL(String(url));
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || /\.run\.app$/i.test(u.hostname);
+  } catch (e) {
+    return false;
+  }
+}
+
+function setActiveConsoleOrigin(origin) {
+  if (!origin) return;
+  activeConsoleOrigin = origin;
+  try {
+    if (chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ xConsoleOrigin: origin });
+    }
+  } catch (e) {}
+}
+
+function buildTermToZhMap(entries) {
+  var map = {};
+  if (!Array.isArray(entries)) return map;
+  for (var i = 0; i < entries.length; i++) {
+    var entry = entries[i];
+    if (!entry || typeof entry !== 'object') continue;
+    var zhArr = Array.isArray(entry.zh) ? entry.zh : [];
+    var displayZh = zhArr.length > 0 ? String(zhArr[0] || '').trim().replace(/^#+/, '').trim() : '';
+    if (!displayZh) continue;
+    ['zh', 'en', 'ja', 'ko'].forEach(function (lc) {
+      var list = Array.isArray(entry[lc]) ? entry[lc] : [];
+      for (var j = 0; j < list.length; j++) {
+        var k = String(list[j] || '').trim().replace(/^#+/, '').toLowerCase();
+        if (k && !map[k]) {
+          map[k] = displayZh;
+        }
+      }
+    });
+  }
+  return map;
+}
+
+function updateLexiconCache(entries, zhWords) {
+  var termToZh = buildTermToZhMap(entries);
+  var wordsList = Array.isArray(zhWords) ? zhWords : [];
+  cachedLexicon = {
+    zhWords: wordsList,
+    termToZh: termToZh,
+    updatedAt: Date.now(),
+  };
+  try {
+    if (chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({
+        xLexiconCache: {
+          zhWords: wordsList,
+          termToZh: termToZh,
+          updatedAt: cachedLexicon.updatedAt,
+        },
+      });
+    }
+  } catch (e) {}
+  return cachedLexicon;
+}
+
+async function ensureLexiconCacheLoadedFromStorage() {
+  if (cachedLexicon.updatedAt > 0) return;
+  try {
+    if (chrome.storage && chrome.storage.local) {
+      var stored = await chrome.storage.local.get(['xLexiconCache']);
+      if (stored && stored.xLexiconCache && typeof stored.xLexiconCache.termToZh === 'object') {
+        cachedLexicon = {
+          zhWords: Array.isArray(stored.xLexiconCache.zhWords) ? stored.xLexiconCache.zhWords : [],
+          termToZh: stored.xLexiconCache.termToZh || {},
+          updatedAt: Number(stored.xLexiconCache.updatedAt || Date.now()),
+        };
+      }
+    }
+  } catch (e) {}
+}
+
+async function resolveConsoleOriginCandidates() {
+  var candidates = [];
+  var seen = {};
+  var pushUnique = function (org) {
+    if (!org || seen[org]) return;
+    seen[org] = true;
+    candidates.push(org);
+  };
+
+  if (activeConsoleOrigin) pushUnique(activeConsoleOrigin);
+
+  try {
+    var allTabs = await chrome.tabs.query({});
+    for (var i = 0; i < allTabs.length; i++) {
+      var tab = allTabs[i];
+      if (!tab || !tab.url || !isConsoleUrl(tab.url)) continue;
+      try {
+        pushUnique(new URL(tab.url).origin);
+      } catch (e) {}
+    }
+  } catch (e) {}
+
+  try {
+    if (chrome.storage && chrome.storage.local) {
+      var stored = await chrome.storage.local.get(['xConsoleOrigin']);
+      if (stored && stored.xConsoleOrigin) pushUnique(String(stored.xConsoleOrigin));
+    }
+  } catch (e) {}
+
+  pushUnique('http://127.0.0.1:8765');
+  pushUnique('http://127.0.0.1:3000');
+  return candidates;
+}
+
+async function fetchJsonWithOriginFallback(path, fetchOptions) {
+  var origins = await resolveConsoleOriginCandidates();
+  var lastErr = null;
+  for (var i = 0; i < origins.length; i++) {
+    var origin = origins[i];
+    try {
+      var resp = await fetch(origin + path, fetchOptions);
+      if (!resp.ok) {
+        var errBody = null;
+        try {
+          errBody = await resp.json();
+        } catch (e) {}
+        var errMsg = (errBody && errBody.detail) || 'HTTP ' + resp.status;
+        if (resp.status === 404 && origins.length > 1) {
+          lastErr = new Error(errMsg);
+          continue;
+        }
+        throw new Error(errMsg);
+      }
+      var data = await resp.json();
+      setActiveConsoleOrigin(origin);
+      return { origin: origin, data: data };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('未能连接本地控制台服务，请确认控制台已启动');
+}
+
+async function refreshLexiconCacheFromBackend() {
+  try {
+    var res = await fetchJsonWithOriginFallback('/api/lexicon/builtin', { method: 'GET' });
+    if (res && res.data && Array.isArray(res.data.entries)) {
+      updateLexiconCache(res.data.entries, res.data.zhWords || []);
+    }
+  } catch (e) {}
+}
+
+async function broadcastLexiconUpdate(payload) {
+  try {
+    var allTabs = await chrome.tabs.query({});
+    for (var i = 0; i < allTabs.length; i++) {
+      var tab = allTabs[i];
+      if (!tab || typeof tab.id !== 'number' || !tab.url) continue;
+      if (isConsoleUrl(tab.url)) {
+        try {
+          chrome.tabs.sendMessage(
+            tab.id,
+            {
+              type: 'LEXICON_UPDATED',
+              entries: payload.entries || [],
+              zhWords: payload.zhWords || [],
+              word: payload.word || '',
+              displayZh: payload.displayZh || '',
+              existed: Boolean(payload.existed),
+            },
+            function () {
+              void chrome.runtime.lastError;
+            }
+          );
+        } catch (e) {}
+      } else if (isXUrl(tab.url)) {
+        try {
+          chrome.tabs.sendMessage(
+            tab.id,
+            {
+              type: 'LEXICON_CACHE_SYNC',
+              termToZh: cachedLexicon.termToZh,
+              zhWords: cachedLexicon.zhWords,
+            },
+            function () {
+              void chrome.runtime.lastError;
+            }
+          );
+        } catch (e) {}
+      }
+    }
+  } catch (e) {}
+}
+
 function isAllowedTargetUrl(url) {
   if (!url) return false;
   return /^https?:\/\//i.test(url.trim());
+}
+
+function getSplitNoneId() {
+  return typeof chrome.tabs.SPLIT_VIEW_ID_NONE === 'number' ? chrome.tabs.SPLIT_VIEW_ID_NONE : -1;
+}
+
+function isInSplitView(tab) {
+  if (!tab || typeof tab.splitViewId !== 'number') return false;
+  return tab.splitViewId !== getSplitNoneId();
 }
 
 function formatNowTime() {
@@ -22,33 +230,144 @@ function formatNowTime() {
   return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
 }
 
+var AUTO_NAV_COOLDOWN_MS = 900;
+var xNavState = {
+  tabId: null,
+  lastUrl: '',
+  lastNavAt: 0,
+  pendingUrl: '',
+  pendingSameWindow: true,
+  pendingInSplitView: false,
+  pendingTimer: null,
+};
+
 async function findTargetXTab(senderTab) {
-  var senderWinId = senderTab && typeof senderTab.windowId === 'number' ? senderTab.windowId : undefined;
-  var senderId = senderTab && typeof senderTab.id === 'number' ? senderTab.id : -1;
-  var senderIndex = senderTab && typeof senderTab.index === 'number' ? senderTab.index : -1;
+  var activeSender = senderTab;
+  if (senderTab && typeof senderTab.id === 'number') {
+    try {
+      activeSender = await chrome.tabs.get(senderTab.id);
+    } catch (e) {}
+  }
+  var senderWinId = activeSender && typeof activeSender.windowId === 'number' ? activeSender.windowId : undefined;
+  var senderId = activeSender && typeof activeSender.id === 'number' ? activeSender.id : -1;
+  var senderIndex = activeSender && typeof activeSender.index === 'number' ? activeSender.index : -1;
+  var senderSplitId = isInSplitView(activeSender) ? activeSender.splitViewId : getSplitNoneId();
 
   if (typeof senderWinId === 'number') {
     var winTabs = await chrome.tabs.query({ windowId: senderWinId });
+
+    // Priority 1: Paired tab in the same Chrome Split View (even if it is currently on chrome://newtab or another page)
+    if (senderSplitId !== getSplitNoneId()) {
+      var splitPartner = winTabs.find(function (t) {
+        return t.id !== senderId && t.splitViewId === senderSplitId;
+      });
+      if (splitPartner) {
+        return { tab: splitPartner, sameWindow: true, inSplitView: true };
+      }
+    }
+
+    // Priority 2: Previously paired/tracked X tab in the same window
+    if (typeof xNavState.tabId === 'number') {
+      var trackedSameWin = winTabs.find(function (t) {
+        return t.id === xNavState.tabId && t.id !== senderId && isXUrl(t.url || t.pendingUrl || '');
+      });
+      if (trackedSameWin) {
+        return { tab: trackedSameWin, sameWindow: true, inSplitView: false };
+      }
+    }
+
+    // Priority 3: X tab in the same window (prefer tab to the right of console)
     var sameWinX = winTabs.filter(function (t) {
       return t.id !== senderId && isXUrl(t.url || t.pendingUrl || '');
     });
     if (sameWinX.length > 0) {
-      // Prefer a tab to the right of the console (typical Split View right pane)
       var rightPane = sameWinX.find(function (t) {
         return typeof t.index === 'number' && t.index > senderIndex;
       });
-      return { tab: rightPane || sameWinX[0], sameWindow: true };
+      return { tab: rightPane || sameWinX[0], sameWindow: true, inSplitView: false };
     }
   }
 
+  // Priority 4: Tracked X tab or any X tab in another window
   var allTabs = await chrome.tabs.query({});
+  if (typeof xNavState.tabId === 'number') {
+    var trackedAny = allTabs.find(function (t) {
+      return t.id === xNavState.tabId && t.id !== senderId && isXUrl(t.url || t.pendingUrl || '');
+    });
+    if (trackedAny) {
+      return { tab: trackedAny, sameWindow: false, inSplitView: false };
+    }
+  }
+
   var anyX = allTabs.find(function (t) {
     return t.id !== senderId && isXUrl(t.url || t.pendingUrl || '');
   });
   if (anyX) {
-    return { tab: anyX, sameWindow: false };
+    return { tab: anyX, sameWindow: false, inSplitView: false };
   }
-  return { tab: null, sameWindow: false };
+  return { tab: null, sameWindow: false, inSplitView: false };
+}
+
+async function tryPairSplitView(leftTab, rightTab) {
+  try {
+    if (!leftTab || !rightTab || leftTab.id === rightTab.id) return false;
+    var noneId = getSplitNoneId();
+    if (
+      typeof leftTab.splitViewId === 'number' &&
+      leftTab.splitViewId !== noneId &&
+      rightTab.splitViewId === leftTab.splitViewId
+    ) {
+      return true;
+    }
+    if (typeof chrome.tabs.createSplit !== 'function') {
+      return false;
+    }
+    if (rightTab.windowId !== leftTab.windowId) {
+      await chrome.tabs.move(rightTab.id, { windowId: leftTab.windowId, index: leftTab.index + 1 });
+    } else if (rightTab.index !== leftTab.index + 1) {
+      await chrome.tabs.move(rightTab.id, { index: leftTab.index + 1 });
+    }
+    await chrome.tabs.createSplit([leftTab.id, rightTab.id]);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function createRightSplitOrTab(senderTab, targetUrl, makeActiveIfRegularTab) {
+  var winId = senderTab && typeof senderTab.windowId === 'number' ? senderTab.windowId : undefined;
+  var targetIndex = senderTab && typeof senderTab.index === 'number' ? senderTab.index + 1 : undefined;
+
+  // Try Chrome native splitWithTabId option if supported
+  if (senderTab && typeof senderTab.id === 'number') {
+    try {
+      var splitCreateProps = {
+        url: targetUrl,
+        splitWithTabId: senderTab.id,
+        active: false,
+      };
+      var splitCreated = await chrome.tabs.create(splitCreateProps);
+      if (splitCreated && typeof splitCreated.id === 'number') {
+        var pairedDirect = isInSplitView(splitCreated);
+        if (!pairedDirect) {
+          pairedDirect = await tryPairSplitView(senderTab, splitCreated);
+        }
+        return { tab: splitCreated, inSplitView: pairedDirect };
+      }
+    } catch (e) {
+      // Browser schema does not support splitWithTabId; fall back cleanly below
+    }
+  }
+
+  var createProps = { url: targetUrl, active: Boolean(makeActiveIfRegularTab) };
+  if (typeof winId === 'number') createProps.windowId = winId;
+  if (typeof targetIndex === 'number') createProps.index = targetIndex;
+  var createdTab = await chrome.tabs.create(createProps);
+  var paired = false;
+  if (senderTab && createdTab && typeof createdTab.id === 'number') {
+    paired = await tryPairSplitView(senderTab, createdTab);
+  }
+  return { tab: createdTab, inSplitView: paired };
 }
 
 async function readXAuthToken() {
@@ -101,16 +420,6 @@ chrome.cookies.onChanged.addListener(function (changeInfo) {
   }
 });
 
-var AUTO_NAV_COOLDOWN_MS = 3000;
-var xNavState = {
-  tabId: null,
-  lastUrl: '',
-  lastNavAt: 0,
-  pendingUrl: '',
-  pendingSameWindow: true,
-  pendingTimer: null,
-};
-
 function normalizeCompareUrl(rawUrl) {
   try {
     var u = new URL(String(rawUrl || '').trim());
@@ -122,18 +431,19 @@ function normalizeCompareUrl(rawUrl) {
   }
 }
 
-async function performQueuedXUpdate(tabId, targetUrl, sameWindow) {
-  var updateProps = sameWindow ? { url: targetUrl } : { url: targetUrl, active: true };
+async function performQueuedXUpdate(tabId, targetUrl, sameWindow, inSplitView) {
+  var updateProps = sameWindow || inSplitView ? { url: targetUrl } : { url: targetUrl, active: true };
   xNavState.tabId = tabId;
   xNavState.lastUrl = normalizeCompareUrl(targetUrl);
   xNavState.lastNavAt = Date.now();
   await chrome.tabs.update(tabId, updateProps);
 }
 
-function schedulePendingAutoNav(tabId, targetUrl, sameWindow, delayMs) {
+function schedulePendingAutoNav(tabId, targetUrl, sameWindow, inSplitView, delayMs) {
   xNavState.tabId = tabId;
   xNavState.pendingUrl = targetUrl;
   xNavState.pendingSameWindow = Boolean(sameWindow);
+  xNavState.pendingInSplitView = Boolean(inSplitView);
   if (xNavState.pendingTimer) {
     clearTimeout(xNavState.pendingTimer);
     xNavState.pendingTimer = null;
@@ -141,7 +451,7 @@ function schedulePendingAutoNav(tabId, targetUrl, sameWindow, delayMs) {
   xNavState.pendingTimer = setTimeout(function () {
     xNavState.pendingTimer = null;
     flushPendingAutoNav(true);
-  }, Math.max(300, delayMs || AUTO_NAV_COOLDOWN_MS));
+  }, Math.max(250, delayMs || AUTO_NAV_COOLDOWN_MS));
 }
 
 async function flushPendingAutoNav(forceOnTimeout) {
@@ -149,16 +459,21 @@ async function flushPendingAutoNav(forceOnTimeout) {
   var targetUrl = xNavState.pendingUrl;
   var tabId = xNavState.tabId;
   var sameWindow = xNavState.pendingSameWindow;
+  var inSplitView = xNavState.pendingInSplitView;
 
   var elapsed = Date.now() - xNavState.lastNavAt;
   if (elapsed < AUTO_NAV_COOLDOWN_MS) {
-    schedulePendingAutoNav(tabId, targetUrl, sameWindow, AUTO_NAV_COOLDOWN_MS - elapsed + 100);
+    schedulePendingAutoNav(tabId, targetUrl, sameWindow, inSplitView, AUTO_NAV_COOLDOWN_MS - elapsed + 80);
     return;
   }
 
   try {
     var tab = await chrome.tabs.get(tabId);
-    if (!tab || !isXUrl(tab.url || tab.pendingUrl || '')) {
+    if (!tab) {
+      xNavState.pendingUrl = '';
+      return;
+    }
+    if (!inSplitView && !isXUrl(tab.url || tab.pendingUrl || '')) {
       xNavState.pendingUrl = '';
       return;
     }
@@ -171,7 +486,7 @@ async function flushPendingAutoNav(forceOnTimeout) {
     if (currentNorm === targetNorm) {
       return;
     }
-    await performQueuedXUpdate(tabId, targetUrl, sameWindow);
+    await performQueuedXUpdate(tabId, targetUrl, sameWindow, inSplitView);
   } catch (e) {
     xNavState.pendingUrl = '';
   }
@@ -186,12 +501,9 @@ chrome.tabs.onUpdated.addListener(function (tabId, changeInfo) {
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (!msg || typeof msg.type !== 'string') return false;
 
-  if (sender && sender.url) {
+  if (sender && sender.url && isConsoleUrl(sender.url)) {
     try {
-      var u = new URL(sender.url);
-      if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
-        activeConsoleOrigin = u.origin;
-      }
+      setActiveConsoleOrigin(new URL(sender.url).origin);
     } catch (e) {}
   }
 
@@ -199,10 +511,14 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     (async function () {
       var found = await findTargetXTab(sender.tab);
       var syncRes = await syncTokenToBackend(activeConsoleOrigin, false);
+      if (cachedLexicon.updatedAt === 0) {
+        refreshLexiconCacheFromBackend();
+      }
       sendResponse({
         ok: true,
         hasXTab: Boolean(found.tab),
         sameWindow: Boolean(found.sameWindow),
+        inSplitView: Boolean(found.inSplitView),
         xUrl: found.tab ? (found.tab.url || found.tab.pendingUrl || '') : '',
         tokenSynced: Boolean(syncRes.synced),
         lastSyncAt: syncRes.lastSyncAt || lastSyncAt || '',
@@ -226,7 +542,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
           var currentNorm = normalizeCompareUrl(currentRawUrl);
           var targetNorm = normalizeCompareUrl(targetUrl);
 
-          if (currentNorm === targetNorm) {
+          if (autoTriggered && currentNorm === targetNorm) {
             xNavState.pendingUrl = '';
             if (xNavState.pendingTimer) {
               clearTimeout(xNavState.pendingTimer);
@@ -238,6 +554,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
               reused: true,
               skipped: true,
               sameWindow: found.sameWindow,
+              inSplitView: found.inSplitView,
             });
             return;
           }
@@ -247,46 +564,56 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
           var isTabLoading = found.tab.status === 'loading';
 
           if (autoTriggered && (isTabLoading || sinceLast < AUTO_NAV_COOLDOWN_MS)) {
-            var waitMs = Math.max(isTabLoading ? 1800 : 0, AUTO_NAV_COOLDOWN_MS - sinceLast + 120);
-            schedulePendingAutoNav(found.tab.id, targetUrl, found.sameWindow, waitMs);
+            var waitMs = Math.max(isTabLoading ? 900 : 0, AUTO_NAV_COOLDOWN_MS - sinceLast + 80);
+            schedulePendingAutoNav(found.tab.id, targetUrl, found.sameWindow, found.inSplitView, waitMs);
             sendResponse({
               ok: true,
               url: targetUrl,
               reused: true,
               queued: true,
               sameWindow: found.sameWindow,
+              inSplitView: found.inSplitView,
             });
             return;
           }
 
-          // Cancel any older queued auto-sync because a direct/fresh navigation supersedes it
           xNavState.pendingUrl = '';
           if (xNavState.pendingTimer) {
             clearTimeout(xNavState.pendingTimer);
             xNavState.pendingTimer = null;
           }
-          await performQueuedXUpdate(found.tab.id, targetUrl, found.sameWindow);
+
+          var inSplit = found.inSplitView;
+          if (!autoTriggered && !inSplit && sender.tab && typeof sender.tab.id === 'number') {
+            var pairedNow = await tryPairSplitView(sender.tab, found.tab);
+            if (pairedNow) {
+              inSplit = true;
+              found.sameWindow = true;
+            }
+          }
+
+          await performQueuedXUpdate(found.tab.id, targetUrl, found.sameWindow, inSplit);
           sendResponse({
             ok: true,
             url: targetUrl,
             reused: true,
             sameWindow: found.sameWindow,
+            inSplitView: inSplit,
           });
         } else {
-          var createProps = { url: targetUrl, active: true };
-          if (sender.tab && typeof sender.tab.windowId === 'number') {
-            createProps.windowId = sender.tab.windowId;
-            if (typeof sender.tab.index === 'number') {
-              createProps.index = sender.tab.index + 1;
-            }
-          }
-          var createdTab = await chrome.tabs.create(createProps);
-          if (createdTab && typeof createdTab.id === 'number') {
-            xNavState.tabId = createdTab.id;
+          var createdRes = await createRightSplitOrTab(sender.tab, targetUrl, !autoTriggered);
+          if (createdRes.tab && typeof createdRes.tab.id === 'number') {
+            xNavState.tabId = createdRes.tab.id;
             xNavState.lastUrl = normalizeCompareUrl(targetUrl);
             xNavState.lastNavAt = Date.now();
           }
-          sendResponse({ ok: true, url: targetUrl, created: true, sameWindow: true });
+          sendResponse({
+            ok: true,
+            url: targetUrl,
+            created: true,
+            sameWindow: true,
+            inSplitView: Boolean(createdRes.inSplitView),
+          });
         }
       } catch (err) {
         sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
@@ -295,116 +622,66 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     return true;
   }
 
-  if (msg.type === 'DUAL_TABS') {
+  if (msg.type === 'DUAL_TABS' || msg.type === 'SPLIT_WINDOWS') {
     (async function () {
       var targetUrl = isAllowedTargetUrl(msg.url) ? String(msg.url).trim() : 'https://x.com';
       try {
         var found = await findTargetXTab(sender.tab);
         var winId = sender.tab && typeof sender.tab.windowId === 'number' ? sender.tab.windowId : undefined;
         var targetIndex = sender.tab && typeof sender.tab.index === 'number' ? sender.tab.index + 1 : undefined;
+
         if (found.tab) {
-          if (!found.sameWindow && typeof winId === 'number') {
-            var moveProps = { windowId: winId, index: typeof targetIndex === 'number' ? targetIndex : -1 };
-            await chrome.tabs.move(found.tab.id, moveProps);
-          } else if (found.sameWindow && typeof targetIndex === 'number' && found.tab.index !== targetIndex) {
-            await chrome.tabs.move(found.tab.id, { index: targetIndex });
+          var paired = found.inSplitView;
+          if (!paired) {
+            paired = await tryPairSplitView(sender.tab, found.tab);
           }
-          if (targetUrl && targetUrl !== 'https://x.com') {
+          if (!paired) {
+            if (!found.sameWindow && typeof winId === 'number') {
+              await chrome.tabs.move(found.tab.id, {
+                windowId: winId,
+                index: typeof targetIndex === 'number' ? targetIndex : -1,
+              });
+            } else if (found.sameWindow && typeof targetIndex === 'number' && found.tab.index !== targetIndex) {
+              await chrome.tabs.move(found.tab.id, { index: targetIndex });
+            }
+          }
+
+          var curUrl = found.tab.pendingUrl || found.tab.url || '';
+          var shouldUpdateUrl =
+            !isXUrl(curUrl) || (targetUrl && targetUrl !== 'https://x.com' && normalizeCompareUrl(curUrl) !== normalizeCompareUrl(targetUrl));
+          if (shouldUpdateUrl) {
             xNavState.tabId = found.tab.id;
             xNavState.lastUrl = normalizeCompareUrl(targetUrl);
             xNavState.lastNavAt = Date.now();
             await chrome.tabs.update(found.tab.id, { url: targetUrl });
+          } else {
+            xNavState.tabId = found.tab.id;
           }
+
           sendResponse({
             ok: true,
             reused: true,
-            detail: '已将你当前已登录的 X 标签页排列到控制台右侧，直接在标签栏右键「拆分视图」即可并排使用。',
+            inSplitView: paired,
+            detail: paired
+              ? '已将右侧拆分视图中的 X 页面与控制台绑定并同步。'
+              : '已将你的 X 标签页移至控制台右侧；如未处于分屏状态，可在标签栏右键「添加到拆分视图」。',
           });
         } else {
-          var createProps = { url: targetUrl, active: false };
-          if (typeof winId === 'number') createProps.windowId = winId;
-          if (typeof targetIndex === 'number') createProps.index = targetIndex;
-          var createdDual = await chrome.tabs.create(createProps);
-          if (createdDual && typeof createdDual.id === 'number') {
-            xNavState.tabId = createdDual.id;
+          var created = await createRightSplitOrTab(sender.tab, targetUrl, false);
+          if (created.tab && typeof created.tab.id === 'number') {
+            xNavState.tabId = created.tab.id;
             xNavState.lastUrl = normalizeCompareUrl(targetUrl);
             xNavState.lastNavAt = Date.now();
           }
           sendResponse({
             ok: true,
             created: true,
-            detail: '已在当前 Chrome 窗口右侧打开你的 X 标签页，直接在标签栏右键「拆分视图」即可并排使用。',
+            inSplitView: Boolean(created.inSplitView),
+            detail: created.inSplitView
+              ? '已在右侧拆分视图中打开 X 页面，后续搜索将自动在该分屏内打开。'
+              : '已在当前窗口右侧打开 X 标签页；在标签栏右键「添加到拆分视图」即可并排同步。',
           });
         }
-      } catch (err) {
-        sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
-      }
-    })();
-    return true;
-  }
-
-  if (msg.type === 'SPLIT_WINDOWS') {
-    (async function () {
-      var targetUrl = isAllowedTargetUrl(msg.url) ? String(msg.url).trim() : 'https://x.com';
-      var sb = msg.screenBounds || {};
-      var availLeft = Number.isFinite(sb.availLeft) ? Math.round(sb.availLeft) : 0;
-      var availTop = Number.isFinite(sb.availTop) ? Math.round(sb.availTop) : 0;
-      var availWidth = Number.isFinite(sb.availWidth) && sb.availWidth >= 600 ? Math.round(sb.availWidth) : 1440;
-      var availHeight = Number.isFinite(sb.availHeight) && sb.availHeight >= 400 ? Math.round(sb.availHeight) : 900;
-      var halfW = Math.floor(availWidth / 2);
-
-      var leftPos = {
-        left: availLeft,
-        top: availTop,
-        width: halfW,
-        height: availHeight,
-      };
-      var rightPos = {
-        left: availLeft + halfW,
-        top: availTop,
-        width: availWidth - halfW,
-        height: availHeight,
-      };
-
-      try {
-        var senderWinId = sender.tab && typeof sender.tab.windowId === 'number' ? sender.tab.windowId : undefined;
-        if (typeof senderWinId === 'number') {
-          await chrome.windows.update(senderWinId, { state: 'normal' });
-          await chrome.windows.update(senderWinId, leftPos);
-        }
-
-        var found = await findTargetXTab(sender.tab);
-        if (found.tab && !found.sameWindow && typeof found.tab.windowId === 'number') {
-          await chrome.windows.update(found.tab.windowId, { state: 'normal' });
-          await chrome.windows.update(found.tab.windowId, Object.assign({}, rightPos, { focused: false }));
-          await chrome.tabs.update(found.tab.id, { active: true });
-          if (targetUrl && targetUrl !== 'https://x.com') {
-            xNavState.tabId = found.tab.id;
-            xNavState.lastUrl = normalizeCompareUrl(targetUrl);
-            xNavState.lastNavAt = Date.now();
-            await chrome.tabs.update(found.tab.id, { url: targetUrl });
-          }
-        } else if (found.tab && found.sameWindow) {
-          await chrome.windows.create(Object.assign({ tabId: found.tab.id, focused: false }, rightPos));
-          if (targetUrl && targetUrl !== 'https://x.com') {
-            xNavState.tabId = found.tab.id;
-            xNavState.lastUrl = normalizeCompareUrl(targetUrl);
-            xNavState.lastNavAt = Date.now();
-            await chrome.tabs.update(found.tab.id, { url: targetUrl });
-          }
-        } else {
-          var createdWin = await chrome.windows.create(Object.assign({ url: targetUrl, focused: false }, rightPos));
-          if (createdWin && Array.isArray(createdWin.tabs) && createdWin.tabs[0]) {
-            xNavState.tabId = createdWin.tabs[0].id;
-            xNavState.lastUrl = normalizeCompareUrl(targetUrl);
-            xNavState.lastNavAt = Date.now();
-          }
-        }
-
-        sendResponse({
-          ok: true,
-          detail: '已用你当前已登录的 Chrome 账号排好「左控制台 + 右 X」并排窗口。',
-        });
       } catch (err) {
         sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
       }
@@ -420,5 +697,118 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     return true;
   }
 
+  if (msg.type === 'LEXICON_SNAPSHOT') {
+    (async function () {
+      updateLexiconCache(msg.entries || [], msg.zhWords || []);
+      try {
+        var xTabs = await chrome.tabs.query({});
+        for (var i = 0; i < xTabs.length; i++) {
+          var xt = xTabs[i];
+          if (xt && typeof xt.id === 'number' && isXUrl(xt.url)) {
+            chrome.tabs.sendMessage(
+              xt.id,
+              {
+                type: 'LEXICON_CACHE_SYNC',
+                termToZh: cachedLexicon.termToZh,
+                zhWords: cachedLexicon.zhWords,
+              },
+              function () {
+                void chrome.runtime.lastError;
+              }
+            );
+          }
+        }
+      } catch (e) {}
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'GET_LEXICON_CACHE') {
+    (async function () {
+      await ensureLexiconCacheLoadedFromStorage();
+      if (cachedLexicon.updatedAt === 0 || Date.now() - cachedLexicon.updatedAt > 60000) {
+        await refreshLexiconCacheFromBackend();
+      }
+      sendResponse({
+        ok: true,
+        termToZh: cachedLexicon.termToZh,
+        zhWords: cachedLexicon.zhWords,
+      });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'ADD_LEXICON_TAG') {
+    (async function () {
+      var cleanWord = String(msg.word || '').trim().replace(/^#+/, '').trim();
+      if (!cleanWord) {
+        sendResponse({ ok: false, error: '无效的标签名称' });
+        return;
+      }
+      try {
+        var result = await fetchJsonWithOriginFallback('/api/lexicon/builtin/add', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ word: cleanWord, sourceLang: 'auto' }),
+        });
+        var payload = (result && result.data) || {};
+        if (Array.isArray(payload.entries)) {
+          updateLexiconCache(payload.entries, payload.zhWords || []);
+          await broadcastLexiconUpdate(payload);
+        }
+        sendResponse({
+          ok: true,
+          existed: Boolean(payload.existed),
+          word: payload.word || cleanWord,
+          sourceLang: payload.sourceLang || 'auto',
+          displayZh: payload.displayZh || cleanWord,
+          entry: payload.entry || null,
+          warnings: Array.isArray(payload.warnings) ? payload.warnings : [],
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err && err.message ? err.message : '未能连接本地控制台服务，请确认控制台已启动',
+        });
+      }
+    })();
+    return true;
+  }
+
   return false;
+});
+
+async function reinjectOpenTabs() {
+  if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') return;
+  try {
+    var tabs = await chrome.tabs.query({});
+    for (var i = 0; i < tabs.length; i++) {
+      var tab = tabs[i];
+      if (!tab || typeof tab.id !== 'number' || !tab.url) continue;
+      if (isConsoleUrl(tab.url)) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ['content_console.js'],
+          });
+        } catch (e) {}
+      } else if (isXUrl(tab.url)) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ['content_x_unblock.js', 'content_x_lexicon.js'],
+          });
+        } catch (e) {}
+      }
+    }
+  } catch (e) {}
+}
+
+chrome.runtime.onInstalled.addListener(function () {
+  reinjectOpenTabs();
+});
+
+chrome.runtime.onStartup.addListener(function () {
+  reinjectOpenTabs();
 });

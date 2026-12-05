@@ -25,7 +25,7 @@ IMAGE_EXTENSIONS_FILTER = "('jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'jfif',
 VIDEO_EXTENSIONS_FILTER = "('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv', 'm3u8', 'mpd', 'gifv', '3gp', 'ogv')"
 
 x_browser_state: Dict[str, Any] = {
-    "mode": "split_windows",
+    "mode": "dual_tabs",
     "token_synced": False,
     "last_sync_at": "",
     "last_x_url": "https://x.com",

@@ -1,15 +1,105 @@
 (function () {
   'use strict';
 
+  var BRIDGE_TOKEN = 'xb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+  var retired = false;
+
   function postToPage(payload) {
-    window.postMessage(Object.assign({ source: 'x_split_bridge' }, payload), window.location.origin);
+    var targetOrigin = window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    window.postMessage(Object.assign({ source: 'x_split_bridge' }, payload), targetOrigin);
+  }
+
+  function isInvalidatedError(errOrMsg) {
+    var s = String(errOrMsg || '').toLowerCase();
+    return s.indexOf('context invalidated') !== -1 || s.indexOf('receiving end does not exist') !== -1;
+  }
+
+  function retireSelf(clearDataset) {
+    retired = true;
+    try {
+      window.removeEventListener('message', onWindowMessage);
+    } catch (e) {}
+    if (clearDataset) {
+      try {
+        if (document.documentElement.dataset.xSplitBridgeToken === BRIDGE_TOKEN) {
+          delete document.documentElement.dataset.xSplitExtension;
+          delete document.documentElement.dataset.xSplitBridgeToken;
+        }
+      } catch (e) {}
+    }
+  }
+
+  function isSuperseded() {
+    if (retired) return true;
+    try {
+      var curToken = document.documentElement.dataset.xSplitBridgeToken;
+      if (curToken && curToken !== BRIDGE_TOKEN) {
+        retireSelf(false);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function forwardToBackground(bgMsg, replyType, requestId, fallbackExtra) {
+    if (isSuperseded()) return;
+    try {
+      chrome.runtime.sendMessage(bgMsg, function (resp) {
+        if (isSuperseded()) return;
+        if (chrome.runtime.lastError || !resp) {
+          var errMsg = chrome.runtime.lastError ? chrome.runtime.lastError.message : '扩展通信无响应';
+          var invalidated = isInvalidatedError(errMsg);
+          if (invalidated) {
+            retireSelf(true);
+          }
+          postToPage(
+            Object.assign(
+              {
+                type: replyType,
+                requestId: requestId,
+                ok: false,
+                error: errMsg,
+                errorCode: invalidated ? 'CONTEXT_INVALIDATED' : 'RUNTIME_ERROR',
+              },
+              fallbackExtra || {}
+            )
+          );
+          return;
+        }
+        try {
+          document.documentElement.dataset.xSplitExtension = '1';
+          document.documentElement.dataset.xSplitBridgeToken = BRIDGE_TOKEN;
+        } catch (e) {}
+        postToPage(Object.assign({ type: replyType, requestId: requestId }, resp));
+      });
+    } catch (err) {
+      var msg = err && err.message ? err.message : String(err);
+      var invalidated = isInvalidatedError(msg);
+      if (invalidated) {
+        retireSelf(true);
+      }
+      postToPage(
+        Object.assign(
+          {
+            type: replyType,
+            requestId: requestId,
+            ok: false,
+            error: msg,
+            errorCode: invalidated ? 'CONTEXT_INVALIDATED' : 'EXCEPTION',
+          },
+          fallbackExtra || {}
+        )
+      );
+    }
   }
 
   try {
     document.documentElement.dataset.xSplitExtension = '1';
+    document.documentElement.dataset.xSplitBridgeToken = BRIDGE_TOKEN;
   } catch (e) {}
 
-  window.addEventListener('message', function (event) {
+  function onWindowMessage(event) {
+    if (isSuperseded()) return;
     if (event.source !== window || !event.data || event.data.source !== 'x_console_page') {
       return;
     }
@@ -17,85 +107,69 @@
     var requestId = data.requestId || '';
 
     if (data.type === 'PING') {
-      try {
-        chrome.runtime.sendMessage({ type: 'PING' }, function (resp) {
-          if (chrome.runtime.lastError || !resp) {
-            postToPage({ type: 'PONG', requestId: requestId, ok: false });
-            return;
-          }
-          postToPage(Object.assign({ type: 'PONG', requestId: requestId }, resp));
-        });
-      } catch (err) {
-        postToPage({ type: 'PONG', requestId: requestId, ok: false });
-      }
+      forwardToBackground({ type: 'PING' }, 'PONG', requestId);
       return;
     }
 
     if (data.type === 'NAVIGATE_X') {
-      try {
-        chrome.runtime.sendMessage(
-          { type: 'NAVIGATE_X', url: data.url, autoTriggered: Boolean(data.autoTriggered) },
-          function (resp) {
-          if (chrome.runtime.lastError || !resp) {
-            postToPage({
-              type: 'NAVIGATE_RESULT',
-              requestId: requestId,
-              ok: false,
-              error: chrome.runtime.lastError ? chrome.runtime.lastError.message : '扩展通信失败',
-            });
-            return;
-          }
-          postToPage(Object.assign({ type: 'NAVIGATE_RESULT', requestId: requestId }, resp));
-        });
-      } catch (err) {
-        postToPage({ type: 'NAVIGATE_RESULT', requestId: requestId, ok: false, error: String(err) });
-      }
+      forwardToBackground(
+        { type: 'NAVIGATE_X', url: data.url, autoTriggered: Boolean(data.autoTriggered) },
+        'NAVIGATE_RESULT',
+        requestId
+      );
       return;
     }
 
     if (data.type === 'SPLIT_WINDOWS' || data.type === 'DUAL_TABS') {
-      try {
-        chrome.runtime.sendMessage(
-          { type: data.type, url: data.url || data.xUrl, screenBounds: data.screenBounds },
-          function (resp) {
-            if (chrome.runtime.lastError || !resp) {
-              postToPage({
-                type: data.type + '_RESULT',
-                requestId: requestId,
-                ok: false,
-                error: chrome.runtime.lastError ? chrome.runtime.lastError.message : '扩展通信失败',
-              });
-              return;
-            }
-            postToPage(Object.assign({ type: data.type + '_RESULT', requestId: requestId }, resp));
-          }
-        );
-      } catch (err) {
-        postToPage({ type: data.type + '_RESULT', requestId: requestId, ok: false, error: String(err) });
-      }
+      forwardToBackground(
+        { type: data.type, url: data.url || data.xUrl, screenBounds: data.screenBounds },
+        data.type + '_RESULT',
+        requestId
+      );
       return;
     }
 
     if (data.type === 'SYNC_TOKEN') {
-      try {
-        chrome.runtime.sendMessage({ type: 'SYNC_TOKEN' }, function (resp) {
-          if (chrome.runtime.lastError || !resp) {
-            postToPage({
-              type: 'SYNC_TOKEN_RESULT',
-              requestId: requestId,
-              ok: false,
-              synced: false,
-              detail: '扩展通信失败，请刷新页面重试',
-            });
-            return;
-          }
-          postToPage(Object.assign({ type: 'SYNC_TOKEN_RESULT', requestId: requestId }, resp));
-        });
-      } catch (err) {
-        postToPage({ type: 'SYNC_TOKEN_RESULT', requestId: requestId, ok: false, synced: false, detail: String(err) });
-      }
+      forwardToBackground({ type: 'SYNC_TOKEN' }, 'SYNC_TOKEN_RESULT', requestId, {
+        synced: false,
+        detail: '扩展通信失败，请刷新当前控制台页面后重试',
+      });
+      return;
     }
-  });
+
+    if (data.type === 'LEXICON_SNAPSHOT') {
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: 'LEXICON_SNAPSHOT',
+            entries: Array.isArray(data.entries) ? data.entries : [],
+            zhWords: Array.isArray(data.zhWords) ? data.zhWords : [],
+          },
+          function () {
+            void chrome.runtime.lastError;
+          }
+        );
+      } catch (e) {}
+    }
+  }
+
+  window.addEventListener('message', onWindowMessage);
+
+  try {
+    chrome.runtime.onMessage.addListener(function (msg) {
+      if (!msg || typeof msg.type !== 'string') return;
+      if (msg.type === 'LEXICON_UPDATED') {
+        postToPage({
+          type: 'LEXICON_UPDATED',
+          entries: Array.isArray(msg.entries) ? msg.entries : [],
+          zhWords: Array.isArray(msg.zhWords) ? msg.zhWords : [],
+          word: msg.word || '',
+          displayZh: msg.displayZh || '',
+          existed: Boolean(msg.existed),
+        });
+      }
+    });
+  } catch (e) {}
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {

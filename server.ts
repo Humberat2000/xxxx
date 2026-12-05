@@ -145,7 +145,7 @@ const proxySyncState = {
 };
 
 const xBrowserState = {
-  mode: 'split_windows' as 'split_windows' | 'dual_tabs',
+  mode: 'dual_tabs' as 'split_windows' | 'dual_tabs',
   token_synced: false,
   last_sync_at: '',
   last_x_url: 'https://x.com',
@@ -1195,6 +1195,27 @@ async function createServer() {
     ko: string[];
   }
 
+  function getLexiconFilePath(): string {
+    return path.join(__dirname, 'translation_lexicon.json');
+  }
+
+  function getBuiltinZhWords(entries: LexiconEntry[]): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const entry of entries) {
+      const list = Array.isArray(entry.zh) ? entry.zh : [];
+      for (const raw of list) {
+        const w = String(raw || '').trim();
+        if (!w) continue;
+        const k = w.toLowerCase();
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(w);
+      }
+    }
+    return out;
+  }
+
   function loadTranslationLexicon(): {
     entries: LexiconEntry[];
     exactByLang: Map<string, LexiconEntry>;
@@ -1204,7 +1225,7 @@ async function createServer() {
     const exactAny = new Map<string, LexiconEntry>();
     let entries: LexiconEntry[] = [];
     try {
-      const lexPath = path.join(__dirname, 'translation_lexicon.json');
+      const lexPath = getLexiconFilePath();
       if (fs.existsSync(lexPath)) {
         const parsed = JSON.parse(fs.readFileSync(lexPath, 'utf-8'));
         if (Array.isArray(parsed)) {
@@ -1229,7 +1250,18 @@ async function createServer() {
     return { entries, exactByLang, exactAny };
   }
 
-  const LEXICON = loadTranslationLexicon();
+  let LEXICON = loadTranslationLexicon();
+
+  function reloadTranslationLexicon() {
+    LEXICON = loadTranslationLexicon();
+    return LEXICON;
+  }
+
+  function saveTranslationLexicon(entries: LexiconEntry[]) {
+    const lexPath = getLexiconFilePath();
+    fs.writeFileSync(lexPath, `${JSON.stringify(entries, null, 2)}\n`, 'utf-8');
+    reloadTranslationLexicon();
+  }
 
   const MT_LITERAL_FIXES: Record<TranslateLangCode, Array<[RegExp, string]>> = {
     en: [
@@ -1361,6 +1393,7 @@ async function createServer() {
     sourceLang: TranslateLangCode,
     targetLang: TranslateLangCode,
     proxyUrl: string,
+    explicitSource = false,
   ): Promise<{ text: string; provider: string }> {
     const exactHit = lookupLexiconExact(query, sourceLang);
     if (exactHit && Array.isArray(exactHit[targetLang]) && exactHit[targetLang].length > 0) {
@@ -1391,7 +1424,8 @@ async function createServer() {
 
     const tlMeta = TRANSLATE_LANG_META[targetLang];
     const slMeta = TRANSLATE_LANG_META[sourceLang];
-    const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tlMeta.google)}&dt=t&q=${encodeURIComponent(query)}`;
+    const gSl = explicitSource ? slMeta.google : 'auto';
+    const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(gSl)}&tl=${encodeURIComponent(tlMeta.google)}&dt=t&q=${encodeURIComponent(query)}`;
 
     const candidates = proxyUrl ? [proxyUrl, ''] : [''];
     for (const pxy of candidates) {
@@ -1714,6 +1748,221 @@ async function createServer() {
       clearAll: Boolean(body.clearAll),
     });
     res.json({ ok: true, ...result });
+  });
+
+  app.get('/api/lexicon/builtin', (_req: Request, res: Response) => {
+    const current = reloadTranslationLexicon();
+    const zhWords = getBuiltinZhWords(current.entries);
+    res.json({
+      ok: true,
+      entries: current.entries,
+      zhWords,
+      totalEntries: current.entries.length,
+      totalZhWords: zhWords.length,
+    });
+  });
+
+  function normalizeLexiconTermList(rawList: unknown): string[] {
+    const arr = Array.isArray(rawList) ? rawList : [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of arr) {
+      const cleaned = String(raw || '').trim().replace(/^#+/, '').trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(cleaned);
+    }
+    return out;
+  }
+
+  app.post('/api/lexicon/builtin/add', async (req: Request, res: Response) => {
+    const rawWord = String(req.body?.word || '').trim().replace(/^#+/, '').trim();
+    if (!rawWord) {
+      res.status(400).json({ detail: '请输入要添加的词汇' });
+      return;
+    }
+
+    const reqLangRaw = String(req.body?.sourceLang || 'auto').trim().toLowerCase();
+    const explicitSource = reqLangRaw === 'zh' || reqLangRaw === 'en' || reqLangRaw === 'ja' || reqLangRaw === 'ko';
+    const srcLang: TranslateLangCode = explicitSource
+      ? (reqLangRaw as TranslateLangCode)
+      : detectTextLanguage(rawWord);
+
+    autoSyncSystemProxy();
+    const current = reloadTranslationLexicon();
+    const lowerKey = rawWord.toLowerCase();
+    const existingIdx = current.entries.findIndex((e) =>
+      TRANSLATE_LANG_ORDER.some((lc) =>
+        (Array.isArray(e[lc]) ? e[lc] : []).some((w) => String(w || '').trim().toLowerCase() === lowerKey),
+      ),
+    );
+    if (existingIdx >= 0) {
+      const existing = current.entries[existingIdx];
+      const zhWords = getBuiltinZhWords(current.entries);
+      res.json({
+        ok: true,
+        existed: true,
+        word: rawWord,
+        sourceLang: srcLang,
+        displayZh: (existing.zh && existing.zh[0]) || rawWord,
+        entryIndex: existingIdx,
+        entry: existing,
+        warnings: [],
+        entries: current.entries,
+        zhWords,
+      });
+      return;
+    }
+
+    const newEntry: LexiconEntry = { zh: [], en: [], ja: [], ko: [] };
+    newEntry[srcLang] = [rawWord];
+
+    const otherLangs = TRANSLATE_LANG_ORDER.filter((l) => l !== srcLang);
+    const warnings: string[] = [];
+    await Promise.all(
+      otherLangs.map(async (tl) => {
+        try {
+          const tr = await translateSingleTerm(rawWord, srcLang, tl, userSettings.proxy, explicitSource);
+          const text = String(tr.text || '').trim();
+          if (text) {
+            newEntry[tl] = [text];
+          }
+        } catch (err) {
+          warnings.push(`${TRANSLATE_LANG_META[tl].label}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }),
+    );
+
+    if (newEntry.zh.length === 0) {
+      newEntry.zh = [rawWord];
+      warnings.push('中文未自动译出，已暂用原词展示，可点击「修改词条」调整中文写法');
+    }
+
+    const nextEntries = [...current.entries, newEntry];
+    saveTranslationLexicon(nextEntries);
+    translateCache.clear();
+    const zhWords = getBuiltinZhWords(LEXICON.entries);
+    res.json({
+      ok: true,
+      existed: false,
+      word: rawWord,
+      sourceLang: srcLang,
+      displayZh: newEntry.zh[0] || rawWord,
+      entryIndex: nextEntries.length - 1,
+      entry: newEntry,
+      warnings,
+      entries: LEXICON.entries,
+      zhWords,
+    });
+  });
+
+  app.post('/api/lexicon/builtin/update', (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      index?: unknown;
+      originalWord?: unknown;
+      zh?: unknown;
+      en?: unknown;
+      ja?: unknown;
+      ko?: unknown;
+    };
+    const nextEntry: LexiconEntry = {
+      zh: normalizeLexiconTermList(body.zh),
+      en: normalizeLexiconTermList(body.en),
+      ja: normalizeLexiconTermList(body.ja),
+      ko: normalizeLexiconTermList(body.ko),
+    };
+    if (nextEntry.zh.length === 0) {
+      res.status(400).json({ detail: '中文写法至少需要保留一个词汇，以便在词库中展示' });
+      return;
+    }
+
+    const originalWord = String(body.originalWord || '').trim().replace(/^#+/, '').trim().toLowerCase();
+    const current = reloadTranslationLexicon();
+    const idxNum = typeof body.index === 'number' && Number.isInteger(body.index) ? body.index : -1;
+
+    let targetIdx = -1;
+    if (idxNum >= 0 && idxNum < current.entries.length) {
+      if (!originalWord) {
+        targetIdx = idxNum;
+      } else {
+        const candidateZh = Array.isArray(current.entries[idxNum].zh) ? current.entries[idxNum].zh : [];
+        if (candidateZh.some((w) => String(w || '').trim().replace(/^#+/, '').trim().toLowerCase() === originalWord)) {
+          targetIdx = idxNum;
+        }
+      }
+    }
+    if (targetIdx < 0 && originalWord) {
+      targetIdx = current.entries.findIndex((e) =>
+        (Array.isArray(e.zh) ? e.zh : []).some(
+          (w) => String(w || '').trim().replace(/^#+/, '').trim().toLowerCase() === originalWord,
+        ),
+      );
+    }
+
+    if (targetIdx < 0) {
+      res.status(404).json({ detail: '未找到要修改的词条，请刷新后重试' });
+      return;
+    }
+
+    const nextEntries = current.entries.map((entry, idx) => (idx === targetIdx ? nextEntry : entry));
+    saveTranslationLexicon(nextEntries);
+    translateCache.clear();
+    const zhWords = getBuiltinZhWords(LEXICON.entries);
+    res.json({
+      ok: true,
+      word: nextEntry.zh[0],
+      displayZh: nextEntry.zh[0],
+      entryIndex: targetIdx,
+      entry: nextEntry,
+      entries: LEXICON.entries,
+      zhWords,
+    });
+  });
+
+  app.post('/api/lexicon/builtin/delete', (req: Request, res: Response) => {
+    const rawWord = String(req.body?.word || '').trim().replace(/^#+/, '').trim();
+    if (!rawWord) {
+      res.status(400).json({ detail: '请指定要删除的词汇' });
+      return;
+    }
+
+    const targetLower = rawWord.toLowerCase();
+    const current = reloadTranslationLexicon();
+    let removed = 0;
+    const nextEntries: LexiconEntry[] = [];
+
+    for (const entry of current.entries) {
+      const origZh = Array.isArray(entry.zh) ? entry.zh : [];
+      const filteredZh = origZh.filter((w) => {
+        const match = String(w || '').trim().replace(/^#+/, '').trim().toLowerCase() === targetLower;
+        if (match) removed += 1;
+        return !match;
+      });
+      if (origZh.length > 0 && filteredZh.length === 0) {
+        continue;
+      }
+      nextEntries.push({
+        zh: filteredZh,
+        en: Array.isArray(entry.en) ? entry.en : [],
+        ja: Array.isArray(entry.ja) ? entry.ja : [],
+        ko: Array.isArray(entry.ko) ? entry.ko : [],
+      });
+    }
+
+    if (removed > 0) {
+      saveTranslationLexicon(nextEntries);
+      translateCache.clear();
+    }
+    const zhWords = getBuiltinZhWords(LEXICON.entries);
+    res.json({
+      ok: true,
+      removed,
+      word: rawWord,
+      entries: LEXICON.entries,
+      zhWords,
+    });
   });
 
   app.post('/api/open-folder', (req: Request, res: Response) => {

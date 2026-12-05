@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookMarked, Check, Languages, Pencil, Plus, RotateCcw, X } from 'lucide-react';
+import { Check, Languages, Pencil, Plus, RotateCcw, X } from 'lucide-react';
 import type { TranslateLangCode, TranslatorState } from '../types/console';
 import {
   buildTranslatedFormula,
@@ -13,6 +13,7 @@ import {
 
 interface KeywordTranslatorProps {
   translator: TranslatorState;
+  currentInput?: string;
   onChangeScope: (scope: 'include_source' | 'foreign_only') => void;
   onChangeStrategy: (strategy: 'per_lang_or' | 'cross_and') => void;
   onToggleLang: (lang: TranslateLangCode) => void;
@@ -23,12 +24,12 @@ interface KeywordTranslatorProps {
   onRevertToken: (termIdx: number, lang: TranslateLangCode) => void;
   onToggleSynonym: (termIdx: number, lang: TranslateLangCode, synonymRaw: string) => void;
   onToggleTermEnabled: (termIdx: number) => void;
-  onOpenCustomLexicon?: () => void;
   onClose: () => void;
 }
 
 export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
   translator,
+  currentInput,
   onChangeScope,
   onChangeStrategy,
   onToggleLang,
@@ -39,7 +40,6 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
   onRevertToken,
   onToggleSynonym,
   onToggleTermEnabled,
-  onOpenCustomLexicon,
   onClose,
 }) => {
   const [editingCell, setEditingCell] = useState<{ termIdx: number; lang: TranslateLangCode } | null>(null);
@@ -48,7 +48,23 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
   if (!translator.open) return null;
 
   const isMulti = translator.terms.length > 1;
-  const formulaPreview = buildTranslatedFormula(translator);
+  const hasTerms = translator.terms.length > 0;
+  const hasInput = typeof currentInput === 'string' ? currentInput.trim().length > 0 : hasTerms;
+  const hasSelectedLangs = Object.values(translator.selectedLangs).some(Boolean);
+  const hasEditsOrDisabled =
+    Object.keys(translator.editedTokens).length > 0 ||
+    Object.values(translator.selectedSynonyms).some((arr) => Array.isArray(arr) && arr.length > 0) ||
+    Object.values(translator.disabledTerms).some(Boolean);
+  const hasAppliedForeign = Object.keys(translator.appliedForeignTokens).length > 0;
+  const canRestore =
+    hasTerms &&
+    hasInput &&
+    (hasSelectedLangs ||
+      translator.scopeMode === 'foreign_only' ||
+      hasEditsOrDisabled ||
+      hasAppliedForeign);
+  const canClearLangs = hasTerms && hasSelectedLangs;
+  const formulaPreview = hasTerms ? buildTranslatedFormula(translator) : '';
 
   const startEdit = (termIdx: number, lang: TranslateLangCode) => {
     const current = getTranslatorDisplayText(translator, termIdx, lang);
@@ -88,34 +104,28 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {onOpenCustomLexicon && (
-            <button
-              type="button"
-              onClick={onOpenCustomLexicon}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-200 transition-colors cursor-pointer"
-            >
-              <BookMarked className="w-3 h-3" />
-              <span>个人词库</span>
-            </button>
-          )}
           <button
             type="button"
+            disabled={!hasTerms}
             onClick={onSelectAllForeign}
-            className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-200 transition-colors cursor-pointer"
+            className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 disabled:opacity-45 disabled:cursor-not-allowed text-indigo-700 dark:text-indigo-200 transition-colors cursor-pointer"
           >
             全选外语
           </button>
           <button
             type="button"
+            disabled={!canClearLangs}
             onClick={onClearLangs}
-            className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+            className="px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
           >
             清空所选
           </button>
           <button
             type="button"
+            disabled={!canRestore}
             onClick={onRestoreOriginal}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+            title={canRestore ? '移除多余外语展开并恢复为原始搜索词' : '当前无需要恢复的展开词'}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
             <span>恢复原词</span>
@@ -140,6 +150,12 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
       {translator.langConflictNotice && (
         <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
           {translator.langConflictNotice}
+        </div>
+      )}
+
+      {!hasTerms && !translator.loading && !translator.error && (
+        <div className="rounded-xl bg-white/75 dark:bg-slate-900/60 border border-indigo-200/70 dark:border-indigo-800/70 px-3 py-3 text-center text-xs text-slate-500 dark:text-slate-400">
+          上方输入框暂无关键词或 #标签；输入词汇后将自动生成中/英/日/韩四语检索词。
         </div>
       )}
 

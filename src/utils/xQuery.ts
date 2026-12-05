@@ -192,6 +192,132 @@ export function normalizeTokenKey(tok: string): string {
     .toLowerCase();
 }
 
+export function isWordInQuery(query: string, word: string): boolean {
+  const target = normalizeTokenKey(word);
+  if (!target) return false;
+  return splitKeywordTokens(query).some(
+    (t) => !isSearchOperatorToken(t) && normalizeTokenKey(t) === target,
+  );
+}
+
+export function toggleKeywordInQuery(
+  currentQuery: string,
+  rawWord: string,
+  useOr: boolean,
+  options?: { withHash?: boolean; wrapOrParens?: boolean },
+): string {
+  const cleanWord = String(rawWord || '').trim().replace(/^#+/, '').trim();
+  if (!cleanWord) return currentQuery;
+  const withHash = Boolean(options?.withHash);
+  const wrapOrParens = options?.wrapOrParens !== false;
+  const formattedTok = withHash
+    ? `#${cleanWord.replace(/\s+/g, '')}`
+    : /\s+/.test(cleanWord)
+      ? `"${cleanWord}"`
+      : cleanWord;
+  const targetKey = normalizeTokenKey(cleanWord);
+
+  if (!hasNestedBooleanGroups(currentQuery)) {
+    const allTokens = splitKeywordTokens(currentQuery);
+    const terms = allTokens.filter((t) => !isSearchOperatorToken(t));
+    const ops = allTokens.filter((t) => isSearchOperatorToken(t));
+    const exists = terms.some((t) => normalizeTokenKey(t) === targetKey);
+    const nextTerms = exists
+      ? terms.filter((t) => normalizeTokenKey(t) !== targetKey)
+      : [...terms, formattedTok];
+
+    if (wrapOrParens) {
+      return formatKeywordsAndOperators(nextTerms, ops, useOr);
+    }
+    const termExpr =
+      nextTerms.length === 0
+        ? ''
+        : nextTerms.length === 1
+          ? nextTerms[0]
+          : useOr
+            ? nextTerms.join(' OR ')
+            : nextTerms.join(' ');
+    if (!ops.length) return termExpr;
+    return termExpr ? `${termExpr} ${ops.join(' ')}` : ops.join(' ');
+  }
+
+  const trimmed = currentQuery.trim();
+  if (!trimmed) return formattedTok;
+  return `${trimmed} ${formattedTok}`;
+}
+
+export interface ActiveKeywordFragment {
+  rawFragment: string;
+  cleanQuery: string;
+  start: number;
+  end: number;
+}
+
+export function extractActiveKeywordFragment(value: string, caretPos?: number | null): ActiveKeywordFragment | null {
+  const s = String(value || '');
+  const end = typeof caretPos === 'number' && caretPos >= 0 && caretPos <= s.length ? caretPos : s.length;
+  const before = s.slice(0, end);
+  const match = before.match(/(#?[^\s()#]+)$/);
+  if (!match) return null;
+  const rawFragment = match[1];
+  const cleanQuery = rawFragment.replace(/^#+/, '').trim();
+  if (!cleanQuery || isSearchOperatorToken(cleanQuery)) return null;
+  const upper = cleanQuery.toUpperCase();
+  if (upper === 'OR' || upper === 'AND') return null;
+  return {
+    rawFragment,
+    cleanQuery,
+    start: end - rawFragment.length,
+    end,
+  };
+}
+
+export function applyAutocompleteSuggestion(
+  value: string,
+  frag: ActiveKeywordFragment,
+  selectedWord: string,
+  useOr: boolean,
+  wrapOrParens = true,
+): string {
+  const cleanWord = String(selectedWord || '').trim().replace(/^#+/, '').trim();
+  if (!cleanWord) return value;
+  const inserted = `#${cleanWord.replace(/\s+/g, '')}`;
+  const prefix = value.slice(0, frag.start);
+  const suffix = value.slice(frag.end);
+  const needsLeadingSpace = prefix.length > 0 && !/[\s(]$/.test(prefix);
+  const needsTrailingSpace = suffix.length > 0 && !/^[\s)]/.test(suffix);
+  const rawNext = `${prefix}${needsLeadingSpace ? ' ' : ''}${inserted}${needsTrailingSpace ? ' ' : ''}${suffix}`.trim();
+
+  if (!hasNestedBooleanGroups(rawNext)) {
+    const allTokens = splitKeywordTokens(rawNext);
+    const terms = allTokens.filter((t) => !isSearchOperatorToken(t));
+    const ops = allTokens.filter((t) => isSearchOperatorToken(t));
+    // Deduplicate case-insensitively while keeping order
+    const dedupTerms: string[] = [];
+    const seen = new Set<string>();
+    for (const t of terms) {
+      const k = normalizeTokenKey(t);
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      dedupTerms.push(t);
+    }
+    if (wrapOrParens) {
+      return formatKeywordsAndOperators(dedupTerms, ops, useOr);
+    }
+    const termExpr =
+      dedupTerms.length === 0
+        ? ''
+        : dedupTerms.length === 1
+          ? dedupTerms[0]
+          : useOr
+            ? dedupTerms.join(' OR ')
+            : dedupTerms.join(' ');
+    return ops.length ? (termExpr ? `${termExpr} ${ops.join(' ')}` : ops.join(' ')) : termExpr;
+  }
+
+  return rawNext;
+}
+
 export function getTermSelectionKey(termObj: TranslateTermState | undefined, idx: number): string {
   if (!termObj) return String(idx);
   return String(termObj.source_text || termObj.clean_query || idx).trim().toLowerCase();

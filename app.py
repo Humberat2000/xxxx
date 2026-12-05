@@ -32,7 +32,13 @@ from py_backend.files_service import (
 )
 from py_backend.tasks import task_manager
 from py_backend.tg_service import start_tg_download_task, tg_mgr
-from py_backend.translate_service import translate_terms
+from py_backend.translate_service import (
+    add_builtin_lexicon_word,
+    delete_builtin_lexicon_word,
+    list_builtin_lexicon,
+    translate_terms,
+    update_builtin_lexicon_entry,
+)
 from py_backend.x_service import (
     find_desktop_browser,
     find_gallery_dl_binary,
@@ -328,6 +334,29 @@ async def api_lexicon_custom_delete(req: Request):
         clear_all=bool(body.get("clearAll")),
     )
     return {"ok": True, **res}
+
+
+@app.get("/api/lexicon/builtin")
+async def api_lexicon_builtin_list():
+    return list_builtin_lexicon()
+
+
+@app.post("/api/lexicon/builtin/add")
+async def api_lexicon_builtin_add(req: Request):
+    body = await req.json()
+    return await add_builtin_lexicon_word(str(body.get("word") or ""), str(body.get("sourceLang") or "auto"))
+
+
+@app.post("/api/lexicon/builtin/update")
+async def api_lexicon_builtin_update(req: Request):
+    body = await req.json()
+    return update_builtin_lexicon_entry(body)
+
+
+@app.post("/api/lexicon/builtin/delete")
+async def api_lexicon_builtin_delete(req: Request):
+    body = await req.json()
+    return delete_builtin_lexicon_word(str(body.get("word") or ""))
 
 
 @app.post("/api/open-folder")
