@@ -1,0 +1,549 @@
+import type {
+  CapturedLinkItem,
+  SearchTab,
+  TranslateLangCode,
+  TranslateTermState,
+  TranslatorState,
+  XSearchFormState,
+} from '../types/console';
+
+export const TRANSLATE_LANGS: Array<{ code: TranslateLangCode; label: string }> = [
+  { code: 'zh', label: '中文' },
+  { code: 'en', label: '英文' },
+  { code: 'ja', label: '日文' },
+  { code: 'ko', label: '韩文' },
+];
+
+export const TRANSLATE_LANG_LABEL: Record<TranslateLangCode, string> = {
+  zh: '中文',
+  en: '英文',
+  ja: '日文',
+  ko: '韩文',
+};
+
+export const LANG_FILTER_OPTIONS = [
+  { value: 'lang:zh', label: '中文' },
+  { value: 'lang:en', label: '英文' },
+  { value: 'lang:ja', label: '日文' },
+  { value: 'lang:ko', label: '韩文' },
+];
+
+export const SEARCH_TAB_LABELS: Record<SearchTab, string> = {
+  top: '热门',
+  live: '最新',
+  media: '媒体',
+  list: '列表',
+};
+
+export function createInitialTranslatorState(): TranslatorState {
+  return {
+    open: false,
+    loading: false,
+    error: '',
+    sourceSummary: '',
+    lastSyncedSourceKey: '',
+    sourceLang: 'zh',
+    sourceLabel: '中文',
+    scopeMode: 'include_source',
+    multiStrategy: 'per_lang_or',
+    selectedLangs: {},
+    disabledTerms: {},
+    editedTokens: {},
+    appliedForeignTokens: {},
+    preservedOperators: [],
+    terms: [],
+    autoUnlockLangFilter: true,
+    langConflictNotice: '',
+    lastAppliedFormula: '',
+  };
+}
+
+export function openExternalSafe(url: string): void {
+  const cleaned = (url || '').trim();
+  if (!/^https?:\/\//i.test(cleaned)) return;
+  const anchor = document.createElement('a');
+  anchor.href = cleaned;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+}
+
+export function formatBytes(bytes: number): string {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function normalizeAdjacentHashtags(raw: string): string {
+  const s = String(raw || '');
+  if (!s || !s.includes('#')) return s;
+  let out = '';
+  let inQuotes = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      out += ch;
+      continue;
+    }
+    if (!inQuotes && ch === '#' && i > 0 && !/[\s(]/.test(s[i - 1])) {
+      out += ' #';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+export function splitKeywordTokens(raw: string): string[] {
+  const trimmed = normalizeAdjacentHashtags((raw || '').trim());
+  if (!trimmed) return [];
+  const tokens: string[] = [];
+  const re = /"[^"]*"|[^\s()]+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(trimmed)) !== null) {
+    const tok = m[0].trim();
+    if (!tok) continue;
+    const up = tok.toUpperCase();
+    if (up === 'OR' || up === 'AND') continue;
+    tokens.push(tok);
+  }
+  return tokens;
+}
+
+export function isSearchOperatorToken(tok: string): boolean {
+  return /^(?:-?filter:|lang:|from:|to:|min_faves:|min_retweets:|min_replies:|since:|until:)/i.test(tok || '');
+}
+
+export function formatKeywordsAndOperators(terms: string[], ops: string[], useOr: boolean): string {
+  let termExpr = '';
+  if (terms.length === 1) {
+    termExpr = terms[0];
+  } else if (terms.length > 1) {
+    termExpr = useOr ? `(${terms.join(' OR ')})` : terms.join(' ');
+  }
+  if (!ops.length) return termExpr;
+  return termExpr ? `${termExpr} ${ops.join(' ')}` : ops.join(' ');
+}
+
+export function hasNestedBooleanGroups(raw: string): boolean {
+  const s = (raw || '').trim();
+  if (!s) return false;
+  let depth = 0;
+  let maxDepth = 0;
+  let groupCount = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '(') {
+      depth += 1;
+      groupCount += 1;
+      if (depth > maxDepth) maxDepth = depth;
+    } else if (s[i] === ')') {
+      depth = Math.max(0, depth - 1);
+    }
+  }
+  return maxDepth > 1 || groupCount > 1;
+}
+
+export function reformatKeywordTokensByOrMode(rawValue: string, useOr: boolean): string | null {
+  if (hasNestedBooleanGroups(rawValue)) return null;
+  const allTokens = splitKeywordTokens(rawValue);
+  const terms = allTokens.filter((t) => !isSearchOperatorToken(t));
+  const ops = allTokens.filter((t) => isSearchOperatorToken(t));
+  if (terms.length <= 1) return null;
+  return formatKeywordsAndOperators(terms, ops, useOr);
+}
+
+export function formatTokenClient(rawText: string, hasHash?: boolean): string {
+  const cleaned = String(rawText || '').trim().replace(/\s+/g, ' ').replace(/^"+|"+$/g, '').trim();
+  if (!cleaned) return '';
+  const isHash = typeof hasHash === 'boolean' ? hasHash : cleaned.charAt(0) === '#';
+  if (isHash) {
+    let body = cleaned.replace(/^#+/, '').trim();
+    body = body.replace(/['’`]/g, '');
+    body = body.replace(/[-–—.,!?;:/\\()\[\]{}"“”「」『』【】（）+&~·@#]+/g, ' ');
+    const parts = body.split(/\s+/).filter(Boolean);
+    const multi = parts.length > 1;
+    const joined = parts
+      .map((p) => {
+        const sanitized = p.replace(/[^\w\u00C0-\u024F\u0400-\u04FF\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]/g, '');
+        if (!sanitized) return '';
+        return multi && /^[a-zA-Z]/.test(sanitized)
+          ? sanitized.charAt(0).toUpperCase() + sanitized.slice(1)
+          : sanitized;
+      })
+      .filter(Boolean)
+      .join('');
+    return joined ? `#${joined}` : '';
+  }
+  const kw = cleaned.replace(/^#+/, '').replace(/"/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!kw) return '';
+  return /\s+/.test(kw) ? `"${kw}"` : kw;
+}
+
+export function normalizeTokenKey(tok: string): string {
+  return String(tok || '')
+    .trim()
+    .replace(/^"+|"+$/g, '')
+    .replace(/^#+/, '')
+    .toLowerCase();
+}
+
+export function getTermSelectionKey(termObj: TranslateTermState | undefined, idx: number): string {
+  if (!termObj) return String(idx);
+  return String(termObj.source_text || termObj.clean_query || idx).trim().toLowerCase();
+}
+
+export function isTermTranslateEnabled(st: TranslatorState, termIdx: number): boolean {
+  const termObj = st.terms[termIdx];
+  if (!termObj) return true;
+  const key = getTermSelectionKey(termObj, termIdx);
+  return !st.disabledTerms[key];
+}
+
+export function collectAppliedForeignTokens(st: TranslatorState): Record<string, boolean> {
+  const set: Record<string, boolean> = {};
+  for (let i = 0; i < st.terms.length; i++) {
+    if (!isTermTranslateEnabled(st, i)) continue;
+    const tObj = st.terms[i];
+    const srcLang = tObj.source_lang || st.sourceLang || 'zh';
+    TRANSLATE_LANGS.forEach((l) => {
+      if (l.code === srcLang) return;
+      const tr = tObj.byLang?.[l.code];
+      if (tr) {
+        [tr.keyword_token, tr.text, tr.token].forEach((cand) => {
+          const k = normalizeTokenKey(cand || '');
+          if (k) set[k] = true;
+        });
+      }
+      const edited = st.editedTokens[`${i}:${l.code}`];
+      if (edited) {
+        const ek = normalizeTokenKey(edited);
+        if (ek) set[ek] = true;
+      }
+    });
+  }
+  return set;
+}
+
+export function extractTermsAndOperators(
+  rawValue: string,
+  st: TranslatorState | null,
+  selectionRange?: { start: number | null; end: number | null },
+): { terms: string[]; operators: string[]; fromSelection: boolean } {
+  if (
+    !st &&
+    selectionRange &&
+    typeof selectionRange.start === 'number' &&
+    typeof selectionRange.end === 'number' &&
+    selectionRange.end > selectionRange.start
+  ) {
+    const sel = rawValue.slice(selectionRange.start, selectionRange.end).trim();
+    if (sel) {
+      const selTokens = splitKeywordTokens(sel).filter((t) => !isSearchOperatorToken(t));
+      if (selTokens.length) {
+        return { terms: selTokens.slice(0, 5), operators: [], fromSelection: true };
+      }
+    }
+  }
+
+  const raw = (rawValue || '').trim();
+  if (!raw) return { terms: [], operators: [], fromSelection: false };
+
+  const foreignMap = st?.appliedForeignTokens || {};
+  const allTokens = splitKeywordTokens(raw);
+  const operators: string[] = [];
+  const terms: string[] = [];
+  const seen: Record<string, boolean> = {};
+  allTokens.forEach((tok) => {
+    if (isSearchOperatorToken(tok)) {
+      operators.push(tok);
+      return;
+    }
+    const normKey = tok.replace(/^"+|"+$/g, '').toLowerCase();
+    const bareKey = normalizeTokenKey(tok);
+    if (st && bareKey && foreignMap[bareKey]) return;
+    if (normKey && !seen[normKey]) {
+      seen[normKey] = true;
+      terms.push(tok);
+    }
+  });
+  return { terms: terms.slice(0, 5), operators, fromSelection: false };
+}
+
+export function getTranslatorToken(st: TranslatorState, termIdx: number, langCode: TranslateLangCode): string {
+  const editKey = `${termIdx}:${langCode}`;
+  const termObj = st.terms[termIdx];
+  const hasHash = Boolean(termObj?.has_hash);
+  if (st.editedTokens[editKey]) {
+    return formatTokenClient(st.editedTokens[editKey], hasHash);
+  }
+  if (!termObj) return '';
+  if (langCode === termObj.source_lang) {
+    return formatTokenClient(termObj.source_text || termObj.keyword_token || termObj.clean_query, hasHash);
+  }
+  const trItem = termObj.byLang?.[langCode];
+  if (!trItem || !trItem.ok) return '';
+  if (hasHash) {
+    return trItem.keyword_token || trItem.token || formatTokenClient(trItem.text, true);
+  }
+  return trItem.keyword_token || formatTokenClient(trItem.text || trItem.token, false);
+}
+
+export function getTranslatorDisplayText(st: TranslatorState, termIdx: number, langCode: TranslateLangCode): string {
+  const editKey = `${termIdx}:${langCode}`;
+  const termObj = st.terms[termIdx];
+  const hasHash = Boolean(termObj?.has_hash);
+  if (st.editedTokens[editKey]) {
+    return formatTokenClient(st.editedTokens[editKey], hasHash).replace(/^"+|"+$/g, '').trim();
+  }
+  if (!termObj) return '';
+  if (langCode === termObj.source_lang) {
+    return formatTokenClient(termObj.source_text || termObj.clean_query || '', hasHash)
+      .replace(/^"+|"+$/g, '')
+      .trim();
+  }
+  const trItem = termObj.byLang?.[langCode];
+  if (!trItem || !trItem.ok) return '';
+  if (hasHash) {
+    return String(trItem.keyword_token || trItem.token || formatTokenClient(trItem.text, true) || '')
+      .replace(/^"+|"+$/g, '')
+      .trim();
+  }
+  return String(trItem.text || trItem.keyword_token || trItem.token || '')
+    .replace(/^"+|"+$/g, '')
+    .trim();
+}
+
+export function getActiveFormulaLangs(st: TranslatorState): TranslateLangCode[] {
+  const srcLang = st.sourceLang || 'zh';
+  const scopeMode = st.scopeMode || 'include_source';
+  const foreignSelected = TRANSLATE_LANGS.filter(
+    (l) => l.code !== srcLang && Boolean(st.selectedLangs[l.code]),
+  ).map((l) => l.code);
+
+  if (!foreignSelected.length) {
+    return scopeMode === 'include_source' ? [srcLang] : [];
+  }
+  if (scopeMode === 'include_source') {
+    return [srcLang, ...foreignSelected];
+  }
+  return foreignSelected;
+}
+
+export function buildTranslatedFormula(st: TranslatorState): string {
+  if (!st.terms.length) return '';
+  const langs = getActiveFormulaLangs(st);
+  if (!langs.length) return '';
+
+  const enabledIndices: number[] = [];
+  const fixedMap: Record<number, string> = {};
+  const fixedTokens: string[] = [];
+
+  for (let ti = 0; ti < st.terms.length; ti++) {
+    if (isTermTranslateEnabled(st, ti)) {
+      enabledIndices.push(ti);
+    } else {
+      const tObj = st.terms[ti];
+      const fTok = formatTokenClient(tObj.source_text || tObj.clean_query, Boolean(tObj.has_hash));
+      fixedMap[ti] = fTok;
+      if (fTok) fixedTokens.push(fTok);
+    }
+  }
+
+  if (!enabledIndices.length) {
+    return st.terms
+      .map((t) => formatTokenClient(t.source_text || t.clean_query, Boolean(t.has_hash)))
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  if (enabledIndices.length === 1) {
+    const targetIdx = enabledIndices[0];
+    const list: string[] = [];
+    const seen: Record<string, boolean> = {};
+    langs.forEach((lc) => {
+      const tok = getTranslatorToken(st, targetIdx, lc);
+      const k = String(tok || '').replace(/^"+|"+$/g, '').toLowerCase();
+      if (k && !seen[k]) {
+        seen[k] = true;
+        list.push(tok);
+      }
+    });
+    if (!list.length) return fixedTokens.join(' ');
+    const trExpr = list.length === 1 ? list[0] : `(${list.join(' OR ')})`;
+    if (!fixedTokens.length) return trExpr;
+    const ordered: string[] = [];
+    for (let oi = 0; oi < st.terms.length; oi++) {
+      if (oi === targetIdx) ordered.push(trExpr);
+      else if (fixedMap[oi]) ordered.push(fixedMap[oi]);
+    }
+    return ordered.length > 1 ? `(${ordered.join(' ')})` : ordered[0] || '';
+  }
+
+  if (st.multiStrategy === 'cross_and') {
+    const conceptGroups: string[] = [];
+    for (let ci = 0; ci < st.terms.length; ci++) {
+      if (!isTermTranslateEnabled(st, ci)) {
+        if (fixedMap[ci]) conceptGroups.push(fixedMap[ci]);
+        continue;
+      }
+      const variants: string[] = [];
+      const vSeen: Record<string, boolean> = {};
+      langs.forEach((lc) => {
+        const tk = getTranslatorToken(st, ci, lc);
+        const vk = String(tk || '').replace(/^"+|"+$/g, '').toLowerCase();
+        if (vk && !vSeen[vk]) {
+          vSeen[vk] = true;
+          variants.push(tk);
+        }
+      });
+      if (variants.length === 1) conceptGroups.push(variants[0]);
+      else if (variants.length > 1) conceptGroups.push(`(${variants.join(' OR ')})`);
+    }
+    if (!conceptGroups.length) return fixedTokens.join(' ');
+    if (conceptGroups.length === 1) return conceptGroups[0];
+    return `(${conceptGroups.join(' ')})`;
+  }
+
+  const langGroups: string[] = [];
+  const gSeen: Record<string, boolean> = {};
+  langs.forEach((lc) => {
+    const toks: string[] = [];
+    enabledIndices.forEach((eti) => {
+      const tk = getTranslatorToken(st, eti, lc);
+      if (tk) toks.push(tk);
+    });
+    if (!toks.length) return;
+    const sig = toks.join(' ').toLowerCase();
+    if (!gSeen[sig]) {
+      gSeen[sig] = true;
+      langGroups.push(toks.length > 1 ? `(${toks.join(' ')})` : toks[0]);
+    }
+  });
+  if (!langGroups.length) return fixedTokens.join(' ');
+  let translatedGroup = '';
+  if (langGroups.length === 1) {
+    const only = langGroups[0];
+    translatedGroup = only.startsWith('(') && only.endsWith(')') ? only.slice(1, -1) : only;
+  } else {
+    translatedGroup = `(${langGroups.join(' OR ')})`;
+  }
+  if (!fixedTokens.length) return translatedGroup;
+  return `(${[translatedGroup, ...fixedTokens].join(' ')})`;
+}
+
+export function buildLangQueryExpr(langs: string[]): string {
+  const cleaned = langs.map((x) => x.trim()).filter(Boolean);
+  if (!cleaned.length) return '';
+  if (cleaned.length === 1) return cleaned[0];
+  return `(${cleaned.join(' OR ')})`;
+}
+
+export function formatLangSummary(langs: string[]): string {
+  const labels = langs
+    .map((val) => LANG_FILTER_OPTIONS.find((o) => o.value === val)?.label || val)
+    .filter(Boolean);
+  return labels.length ? labels.join(' + ') : '不限语言';
+}
+
+export function buildSearchQueryParts(form: XSearchFormState): string {
+  const parts: string[] = [];
+  const kw = normalizeAdjacentHashtags(form.keyword.trim());
+  const author = form.author.trim().replace(/^@+/, '');
+  const lang = buildLangQueryExpr(form.langs);
+  const media = form.mediaFilter.trim();
+  const sinceVal = form.sinceDate.trim();
+  const untilVal = form.untilDate.trim();
+  const minFaves = parseInt(form.minFaves.trim(), 10);
+
+  if (kw) parts.push(kw);
+  if (author) parts.push(`from:${author}`);
+  if (lang) parts.push(lang);
+  if (media) parts.push(media);
+  if (media === 'filter:images' && form.excludeVideos) {
+    parts.push('-filter:videos');
+  }
+  if (sinceVal && !/\bsince:/i.test(kw)) parts.push(`since:${sinceVal}`);
+  if (untilVal && !/\buntil:/i.test(kw)) parts.push(`until:${untilVal}`);
+  if (Number.isFinite(minFaves) && minFaves > 0 && !/\bmin_faves:/i.test(kw)) {
+    parts.push(`min_faves:${minFaves}`);
+  }
+  if (form.excludeReplies) parts.push('-filter:replies');
+  if (form.excludeRetweets) parts.push('-filter:nativeretweets');
+  return parts.join(' ').trim();
+}
+
+export function buildSearchUrl(form: XSearchFormState): string {
+  const q = buildSearchQueryParts(form);
+  if (!q) return '';
+  return `https://x.com/search?q=${encodeURIComponent(q)}&f=${form.searchTab}`;
+}
+
+export function extractLinksFromText(text: string): CapturedLinkItem[] {
+  if (!text) return [];
+  const found: CapturedLinkItem[] = [];
+  const seen = new Set<string>();
+  const seenTweetIds = new Set<string>();
+
+  const tgRegex = /https?:\/\/(?:t\.me|telegram\.me)\/[^\s"'<>]+/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tgRegex.exec(text)) !== null) {
+    const cleanTg = match[0].replace(/[),.;]+$/, '');
+    if (!seen.has(cleanTg)) {
+      seen.add(cleanTg);
+      found.push({
+        url: cleanTg,
+        platform: 'telegram',
+        label: cleanTg.replace(/^https?:\/\/(?:t\.me|telegram\.me)\//i, 't.me/'),
+      });
+    }
+  }
+
+  const urlRegex = /https?:\/\/(?:x\.com|twitter\.com)\/[^\s"'<>]+/gi;
+  while ((match = urlRegex.exec(text)) !== null) {
+    const cleanUrl = match[0].replace(/[),.;]+$/, '');
+    if (!seen.has(cleanUrl)) {
+      seen.add(cleanUrl);
+      found.push({
+        url: cleanUrl,
+        platform: 'x',
+        label: cleanUrl.replace(/^https?:\/\/(x|twitter)\.com\//i, ''),
+      });
+      const statusMatch = cleanUrl.match(/\/status\/(\d{15,20})/);
+      if (statusMatch) seenTweetIds.add(statusMatch[1]);
+    }
+  }
+
+  const idRegex = /(?:^|[\\\/_\s])(\d{15,20})(?:[._\s]|$)/g;
+  while ((match = idRegex.exec(text)) !== null) {
+    const tid = match[1];
+    if (seenTweetIds.has(tid)) continue;
+    const tweetUrl = `https://x.com/i/web/status/${tid}`;
+    if (!seen.has(tweetUrl)) {
+      seen.add(tweetUrl);
+      seenTweetIds.add(tid);
+      found.push({ url: tweetUrl, platform: 'x', label: `推文 #${tid}` });
+    }
+  }
+  return found;
+}
+
+export function parseTgTagsList(raw: string): string[] {
+  let unwrapped = (raw || '').trim();
+  if (unwrapped.startsWith('(') && unwrapped.endsWith(')')) {
+    unwrapped = unwrapped.slice(1, -1);
+  }
+  const matches = unwrapped.match(/"[^"]*"|[^\s,，]+/g) || [];
+  return matches
+    .map((s) => s.replace(/^"+|"+$/g, '').trim())
+    .filter((s) => s && s.toUpperCase() !== 'OR' && s.toUpperCase() !== 'AND');
+}
+
+export function getAllChatsScopeLabel(typeFilter: 'all' | 'group' | 'channel'): string {
+  if (typeFilter === 'group') return '全部已加群组 / 超级群（我的聊天 · 全局搜索）';
+  if (typeFilter === 'channel') return '全部已订阅频道（我的聊天 · 全局搜索）';
+  return '全部已加群组与频道（我的聊天 · 全局搜索）';
+}

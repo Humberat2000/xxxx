@@ -1,0 +1,283 @@
+export type Platform = 'x' | 'telegram';
+export type XMode = 'search' | 'links';
+export type SearchTab = 'top' | 'live' | 'media' | 'list';
+export type TranslateLangCode = 'zh' | 'en' | 'ja' | 'ko';
+export type LogLevel = 'cmd' | 'success' | 'skip' | 'simulate' | 'warn' | 'error' | 'info';
+export type LogFilterMode = 'all' | 'success' | 'issues';
+export type XBrowserMode = 'split_windows' | 'dual_tabs';
+
+export interface XBrowserStatus {
+  browser_found: boolean;
+  browser_name: string;
+  window_open: boolean;
+  cdp_alive: boolean;
+  mode: XBrowserMode;
+  token_synced: boolean;
+  last_sync_at: string;
+  x_url: string;
+}
+
+export interface TgUserInfo {
+  id: string;
+  username: string;
+  firstName: string;
+}
+
+export interface TgStatus {
+  ok?: boolean;
+  stage: 'idle' | 'awaiting_code' | 'awaiting_password' | 'authorized';
+  isAuthorized: boolean;
+  apiIdConfigured?: boolean;
+  phoneMasked: string;
+  user: TgUserInfo | null;
+  dialogsCount: number;
+  lastError: string;
+}
+
+export interface TgDialogItem {
+  id: string;
+  title: string;
+  username: string;
+  type: 'group' | 'supergroup' | 'channel';
+  unreadCount?: number;
+}
+
+export interface TgDialogFolder {
+  id: string;
+  title: string;
+  emoticon: string;
+  dialogIds: string[];
+}
+
+export interface HealthData {
+  ok: boolean;
+  app_id?: string;
+  backend?: string;
+  exe_found: boolean;
+  exe_path: string;
+  proxy: string;
+  has_proxy: boolean;
+  proxy_mode: 'auto' | 'manual';
+  proxy_auto_synced: boolean;
+  proxy_last_sync_at: string;
+  has_token: boolean;
+  is_windows?: boolean;
+  history_count?: number;
+  history_path?: string;
+  db_path?: string;
+  x_browser?: XBrowserStatus;
+  telegram?: TgStatus;
+}
+
+export interface SettingsData {
+  auth_token: string;
+  proxy: string;
+  proxy_mode: 'auto' | 'manual';
+  proxy_auto_synced?: boolean;
+  proxy_last_sync_at?: string;
+}
+
+export interface TranslationLangItem {
+  lang: TranslateLangCode;
+  label: string;
+  text: string;
+  token: string;
+  keyword_token: string;
+  alternatives: string[];
+  provider?: string;
+  error?: string;
+  ok: boolean;
+}
+
+export interface TranslateTermState {
+  index: number;
+  source_text: string;
+  clean_query: string;
+  has_hash: boolean;
+  source_lang: TranslateLangCode;
+  source_label: string;
+  keyword_token: string;
+  byLang: Partial<Record<TranslateLangCode, TranslationLangItem>>;
+}
+
+export interface TranslatorState {
+  open: boolean;
+  loading: boolean;
+  error: string;
+  sourceSummary: string;
+  lastSyncedSourceKey: string;
+  sourceLang: TranslateLangCode;
+  sourceLabel: string;
+  scopeMode: 'include_source' | 'foreign_only';
+  multiStrategy: 'per_lang_or' | 'cross_and';
+  selectedLangs: Partial<Record<TranslateLangCode, boolean>>;
+  disabledTerms: Record<string, boolean>;
+  editedTokens: Record<string, string>;
+  appliedForeignTokens: Record<string, boolean>;
+  preservedOperators: string[];
+  terms: TranslateTermState[];
+  autoUnlockLangFilter: boolean;
+  langConflictNotice: string;
+  lastAppliedFormula: string;
+}
+
+export interface XSearchFormState {
+  keyword: string;
+  keywordOr: boolean;
+  author: string;
+  langs: string[];
+  mediaFilter: string;
+  excludeVideos: boolean;
+  excludeReplies: boolean;
+  excludeRetweets: boolean;
+  searchTab: SearchTab;
+  sinceDate: string;
+  untilDate: string;
+  minFaves: string;
+  autoSyncSearch: boolean;
+}
+
+export interface XLinksFormState {
+  batchMode: boolean;
+  singleUrl: string;
+  batchUrls: string;
+  keyword: string;
+  keywordOr: boolean;
+  langs: string[];
+  mediaFilter: string;
+  excludeReplies: boolean;
+  excludeRetweets: boolean;
+}
+
+export interface TgFormState {
+  sourceMode: 'dialog' | 'link';
+  dialogSearch: string;
+  typeFilter: 'all' | 'group' | 'channel';
+  dialogScope: 'all_chats' | 'folder' | 'single';
+  selectedDialogId: string;
+  selectedDialogTitle: string;
+  selectedFolderId: string;
+  selectedFolderDialogIds: string[];
+  chatLink: string;
+  tagsInput: string;
+  tagOr: boolean;
+  mediaType: 'all' | 'photos' | 'videos';
+  messageLimit: string;
+}
+
+export interface SaveOptionsState {
+  outputDir: string;
+  folderMode: 'flat' | 'author';
+  captionMode: 'none' | 'txt' | 'json';
+  useArchive: boolean;
+  skipExistingByName: boolean;
+  tgFilenameSelect: string;
+  tgFilenameCustom: string;
+  advRetweets: 'false' | 'true' | 'original';
+  advReplies: 'false' | 'true' | 'self';
+  advInclude: string;
+  advSize: string;
+  advQuoted: boolean;
+  advConversations: boolean;
+  advPinned: boolean;
+  advFilterAds: boolean;
+  advVideos: boolean;
+  advMediaType: 'all' | 'images' | 'videos';
+  advCustomFilter: string;
+  advFilesizeMin: string;
+  advFilesizeMax: string;
+  advRange: string;
+  advFilenameSelect: string;
+  advFilenameCustom: string;
+  advAbortAfter: string;
+  advSleepRequest: string;
+  advSleep: string;
+  advRateLimit: string;
+  advRatelimitStrategy: 'wait' | 'abort';
+  advSyncMtime: boolean;
+  advWindowsFilenames: boolean;
+  advNoSkip: boolean;
+}
+
+export interface LogEntry {
+  ts: string;
+  level: LogLevel;
+  text: string;
+}
+
+export interface TaskStats {
+  downloaded: number;
+  skipped: number;
+  errors: number;
+}
+
+export interface TaskStatusResponse {
+  status: 'idle' | 'running' | 'completed' | 'stopped' | 'error';
+  task_id?: number | null;
+  task_type: string;
+  platform: Platform;
+  stats: TaskStats;
+  logs: LogEntry[];
+  next_offset: number;
+  exit_code: number | null;
+  artifacts?: DownloadedFileItem[];
+}
+
+export interface TaskRunRecord {
+  id: number;
+  platform: string;
+  task_type: string;
+  status: string;
+  command: string;
+  target_summary: string;
+  output_dir: string;
+  downloaded_count: number;
+  skipped_count: number;
+  error_count: number;
+  exit_code: number | null;
+  started_at: string;
+  finished_at: string;
+}
+
+export interface TaskLogDbRow {
+  id: number;
+  ts: string;
+  level: LogLevel | string;
+  text: string;
+}
+
+export interface HistoryEntry {
+  id?: number;
+  lineIndex: number;
+  filename: string;
+  platformId: string;
+  url: string;
+  timestamp: string;
+  raw: string;
+}
+
+export interface DownloadedFileItem {
+  name: string;
+  relPath: string;
+  size: number;
+  kind: 'image' | 'video' | 'text' | 'json' | 'other';
+}
+
+export interface RecentSearchEntry {
+  query: string;
+  label: string;
+  keyword: string;
+  author: string;
+  since: string;
+  until: string;
+  minFaves: string;
+  media: string;
+  langs: string[];
+  tab: SearchTab;
+}
+
+export interface CapturedLinkItem {
+  url: string;
+  platform: Platform;
+  label: string;
+}

@@ -1,0 +1,174 @@
+import asyncio
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+from fastapi import HTTPException
+
+from . import config
+from .db import append_history_entry, extract_x_pair_or_id, strip_ext_lower
+
+
+def scan_folder_media_index(folder: Path) -> Dict[str, Any]:
+    stems: set = set()
+    x_pair_keys: set = set()
+    x_tweet_ids: set = set()
+    count = 0
+    if not folder.exists():
+        return {"count": 0, "stems": stems, "x_pair_keys": x_pair_keys, "x_tweet_ids": x_tweet_ids}
+    try:
+        for p in folder.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in config.MEDIA_EXTENSIONS:
+                continue
+            count += 1
+            stem = p.stem.lower()
+            if stem:
+                stems.add(stem)
+            pair, tid = extract_x_pair_or_id(p.name, "")
+            if pair:
+                x_pair_keys.add(pair)
+            elif tid:
+                x_tweet_ids.add(tid)
+    except Exception:
+        pass
+    return {"count": count, "stems": stems, "x_pair_keys": x_pair_keys, "x_tweet_ids": x_tweet_ids}
+
+
+def scan_existing_stems(folder: Path) -> set:
+    stems = set()
+    if not folder.exists():
+        return stems
+    try:
+        for entry in folder.iterdir():
+            if entry.is_file() and entry.suffix.lower() in config.MEDIA_EXTENSIONS:
+                stems.add(entry.stem.lower())
+    except Exception:
+        pass
+    return stems
+
+
+def record_x_download_line(line: str) -> bool:
+    stripped = (line or "").strip()
+    if not stripped or stripped.startswith("#") or stripped.startswith("["):
+        return False
+    clean_path = re.sub(r"\s+\(来源:\s*https?://[^)]+\)\s*$", "", stripped, flags=re.I).strip()
+    ext = Path(clean_path).suffix.lower()
+    if ext not in config.MEDIA_EXTENSIONS:
+        return False
+    fname = Path(clean_path).name
+    m_pair = re.search(r"(\d{15,20})_(\d{1,3})(?=[._\s-]|$)", fname)
+    m_tid = m_pair or re.search(r"(\d{15,20})", fname)
+    m_url = re.search(r"https?://(?:x|twitter)\.com/[^\s)]+", stripped, flags=re.I)
+    if m_pair:
+        pid = f"x:{m_pair.group(1)}_{m_pair.group(2)}"
+    elif m_tid:
+        pid = f"x:{m_tid.group(1)}"
+    else:
+        pid = f"x:{strip_ext_lower(fname)}"
+    url = m_url.group(0) if m_url else (f"https://x.com/i/web/status/{m_tid.group(1)}" if m_tid else "")
+    return append_history_entry(fname, pid, url)
+
+
+def resolve_downloads_browse_root(custom_dir: str) -> Path:
+    if custom_dir.strip():
+        resolved, _ = config.resolve_local_output_dir(custom_dir.strip())
+        return resolved
+    return config.last_output_dir.resolve()
+
+
+def resolve_safe_download_target(path_str: str, custom_dir: str) -> Path:
+    if not path_str or "\x00" in path_str:
+        raise HTTPException(status_code=400, detail="非法文件路径")
+    cleaned = path_str.replace("\\", "/").lstrip("/")
+    root = resolve_downloads_browse_root(custom_dir)
+    target = (root / cleaned).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="非法文件路径")
+    if not target.is_file() or target.is_symlink():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return target
+
+
+def list_downloaded_files(custom_dir: str) -> Dict[str, Any]:
+    try:
+        root = resolve_downloads_browse_root(custom_dir)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not root.exists():
+        return {"ok": True, "root": str(root), "files": []}
+    items: List[Tuple[float, Dict[str, Any]]] = []
+    for p in root.rglob("*"):
+        if not p.is_file() or p.name in ("tg_archive.json", "archive.sqlite3", "console_data.sqlite3"):
+            continue
+        try:
+            st = p.stat()
+        except Exception:
+            continue
+        rel = p.relative_to(root).as_posix()
+        ext = p.suffix.lower()
+        kind = "other"
+        if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+            kind = "image"
+        elif ext in (".mp4", ".mov", ".m4v", ".webm"):
+            kind = "video"
+        elif ext == ".txt":
+            kind = "text"
+        elif ext == ".json":
+            kind = "json"
+        items.append((st.st_mtime, {"name": p.name, "relPath": rel, "size": st.st_size, "kind": kind}))
+    items.sort(key=lambda pair: pair[0], reverse=True)
+    return {"ok": True, "root": str(root), "files": [pair[1] for pair in items[:300]]}
+
+
+def open_folder_native(raw_path: str) -> Dict[str, Any]:
+    try:
+        resolved, _ = config.resolve_local_output_dir(raw_path or "./downloads")
+        resolved.mkdir(parents=True, exist_ok=True)
+        config.last_output_dir = resolved
+        if sys.platform == "win32":
+            os.startfile(str(resolved))  # type: ignore[attr-defined]
+            return {"ok": True, "path": str(resolved), "message": "已在 Windows 资源管理器中打开保存目录"}
+        return {"ok": True, "path": str(resolved), "message": "已确认本地保存目录"}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+async def pick_folder_native() -> Dict[str, Any]:
+    if sys.platform != "win32":
+        return {
+            "ok": False,
+            "unsupported": True,
+            "detail": "非 Windows 环境不支持原生目录选择器，请直接在输入框中填写目录路径。",
+        }
+
+    def _run_picker() -> str:
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$dlg.Description = '选择媒体保存目录'; "
+            "$dlg.ShowNewFolderButton = $true; "
+            "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }"
+        )
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-STA", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return (proc.stdout or "").strip()
+
+    try:
+        picked = await asyncio.to_thread(_run_picker)
+        if not picked:
+            return {"ok": True, "cancelled": True, "path": ""}
+        return {"ok": True, "cancelled": False, "path": picked}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))

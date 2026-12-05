@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { appendTaskLogDb, createTaskRun, finishTaskRun } from './history_ledger.ts';
 
 export type LogLevel = 'cmd' | 'success' | 'skip' | 'simulate' | 'warn' | 'error' | 'info';
 
@@ -76,6 +77,7 @@ export class TaskManager {
   private simTimers: NodeJS.Timeout[] = [];
   private abortController: AbortController | null = null;
   private status: 'idle' | 'running' | 'completed' | 'stopped' | 'error' = 'idle';
+  private taskId: number | null = null;
   private taskType = 'idle';
   private platform: 'x' | 'telegram' = 'x';
   private logs: LogEntry[] = [];
@@ -92,13 +94,15 @@ export class TaskManager {
     level: LogLevel = 'info',
     statDelta: keyof TaskStats | 'none' = 'none',
   ): void {
-    this.logs.push({ ts: formatTimeNow(), level, text });
+    const ts = formatTimeNow();
+    this.logs.push({ ts, level, text });
     if (this.logs.length > 5000) {
       this.logs = this.logs.slice(-4000);
     }
     if (statDelta !== 'none') {
       this.stats[statDelta] += 1;
     }
+    appendTaskLogDb(this.taskId, ts, level, text);
   }
 
   public addArtifact(item: DownloadedFileItem): void {
@@ -110,16 +114,34 @@ export class TaskManager {
     }
   }
 
-  private reset(taskType: string, platform: 'x' | 'telegram'): void {
+  private reset(
+    taskType: string,
+    platform: 'x' | 'telegram',
+    command = '',
+    targetSummary = '',
+    outputDir = '',
+  ): void {
     this.clearSimTimers();
     this.abortController = new AbortController();
     this.status = 'running';
+    this.taskId = createTaskRun({ platform, taskType, command, targetSummary, outputDir });
     this.taskType = taskType;
     this.platform = platform;
     this.logs = [];
     this.stats = { downloaded: 0, skipped: 0, errors: 0 };
     this.exitCode = null;
     this.artifacts = [];
+  }
+
+  private persistFinish(status: string, exitCode: number | null): void {
+    finishTaskRun({
+      taskId: this.taskId,
+      status,
+      downloaded: this.stats.downloaded,
+      skipped: this.stats.skipped,
+      errors: this.stats.errors,
+      exitCode,
+    });
   }
 
   private clearSimTimers(): void {
@@ -137,11 +159,13 @@ export class TaskManager {
     preLogs: string[] = [],
     cwd: string = process.cwd(),
     onDownloadedLine?: (line: string) => void,
+    targetSummary = '',
+    outputDir = '',
   ): void {
     if (this.isRunning()) {
       throw new Error('当前已有任务正在运行，请先停止或等待其完成');
     }
-    this.reset(taskType, 'x');
+    this.reset(taskType, 'x', displayCmd, targetSummary, outputDir);
     if (displayCmd) {
       this.appendLog(`执行命令: ${displayCmd}`, 'cmd');
     }
@@ -192,6 +216,7 @@ export class TaskManager {
       } else {
         this.appendLog(`任务结束，退出码: ${this.exitCode}`, 'error', 'errors');
       }
+      this.persistFinish(this.status, this.exitCode);
     });
 
     proc.on('error', (err) => {
@@ -199,6 +224,7 @@ export class TaskManager {
       this.exitCode = 1;
       this.status = 'error';
       this.appendLog(`进程启动异常: ${err.message}`, 'error', 'errors');
+      this.persistFinish('error', 1);
     });
   }
 
@@ -211,11 +237,13 @@ export class TaskManager {
       log: (text: string, level?: LogLevel, statDelta?: keyof TaskStats | 'none') => void;
       addArtifact: (item: DownloadedFileItem) => void;
     }) => Promise<void>,
+    targetSummary = '',
+    outputDir = '',
   ): void {
     if (this.isRunning()) {
       throw new Error('当前已有任务正在运行，请先停止或等待其完成');
     }
-    this.reset(taskType, platform);
+    this.reset(taskType, platform, headerLog, targetSummary, outputDir);
     if (headerLog) {
       this.appendLog(headerLog, 'cmd');
     }
@@ -240,6 +268,7 @@ export class TaskManager {
           this.status = 'completed';
           this.appendLog('任务执行完毕 (退出码 0)。', 'success');
         }
+        this.persistFinish(this.status, this.exitCode);
       } catch (err) {
         if (controller.signal.aborted || this.status === 'stopped') {
           this.status = 'stopped';
@@ -250,6 +279,7 @@ export class TaskManager {
           const msg = err instanceof Error ? err.message : String(err);
           this.appendLog(`[错误] ${msg}`, 'error', 'errors');
         }
+        this.persistFinish(this.status, this.exitCode);
       }
     })();
   }
@@ -259,11 +289,13 @@ export class TaskManager {
     displayCmd: string,
     steps: Array<{ delayMs: number; text: string; level: LogLevel; statDelta?: keyof TaskStats | 'none' }>,
     platform: 'x' | 'telegram' = 'x',
+    targetSummary = '',
+    outputDir = '',
   ): void {
     if (this.isRunning()) {
       throw new Error('当前已有任务正在运行，请先停止或等待其完成');
     }
-    this.reset(taskType, platform);
+    this.reset(taskType, platform, displayCmd, targetSummary, outputDir);
     this.appendLog(`执行命令: ${displayCmd}`, 'cmd');
 
     steps.forEach((step, idx) => {
@@ -275,6 +307,7 @@ export class TaskManager {
           this.exitCode = 0;
           this.status = 'completed';
           this.appendLog('任务执行完毕 (退出码 0)。', 'success');
+          this.persistFinish('completed', 0);
         }
       }, step.delayMs);
       this.simTimers.push(timer);
@@ -284,6 +317,7 @@ export class TaskManager {
       this.exitCode = 0;
       this.status = 'completed';
       this.appendLog('任务执行完毕 (退出码 0)。', 'success');
+      this.persistFinish('completed', 0);
     }
   }
 
@@ -319,10 +353,12 @@ export class TaskManager {
       }
       this.exitCode = 130;
       this.appendLog('任务已由用户手动停止（已强制结束后台进程树）。', 'warn');
+      this.persistFinish('stopped', 130);
       return true;
     }
     this.exitCode = 130;
     this.appendLog('任务已由用户手动停止。', 'warn');
+    this.persistFinish('stopped', 130);
     return true;
   }
 
@@ -330,6 +366,7 @@ export class TaskManager {
     const safeOffset = Math.max(0, Math.min(offset, this.logs.length));
     return {
       status: this.status,
+      task_id: this.taskId,
       task_type: this.taskType,
       platform: this.platform,
       stats: { ...this.stats },

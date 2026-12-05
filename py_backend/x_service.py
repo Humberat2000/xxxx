@@ -1,0 +1,452 @@
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
+
+from fastapi import HTTPException
+
+from . import config
+from .boolean_query import compile_gallery_dl_content_expr, parse_boolean_query_ast
+from .db import load_history_index
+from .files_service import record_x_download_line, scan_folder_media_index
+from .tasks import task_manager
+
+IMAGE_EXTENSIONS_FILTER = "('jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'jfif', 'bmp', 'heic')"
+VIDEO_EXTENSIONS_FILTER = "('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv', 'm3u8', 'mpd', 'gifv', '3gp', 'ogv')"
+
+x_browser_state: Dict[str, Any] = {
+    "mode": "split_windows",
+    "token_synced": False,
+    "last_sync_at": "",
+    "last_x_url": "https://x.com",
+}
+
+
+def find_gallery_dl_binary() -> Optional[str]:
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates = [
+        config.APP_DIR / "gallery-dl.exe",
+        config.APP_DIR / "gallery-dl",
+        exe_dir / "gallery-dl.exe",
+        exe_dir / "gallery-dl",
+        exe_dir / "Scripts" / "gallery-dl.exe",
+        exe_dir / "Scripts" / "gallery-dl",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return shutil.which("gallery-dl.exe") or shutil.which("gallery-dl")
+
+
+def find_desktop_browser() -> Tuple[Optional[str], str]:
+    if sys.platform != "win32":
+        for cmd, label in [("google-chrome", "Chrome"), ("chromium", "Chromium"), ("microsoft-edge", "Edge")]:
+            found = shutil.which(cmd)
+            if found:
+                return found, label
+        return None, ""
+    program_files = [
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("LocalAppData", ""),
+    ]
+    checks = [
+        ("Google Chrome", [r"Google\Chrome\Application\chrome.exe"]),
+        ("Microsoft Edge", [r"Microsoft\Edge\Application\msedge.exe"]),
+    ]
+    for label, rels in checks:
+        for base in program_files:
+            if not base:
+                continue
+            for rel in rels:
+                cand = Path(base) / rel
+                if cand.is_file():
+                    return str(cand), label
+    return None, ""
+
+
+def build_search_url(payload: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    kw = str(payload.get("keyword") or "").strip()
+    if kw:
+        kw = re.sub(r'([^\s("])#', r"\1 #", kw)
+        parts.append(kw)
+    author = str(payload.get("author") or "").strip().lstrip("@")
+    if author:
+        parts.append(f"from:{author}")
+    langs = [str(x).strip() for x in (payload.get("langs") or []) if str(x).strip()]
+    if len(langs) == 1:
+        parts.append(langs[0])
+    elif len(langs) > 1:
+        parts.append(f"({' OR '.join(langs)})")
+    elif str(payload.get("lang") or "").strip():
+        parts.append(str(payload["lang"]).strip())
+    media_filter = str(payload.get("media_filter") or "").strip()
+    if media_filter:
+        parts.append(media_filter)
+    if media_filter == "filter:images" and payload.get("exclude_videos"):
+        parts.append("-filter:videos")
+    since_date = str(payload.get("since_date") or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since_date) and not re.search(r"\bsince:", kw, re.I):
+        parts.append(f"since:{since_date}")
+    until_date = str(payload.get("until_date") or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", until_date) and not re.search(r"\buntil:", kw, re.I):
+        parts.append(f"until:{until_date}")
+    try:
+        min_faves = int(payload.get("min_faves") or 0)
+    except Exception:
+        min_faves = 0
+    if min_faves > 0 and not re.search(r"\bmin_faves:", kw, re.I):
+        parts.append(f"min_faves:{min_faves}")
+    if payload.get("exclude_replies", True):
+        parts.append("-filter:replies")
+    if payload.get("exclude_retweets", True):
+        parts.append("-filter:nativeretweets")
+    query = " ".join(parts).strip()
+    if not query:
+        raise ValueError("请至少填写一个搜索关键词、标签或作者用户名")
+    raw_tab = str(payload.get("search_tab") or "live").strip().lower()
+    search_tab = raw_tab if raw_tab in {"top", "live", "media", "list"} else "live"
+    return f"https://x.com/search?q={quote(query)}&f={search_tab}"
+
+
+def resolve_target_urls(payload: Dict[str, Any]) -> List[str]:
+    if (payload.get("mode") or "search") == "search":
+        return [build_search_url(payload)]
+    raw_urls = [str(u).strip() for u in (payload.get("urls") or []) if str(u).strip()]
+    if not raw_urls:
+        raise ValueError("请至少粘贴一条 X / Twitter 链接")
+    return [config.validate_x_url(u) for u in raw_urls]
+
+
+def parse_tri_state(val: Any):
+    if val == "true" or val is True:
+        return True
+    if val == "false" or val is False or not val:
+        return False
+    return str(val)
+
+
+def resolve_effective_media_mode(payload: Dict[str, Any]) -> Tuple[bool, bool]:
+    is_links = payload.get("mode") == "links"
+    tab_media = str(payload.get("links_media_filter" if is_links else "media_filter") or "").strip()
+    adv_media = str(payload.get("media_type_filter") or "all").strip()
+    videos_checked = bool(payload.get("videos", True))
+
+    if tab_media == "filter:images":
+        return True, False
+    if tab_media == "filter:videos":
+        if adv_media == "images":
+            return True, False
+        return False, True
+
+    if adv_media == "images" or (not videos_checked and adv_media != "videos"):
+        return True, False
+    if adv_media == "videos":
+        return False, True
+    return False, False
+
+
+def build_gallery_dl_filter_expr(payload: Dict[str, Any], dedup: Optional[Dict[str, set]] = None) -> str:
+    clauses: List[str] = []
+    images_only, videos_only = resolve_effective_media_mode(payload)
+    if images_only:
+        clauses.append(f"((extension or '').lower() in {IMAGE_EXTENSIONS_FILTER})")
+    elif videos_only:
+        clauses.append(f"((extension or '').lower() in {VIDEO_EXTENSIONS_FILTER})")
+
+    if payload.get("mode") == "links":
+        lkw = str(payload.get("links_keyword") or "").strip()
+        if lkw:
+            lkw_ast = parse_boolean_query_ast(lkw, "or" if re.search(r"\bOR\b", lkw, re.I) else "and")
+            lkw_expr = compile_gallery_dl_content_expr(lkw_ast)
+            if lkw_expr:
+                clauses.append(lkw_expr)
+        llangs = [str(x).replace("lang:", "").strip().lower() for x in (payload.get("links_langs") or []) if str(x).strip()]
+        if llangs:
+            lang_tuple = ", ".join(repr(x) for x in llangs)
+            clauses.append(f"((lang or '').lower() in ({lang_tuple},))" if len(llangs) == 1 else f"((lang or '').lower() in ({lang_tuple}))")
+
+    if dedup and not payload.get("no_skip"):
+        pair_keys = sorted(dedup.get("x_pair_keys") or set())
+        tweet_ids = sorted(dedup.get("x_tweet_ids") or set())
+        if pair_keys:
+            pair_lit = ", ".join(repr(k) for k in pair_keys)
+            clauses.append(f"((str(tweet_id) + '_' + str(num)) not in {{{pair_lit}}})")
+        if tweet_ids:
+            id_lit = ", ".join(repr(k) for k in tweet_ids)
+            clauses.append(f"(str(tweet_id) not in {{{id_lit}}})")
+
+    custom = re.sub(r"[\r\n\x00]+", " ", str(payload.get("custom_filter") or "")).strip()
+    if custom:
+        clauses.append(f"({custom})")
+
+    return " and ".join(clauses)
+
+
+def build_twitter_config(payload: Dict[str, Any], settings: Dict[str, str], dedup: Optional[Dict[str, set]] = None) -> Dict[str, Any]:
+    raw_sizes = [s.strip() for s in str(payload.get("size_preset") or ",".join(config.DEFAULT_SIZES)).split(",") if s.strip()]
+    sizes = raw_sizes or list(config.DEFAULT_SIZES)
+    is_links = payload.get("mode") == "links"
+    images_only, videos_only = resolve_effective_media_mode(payload)
+
+    if is_links:
+        retweets_val = False if payload.get("links_exclude_retweets") else (
+            parse_tri_state(payload.get("retweets")) if payload.get("retweets") in ("true", "original") else True
+        )
+        replies_val = False if payload.get("links_exclude_replies") else (
+            parse_tri_state(payload.get("replies")) if payload.get("replies") in ("true", "self") else True
+        )
+    else:
+        retweets_val = parse_tri_state(payload.get("retweets"))
+        replies_val = parse_tri_state(payload.get("replies"))
+
+    twitter_cfg: Dict[str, Any] = {
+        "retweets": retweets_val,
+        "replies": replies_val,
+        "quoted": bool(payload.get("quoted")),
+        "conversations": bool(payload.get("conversations")),
+        "pinned": bool(payload.get("pinned")),
+        "ads": not bool(payload.get("filter_ads", True)),
+        "videos": False if images_only else (True if videos_only else bool(payload.get("videos", True))),
+        "size": sizes,
+        "ratelimit": str(payload.get("ratelimit_strategy") or "wait"),
+        "filename": str(payload.get("filename_template") or "").strip() or "{tweet_id}_{num}.{extension}",
+    }
+
+    combined_filter = build_gallery_dl_filter_expr(payload, dedup)
+    if combined_filter:
+        twitter_cfg["filter"] = combined_filter
+
+    include_val = str(payload.get("include") or "")
+    if include_val and include_val != "default":
+        twitter_cfg["include"] = include_val
+    if settings.get("auth_token", "").strip():
+        twitter_cfg["cookies"] = {"auth_token": settings["auth_token"].strip()}
+
+    postprocessors: List[Dict[str, Any]] = []
+    if (payload.get("caption_mode") or "txt") == "txt":
+        postprocessors.append(
+            {
+                "name": "metadata",
+                "event": "post",
+                "mode": "custom",
+                "filename": "{tweet_id}.txt",
+                "content-format": "作者: @{author[name]}\n时间: {date}\n链接: https://x.com/{author[name]}/status/{tweet_id}\n\n{content}",
+            }
+        )
+    if payload.get("sync_mtime", True):
+        postprocessors.append({"name": "mtime", "event": "post"})
+    if postprocessors:
+        twitter_cfg["postprocessors"] = postprocessors
+
+    return {"extractor": {"twitter": twitter_cfg}}
+
+
+def build_cli_args(exe_path: str, payload: Dict[str, Any], settings: Dict[str, str], urls: List[str], out_dir: str) -> List[str]:
+    args: List[str] = [exe_path, "-c", "runtime_config.json"]
+    if (payload.get("folder_mode") or "flat") == "flat":
+        args.extend(["-D", out_dir])
+    else:
+        args.extend(["-d", out_dir])
+    if settings.get("proxy", "").strip():
+        args.extend(["--proxy", config.normalize_proxy_url(settings["proxy"])])
+    abort_after = int(payload.get("abort_after") or 0)
+    if 0 < abort_after <= 100000:
+        args.extend(["-A", str(abort_after)])
+    if payload.get("no_skip"):
+        args.append("--no-skip")
+    if payload.get("windows_filenames", True):
+        args.append("--windows-filenames")
+
+    for flag, key, pat in [
+        ("--filesize-min", "filesize_min", r"^[0-9]+(?:\.[0-9]+)?[kKmMgGtT]?$"),
+        ("--filesize-max", "filesize_max", r"^[0-9]+(?:\.[0-9]+)?[kKmMgGtT]?$"),
+        ("--range", "range_limit", r"^[0-9]+(?:-[0-9]+)?$"),
+        ("--sleep-request", "sleep_request", r"^[0-9]+(?:\.[0-9]+)?(?:-[0-9]+(?:\.[0-9]+)?)?$"),
+        ("--sleep", "sleep", r"^[0-9]+(?:\.[0-9]+)?(?:-[0-9]+(?:\.[0-9]+)?)?$"),
+        ("-r", "rate_limit", r"^[0-9]+(?:\.[0-9]+)?[kKmMgG]?$"),
+    ]:
+        val = config.safe_simple_token(payload.get(key), pat)
+        if val:
+            args.extend([flag, val])
+
+    if payload.get("caption_mode") == "json":
+        args.append("--write-metadata")
+    if payload.get("simulate"):
+        args.append("-s")
+    if payload.get("batch_mode") or len(urls) > 1:
+        args.extend(["-i", "runtime_urls.txt"])
+    else:
+        args.extend(urls)
+    return args
+
+
+def probe_http_endpoint_sync(url: str, proxy_url: str = "", timeout_sec: float = 5.5) -> Dict[str, Any]:
+    started = time.time()
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    if proxy_url and proxy_url.lower().startswith("socks"):
+        curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+        if not curl_bin:
+            return {"reachable": False, "status": 0, "latency_ms": 0, "error": "缺少 curl 以测试 SOCKS 代理"}
+        try:
+            proc = subprocess.run(
+                [curl_bin, "-sS", "-o", "NUL" if sys.platform == "win32" else "/dev/null", "-w", "%{http_code}", "-I", "-m", str(int(timeout_sec)), "--proxy", proxy_url, "-A", ua, url],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec + 2,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+            )
+            code = int((proc.stdout or "0").strip() or "0")
+            ms = int((time.time() - started) * 1000)
+            return {"reachable": 200 <= code < 500, "status": code, "latency_ms": ms, "error": proc.stderr.strip() if code == 0 else ""}
+        except Exception as exc:
+            return {"reachable": False, "status": 0, "latency_ms": int((time.time() - started) * 1000), "error": str(exc)}
+
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": ua})
+    try:
+        if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+            resp = opener.open(req, timeout=timeout_sec)
+        else:
+            resp = urllib.request.urlopen(req, timeout=timeout_sec)
+        with resp:
+            code = int(getattr(resp, "status", 200) or 200)
+        return {"reachable": 200 <= code < 500, "status": code, "latency_ms": int((time.time() - started) * 1000), "error": ""}
+    except urllib.error.HTTPError as he:
+        return {"reachable": 200 <= he.code < 500, "status": he.code, "latency_ms": int((time.time() - started) * 1000), "error": ""}
+    except Exception as exc:
+        return {"reachable": False, "status": 0, "latency_ms": int((time.time() - started) * 1000), "error": str(exc)}
+
+
+async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        raw_proxy = body.get("proxy") if "proxy" in body else config.user_settings.get("proxy", "")
+        proxy_url = config.normalize_proxy_url(str(raw_proxy or ""))
+        token_val = str(body.get("auth_token") if "auth_token" in body else config.user_settings.get("auth_token", "")).strip()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    x_probe, tr_probe = await asyncio.gather(
+        asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5),
+        asyncio.to_thread(probe_http_endpoint_sync, "https://translate.googleapis.com/generate_204", proxy_url, 5.5),
+    )
+
+    if not token_val:
+        token_status = "未填写 auth_token"
+    elif re.fullmatch(r"[a-fA-F0-9]{32,64}", token_val):
+        token_status = "auth_token 格式正常"
+    elif len(token_val) >= 20:
+        token_status = "auth_token 已填写"
+    else:
+        token_status = "auth_token 长度偏短，请确认复制完整"
+
+    ok = bool(x_probe["reachable"] or tr_probe["reachable"])
+    parts = [
+        f"X 连通正常 ({x_probe['latency_ms']}ms)" if x_probe["reachable"] else f"X 连接失败 ({x_probe['error'] or '超时'})",
+        f"翻译服务正常 ({tr_probe['latency_ms']}ms)" if tr_probe["reachable"] else f"翻译服务不可达 ({tr_probe['error'] or '超时'})",
+        token_status,
+    ]
+    return {
+        "ok": ok,
+        "proxy": proxy_url,
+        "x_reachable": x_probe["reachable"],
+        "translate_reachable": tr_probe["reachable"],
+        "latency_ms": x_probe["latency_ms"] if x_probe["reachable"] else tr_probe["latency_ms"],
+        "token_status": token_status,
+        "detail": " · ".join(parts),
+    }
+
+
+def start_x_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if task_manager.is_running():
+        raise HTTPException(status_code=409, detail="已有任务正在运行，请先停止当前任务。")
+    bin_path = find_gallery_dl_binary()
+    if not bin_path:
+        raise HTTPException(status_code=400, detail="未找到 gallery-dl.exe，请将 gallery-dl.exe 放到本程序同级目录或系统 PATH 中。")
+
+    config.auto_sync_system_proxy()
+    try:
+        urls = resolve_target_urls(payload)
+        resolved_dir, _ = config.resolve_local_output_dir(payload.get("output_dir"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    resolved_dir.mkdir(parents=True, exist_ok=True)
+    config.last_output_dir = resolved_dir
+
+    use_archive = bool(payload.get("use_archive", True))
+    skip_by_name = bool(payload.get("skip_existing_by_name", True))
+    no_skip = bool(payload.get("no_skip", False))
+    hist = load_history_index()
+    folder_idx = scan_folder_media_index(resolved_dir) if skip_by_name else {"count": 0, "stems": set(), "x_pair_keys": set(), "x_tweet_ids": set()}
+    merged_pairs: set = set()
+    merged_ids: set = set()
+    if (use_archive or skip_by_name) and not no_skip:
+        merged_pairs.update(hist["x_pair_keys"])
+        merged_ids.update(hist["x_tweet_ids"])
+    if skip_by_name and not no_skip:
+        merged_pairs.update(folder_idx["x_pair_keys"])
+        merged_ids.update(folder_idx["x_tweet_ids"])
+
+    cfg = build_twitter_config(
+        payload,
+        config.user_settings,
+        {"x_pair_keys": merged_pairs, "x_tweet_ids": merged_ids},
+    )
+    tmp_dir = Path(tempfile.mkdtemp(prefix="gdl-run-"))
+    cfg_path = tmp_dir / "runtime_config.json"
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    cmd = build_cli_args(bin_path, payload, config.user_settings, urls, str(resolved_dir))
+    display_cmd = " ".join(cmd)
+    if "runtime_config.json" in cmd:
+        cmd[cmd.index("runtime_config.json")] = str(cfg_path)
+    if "runtime_urls.txt" in cmd:
+        urls_path = tmp_dir / "runtime_urls.txt"
+        urls_path.write_text("\n".join(urls) + "\n", encoding="utf-8")
+        cmd[cmd.index("runtime_urls.txt")] = str(urls_path)
+
+    pre_logs: List[str] = []
+    if (use_archive or skip_by_name) and not no_skip:
+        extra = f"与保存目录已有媒体（{folder_idx['count']} 个）" if skip_by_name else ""
+        pre_logs.append(f"已加载全局去重记录（{hist['total']} 条）{extra}，命中将自动跳过。")
+
+    task_type = "simulate" if payload.get("simulate") else "download"
+    is_sim = bool(payload.get("simulate"))
+    task_manager.start_subprocess(
+        cmd,
+        task_type,
+        is_sim,
+        display_cmd,
+        tmp_dir,
+        pre_logs=pre_logs,
+        on_downloaded_line=(record_x_download_line if (not is_sim and use_archive) else None),
+        target_summary=urls[0] if len(urls) == 1 else f"{urls[0]} (+{len(urls) - 1})",
+        output_dir=str(resolved_dir),
+    )
+    return {"ok": True, "task_type": task_type, "command": display_cmd}
+
+
+def start_core_update_task() -> Dict[str, Any]:
+    if task_manager.is_running():
+        raise HTTPException(status_code=409, detail="已有任务正在运行，请先停止当前任务。")
+    bin_path = find_gallery_dl_binary()
+    if not bin_path:
+        raise HTTPException(status_code=400, detail="未找到 gallery-dl.exe，请先下载 gallery-dl.exe 放到同级目录。")
+    config.auto_sync_system_proxy()
+    cmd = [bin_path, "-U"]
+    if config.user_settings.get("proxy", "").strip():
+        cmd.extend(["--proxy", config.normalize_proxy_url(config.user_settings["proxy"])])
+    task_manager.start_subprocess(cmd, "update", False, " ".join(cmd), target_summary="gallery-dl -U")
+    return {"ok": True, "task_type": "update", "command": " ".join(cmd)}

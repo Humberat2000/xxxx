@@ -1,0 +1,387 @@
+import re
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .config import DB_PATH, HISTORY_HEADER, HISTORY_TXT_PATH, now_timestamp
+
+_db_lock = threading.RLock()
+_conn: Optional[sqlite3.Connection] = None
+_initialized = False
+
+
+def strip_ext_lower(filename: str) -> str:
+    return Path(filename.strip()).stem.lower()
+
+
+def extract_x_pair_or_id(filename: str, platform_id: str) -> Tuple[Optional[str], Optional[str]]:
+    m_pair = re.search(r"(?:^|[^0-9])(\d{15,20})_(\d{1,3})(?:[^0-9]|$)", filename or "")
+    if m_pair:
+        return f"{m_pair.group(1)}_{m_pair.group(2)}", None
+    if platform_id.startswith("x:"):
+        raw = platform_id[2:].strip()
+        if re.match(r"^\d{15,20}_\d{1,3}$", raw):
+            return raw, None
+        if re.match(r"^\d{15,20}$", raw):
+            return None, raw
+    m_tid = re.search(r"(?:^|[^0-9])(\d{15,20})(?:[^0-9]|$)", filename or "")
+    if m_tid:
+        return None, m_tid.group(1)
+    return None, None
+
+
+def _get_conn() -> sqlite3.Connection:
+    global _conn
+    if _conn is None:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+        _conn.row_factory = sqlite3.Row
+        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("PRAGMA synchronous=NORMAL")
+    return _conn
+
+
+def init_db() -> None:
+    global _initialized
+    with _db_lock:
+        if _initialized:
+            return
+        conn = _get_conn()
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS history_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                stem TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                platform_id TEXT NOT NULL,
+                x_pair_key TEXT DEFAULT '',
+                x_tweet_id TEXT DEFAULT '',
+                tg_key TEXT DEFAULT '',
+                url TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_history_stem ON history_records(stem);
+            CREATE INDEX IF NOT EXISTS idx_history_pid ON history_records(platform_id);
+            CREATE INDEX IF NOT EXISTS idx_history_tg_key ON history_records(tg_key);
+
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                platform TEXT NOT NULL,
+                task_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                command TEXT DEFAULT '',
+                target_summary TEXT DEFAULT '',
+                output_dir TEXT DEFAULT '',
+                downloaded_count INTEGER DEFAULT 0,
+                skipped_count INTEGER DEFAULT 0,
+                error_count INTEGER DEFAULT 0,
+                exit_code INTEGER,
+                started_at TEXT NOT NULL,
+                finished_at TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS task_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id INTEGER NOT NULL,
+                ts TEXT NOT NULL,
+                level TEXT NOT NULL,
+                text TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_logs_task_id ON task_logs(task_id);
+            """
+        )
+        conn.commit()
+        _import_legacy_txt_if_needed(conn)
+        _initialized = True
+
+
+def _parse_history_parts(filename: str, platform_id: str) -> Tuple[str, str, str, str, str]:
+    stem = strip_ext_lower(filename) if filename else ""
+    if platform_id.startswith("tg:"):
+        return stem, "telegram", "", "", platform_id[3:].strip()
+    pair, tid = extract_x_pair_or_id(filename, platform_id)
+    return stem, "x", pair or "", tid or "", ""
+
+
+def _import_legacy_txt_if_needed(conn: sqlite3.Connection) -> None:
+    row = conn.execute("SELECT COUNT(*) AS cnt FROM history_records").fetchone()
+    if row and int(row["cnt"]) > 0:
+        return
+    if not HISTORY_TXT_PATH.exists():
+        return
+    try:
+        lines = HISTORY_TXT_PATH.read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return
+    to_insert: List[Tuple[str, str, str, str, str, str, str, str, str]] = []
+    seen_stems: set = set()
+    seen_tg: set = set()
+    for raw_line in lines:
+        trimmed = raw_line.strip()
+        if not trimmed or trimmed.startswith("#"):
+            continue
+        parts = [p.strip() for p in (trimmed.split(" | ") if " | " in trimmed else trimmed.split("\t"))]
+        fname = parts[0] if len(parts) > 0 else ""
+        pid = parts[1] if len(parts) > 1 else ""
+        url = parts[2] if len(parts) > 2 else ""
+        ts = parts[3] if len(parts) > 3 else now_timestamp()
+        if not fname and not pid and not url:
+            continue
+        stem, platform, pair, tid, tg_key = _parse_history_parts(fname, pid)
+        if tg_key and tg_key in seen_tg:
+            continue
+        if stem and stem in seen_stems:
+            continue
+        if tg_key:
+            seen_tg.add(tg_key)
+        if stem:
+            seen_stems.add(stem)
+        to_insert.append((fname, stem, platform, pid, pair, tid, tg_key, url, ts))
+    if to_insert:
+        conn.executemany(
+            """
+            INSERT INTO history_records (
+                filename, stem, platform, platform_id, x_pair_key, x_tweet_id, tg_key, url, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            to_insert,
+        )
+        conn.commit()
+
+
+def _sync_history_txt_from_db(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        "SELECT filename, platform_id, url, created_at FROM history_records ORDER BY id ASC"
+    ).fetchall()
+    HISTORY_TXT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    lines = [HISTORY_HEADER]
+    for r in rows:
+        lines.append(f"{r['filename']} | {r['platform_id']} | {r['url']} | {r['created_at']}")
+    HISTORY_TXT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def load_history_index() -> Dict[str, Any]:
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        rows = conn.execute(
+            "SELECT id, filename, stem, platform_id, x_pair_key, x_tweet_id, tg_key, url, created_at FROM history_records ORDER BY id ASC"
+        ).fetchall()
+
+    entries: List[Dict[str, Any]] = []
+    stems: set = set()
+    x_pair_keys: set = set()
+    x_tweet_ids: set = set()
+    tg_keys: set = set()
+    urls: set = set()
+
+    for idx, r in enumerate(rows):
+        fname = r["filename"]
+        pid = r["platform_id"]
+        url = r["url"]
+        ts = r["created_at"]
+        raw = f"{fname} | {pid} | {url} | {ts}"
+        entries.append({
+            "id": int(r["id"]),
+            "lineIndex": idx,
+            "filename": fname,
+            "platformId": pid,
+            "url": url,
+            "timestamp": ts,
+            "raw": raw,
+        })
+        if r["stem"]:
+            stems.add(r["stem"])
+        if url:
+            urls.add(url)
+        if r["tg_key"]:
+            tg_keys.add(r["tg_key"])
+        if r["x_pair_key"]:
+            x_pair_keys.add(r["x_pair_key"])
+        elif r["x_tweet_id"]:
+            x_tweet_ids.add(r["x_tweet_id"])
+
+    return {
+        "total": len(entries),
+        "path": str(HISTORY_TXT_PATH),
+        "db_path": str(DB_PATH),
+        "entries": entries,
+        "stems": stems,
+        "x_pair_keys": x_pair_keys,
+        "x_tweet_ids": x_tweet_ids,
+        "tg_keys": tg_keys,
+        "urls": urls,
+    }
+
+
+def append_history_entry(filename: str, platform_id: str, url: str = "", timestamp: str = "") -> bool:
+    init_db()
+    fname = re.sub(r"[\r\n|]+", "_", (filename or "")).strip()
+    pid = re.sub(r"[\r\n|]+", "_", (platform_id or "")).strip()
+    clean_url = re.sub(r"[\r\n|]+", " ", (url or "")).strip()
+    ts = (timestamp or now_timestamp()).strip()
+    if not fname and not pid:
+        return False
+
+    stem, platform, pair, tid, tg_key = _parse_history_parts(fname, pid)
+    with _db_lock:
+        conn = _get_conn()
+        if tg_key:
+            hit = conn.execute("SELECT 1 FROM history_records WHERE tg_key = ? LIMIT 1", (tg_key,)).fetchone()
+            if hit:
+                return False
+        if stem:
+            hit_stem = conn.execute("SELECT 1 FROM history_records WHERE stem = ? LIMIT 1", (stem,)).fetchone()
+            if hit_stem:
+                return False
+
+        conn.execute(
+            """
+            INSERT INTO history_records (
+                filename, stem, platform, platform_id, x_pair_key, x_tweet_id, tg_key, url, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (fname, stem, platform, pid, pair, tid, tg_key, clean_url, ts),
+        )
+        conn.commit()
+
+        HISTORY_TXT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        needs_header = (not HISTORY_TXT_PATH.exists()) or HISTORY_TXT_PATH.stat().st_size == 0
+        line = f"{fname} | {pid} | {clean_url} | {ts}\n"
+        with HISTORY_TXT_PATH.open("a", encoding="utf-8") as fp:
+            if needs_header:
+                fp.write(f"{HISTORY_HEADER}\n")
+            fp.write(line)
+    return True
+
+
+def delete_history_entry(
+    record_id: Optional[int] = None,
+    line_index: Optional[int] = None,
+    raw: Optional[str] = None,
+    clear_all: bool = False,
+) -> Dict[str, int]:
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        if clear_all:
+            cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM history_records").fetchone()
+            removed = int(cnt_row["cnt"]) if cnt_row else 0
+            conn.execute("DELETE FROM history_records")
+            conn.commit()
+            _sync_history_txt_from_db(conn)
+            return {"removed": removed, "total": 0}
+
+        removed = 0
+        if record_id is not None:
+            cur = conn.execute("DELETE FROM history_records WHERE id = ?", (record_id,))
+            removed = cur.rowcount
+        else:
+            rows = conn.execute(
+                "SELECT id, filename, platform_id, url, created_at FROM history_records ORDER BY id ASC"
+            ).fetchall()
+            target_id: Optional[int] = None
+            for idx, r in enumerate(rows):
+                r_raw = f"{r['filename']} | {r['platform_id']} | {r['url']} | {r['created_at']}"
+                if (line_index is not None and idx == line_index) or (raw and r_raw.strip() == raw.strip()):
+                    target_id = int(r["id"])
+                    break
+            if target_id is not None:
+                cur = conn.execute("DELETE FROM history_records WHERE id = ?", (target_id,))
+                removed = cur.rowcount
+
+        if removed > 0:
+            conn.commit()
+            _sync_history_txt_from_db(conn)
+        total_row = conn.execute("SELECT COUNT(*) AS cnt FROM history_records").fetchone()
+        return {"removed": removed, "total": int(total_row["cnt"]) if total_row else 0}
+
+
+def create_task_run(
+    platform: str,
+    task_type: str,
+    command: str = "",
+    target_summary: str = "",
+    output_dir: str = "",
+) -> int:
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        cur = conn.execute(
+            """
+            INSERT INTO tasks (platform, task_type, status, command, target_summary, output_dir, started_at)
+            VALUES (?, ?, 'running', ?, ?, ?, ?)
+            """,
+            (platform, task_type, command, target_summary, output_dir, now_timestamp()),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+
+
+def append_task_log_db(task_id: Optional[int], ts: str, level: str, text: str) -> None:
+    if not task_id:
+        return
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        conn.execute(
+            "INSERT INTO task_logs (task_id, ts, level, text) VALUES (?, ?, ?, ?)",
+            (task_id, ts, level, text),
+        )
+        conn.commit()
+
+
+def finish_task_run(
+    task_id: Optional[int],
+    status: str,
+    downloaded: int,
+    skipped: int,
+    errors: int,
+    exit_code: Optional[int],
+) -> None:
+    if not task_id:
+        return
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = ?, downloaded_count = ?, skipped_count = ?, error_count = ?, exit_code = ?, finished_at = ?
+            WHERE id = ?
+            """,
+            (status, downloaded, skipped, errors, exit_code, now_timestamp(), task_id),
+        )
+        conn.commit()
+
+
+def list_task_runs(limit: int = 50) -> List[Dict[str, Any]]:
+    init_db()
+    safe_limit = max(1, min(int(limit), 200))
+    with _db_lock:
+        conn = _get_conn()
+        rows = conn.execute(
+            """
+            SELECT id, platform, task_type, status, command, target_summary, output_dir,
+                   downloaded_count, skipped_count, error_count, exit_code, started_at, finished_at
+            FROM tasks
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_task_logs_db(task_id: int, limit: int = 500) -> List[Dict[str, Any]]:
+    init_db()
+    safe_limit = max(1, min(int(limit), 2000))
+    with _db_lock:
+        conn = _get_conn()
+        rows = conn.execute(
+            "SELECT id, ts, level, text FROM task_logs WHERE task_id = ? ORDER BY id ASC LIMIT ?",
+            (task_id, safe_limit),
+        ).fetchall()
+    return [dict(r) for r in rows]

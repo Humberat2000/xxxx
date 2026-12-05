@@ -1,0 +1,244 @@
+import type {
+  DownloadedFileItem,
+  HealthData,
+  HistoryEntry,
+  SettingsData,
+  TaskLogDbRow,
+  TaskRunRecord,
+  TaskStatusResponse,
+  TgDialogFolder,
+  TgDialogItem,
+  TgStatus,
+  TranslateLangCode,
+  TranslationLangItem,
+} from '../types/console';
+
+export class ApiClientError extends Error {
+  code?: string;
+  status?: number;
+  contentType?: string;
+  snippet?: string;
+
+  constructor(message: string, opts?: { code?: string; status?: number; contentType?: string; snippet?: string }) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.code = opts?.code;
+    this.status = opts?.status;
+    this.contentType = opts?.contentType;
+    this.snippet = opts?.snippet;
+  }
+}
+
+export function formatApiError(err: unknown, actionLabel = ''): string {
+  const prefix = actionLabel ? `${actionLabel}：` : '';
+  if (!err) return `${prefix}未知错误`;
+  const anyErr = err as Partial<ApiClientError> & { message?: string; name?: string };
+  const msg = anyErr.message || String(err);
+
+  if (msg === 'BACKEND_UNAVAILABLE' || anyErr.code === 'BACKEND_UNAVAILABLE') {
+    if (anyErr.status && anyErr.status >= 500) {
+      return `${prefix}本地服务返回异常 (HTTP ${anyErr.status})${anyErr.snippet ? `：${anyErr.snippet}` : '，请查看终端中的错误输出。'}`;
+    }
+    if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+      return `${prefix}当前直接以本地文件打开，无法连接下载服务，请通过控制台服务地址访问。`;
+    }
+    return `${prefix}未连接到控制台后端服务，请确认服务正在运行或稍后重试。`;
+  }
+
+  if (
+    anyErr.name === 'TypeError' ||
+    msg.includes('Failed to fetch') ||
+    msg.includes('NetworkError') ||
+    msg.includes('Load failed')
+  ) {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return `${prefix}无法连接到控制台服务 (${origin})，请确认服务正在运行中。`;
+  }
+
+  return `${prefix}${msg}`;
+}
+
+export async function apiJson<T = unknown>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, options);
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    let rawText = '';
+    try {
+      rawText = (await res.text()).replace(/\s+/g, ' ').trim();
+    } catch {
+      // ignore
+    }
+    const snippet = rawText && rawText.charAt(0) !== '<' ? rawText.slice(0, 160) : '';
+    throw new ApiClientError('BACKEND_UNAVAILABLE', {
+      code: 'BACKEND_UNAVAILABLE',
+      status: res.status,
+      contentType,
+      snippet,
+    });
+  }
+  const data = (await res.json()) as T & { detail?: string };
+  if (!res.ok) {
+    throw new ApiClientError(data.detail || `请求失败 (HTTP ${res.status})`, { status: res.status });
+  }
+  return data;
+}
+
+export const consoleApi = {
+  getHealth: () => apiJson<HealthData>('/api/health'),
+  getSettings: () => apiJson<SettingsData>('/api/settings'),
+  saveSettings: (payload: { auth_token: string; proxy: string; proxy_mode: 'auto' | 'manual' }) =>
+    apiJson<{ ok: boolean; has_token: boolean; has_proxy: boolean; proxy: string; proxy_mode: 'auto' | 'manual' }>(
+      '/api/settings',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+  probeSystemProxy: (apply = true) =>
+    apiJson<{ enabled: boolean; proxy: string; detail: string; applied?: boolean }>(
+      `/api/system-proxy${apply ? '?apply=1' : ''}`,
+    ),
+  testProxy: (payload: { proxy: string; auth_token: string }) =>
+    apiJson<{ ok: boolean; detail?: string; summary?: string }>('/api/test-proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  translateTerms: (terms: string[], targets: TranslateLangCode[]) =>
+    apiJson<{
+      ok: boolean;
+      source_lang: TranslateLangCode;
+      source_label: string;
+      terms: Array<{
+        index: number;
+        source_text: string;
+        clean_query: string;
+        has_hash: boolean;
+        source_lang: TranslateLangCode;
+        source_label: string;
+        keyword_token: string;
+        translations: TranslationLangItem[];
+      }>;
+    }>('/api/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ terms, targets }),
+    }),
+  setXBrowserMode: (mode: 'split_windows' | 'dual_tabs') =>
+    apiJson('/api/x-browser/mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    }),
+  launchXBrowser: (payload: { mode: 'split_windows' | 'dual_tabs'; x_url: string; console_url: string }) =>
+    apiJson<{ ok: boolean; message?: string }>('/api/x-browser/launch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  navigateXBrowser: (url: string) =>
+    apiJson<{ ok: boolean; fallback?: boolean; url?: string }>('/api/x-browser/navigate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }),
+  syncTokenXBrowser: () => apiJson<{ ok: boolean; synced: boolean; detail: string }>('/api/x-browser/sync-token', { method: 'POST' }),
+  runXTask: (payload: Record<string, unknown>) =>
+    apiJson<{ ok: boolean; task_type: string; command: string }>('/api/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateCore: () => apiJson<{ ok: boolean; task_type: string; command: string }>('/api/update-core', { method: 'POST' }),
+  stopTask: () => apiJson<{ ok: boolean; stopped: boolean }>('/api/stop', { method: 'POST' }),
+  getStatus: (offset = 0) => apiJson<TaskStatusResponse>(`/api/status?offset=${offset}`),
+  getTasks: (limit = 30) => apiJson<{ ok: boolean; tasks: TaskRunRecord[] }>(`/api/tasks?limit=${limit}`),
+  getTaskLogs: (taskId: number, limit = 500) =>
+    apiJson<{ ok: boolean; task_id: number; logs: TaskLogDbRow[] }>(`/api/tasks/${taskId}/logs?limit=${limit}`),
+  tgSendCode: (payload: { api_id: number; api_hash: string; phone_number: string }) =>
+    apiJson<{ ok: boolean; stage: string; phoneMasked?: string }>('/api/tg/auth/send-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  tgVerifyCode: (code: string) =>
+    apiJson<{
+      ok: boolean;
+      needsPassword?: boolean;
+      user?: TgStatus['user'];
+      dialogs?: TgDialogItem[];
+      folders?: TgDialogFolder[];
+    }>('/api/tg/auth/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    }),
+  tgVerifyPassword: (password: string) =>
+    apiJson<{ ok: boolean; user?: TgStatus['user']; dialogs?: TgDialogItem[]; folders?: TgDialogFolder[] }>(
+      '/api/tg/auth/verify-password',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      },
+    ),
+  tgLogout: () => apiJson<{ ok: boolean; status: TgStatus }>('/api/tg/auth/logout', { method: 'POST' }),
+  getTgDialogs: (refresh = false) =>
+    apiJson<{ ok: boolean; authorized: boolean; dialogs: TgDialogItem[]; folders: TgDialogFolder[] }>(
+      `/api/tg/dialogs${refresh ? '?refresh=1' : ''}`,
+    ),
+  runTgTask: (payload: Record<string, unknown>) =>
+    apiJson<{ ok: boolean; task_type: string; command: string }>('/api/tg/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  pickFolder: (initialDir: string) =>
+    apiJson<{ ok: boolean; cancelled?: boolean; unsupported?: boolean; path?: string; detail?: string }>(
+      '/api/pick-folder',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initial_dir: initialDir }),
+      },
+    ),
+  openFolder: (dirPath: string) =>
+    apiJson<{ ok: boolean; path?: string; opened?: boolean; message?: string }>('/api/open-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: dirPath }),
+    }),
+  listDownloads: (dir: string) =>
+    apiJson<{ ok: boolean; root?: string; dir?: string; files: DownloadedFileItem[] }>(
+      `/api/downloads/list?dir=${encodeURIComponent(dir)}`,
+    ),
+  previewDownloadFile: (relPath: string, dir: string) =>
+    apiJson<{ ok: boolean; name: string; size: number; truncated: boolean; content: string }>(
+      `/api/downloads/preview?path=${encodeURIComponent(relPath)}&dir=${encodeURIComponent(dir)}`,
+    ),
+  revealDownloadFile: (relPath: string, dir: string) =>
+    apiJson<{ ok: boolean; opened?: boolean; message?: string }>('/api/downloads/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: relPath, dir }),
+    }),
+  deleteDownloadFile: (relPath: string, dir: string) =>
+    apiJson<{ ok: boolean; deleted: string; message?: string }>('/api/downloads/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: relPath, dir }),
+    }),
+  getHistory: (q = '') =>
+    apiJson<{ ok: boolean; total: number; path: string; db_path?: string; entries: HistoryEntry[] }>(
+      `/api/history${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+  deleteHistory: (payload: { id?: number; lineIndex?: number; raw?: string; clearAll?: boolean }) =>
+    apiJson<{ ok: boolean; removed: number; total: number }>('/api/history/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  openHistoryFile: () =>
+    apiJson<{ ok: boolean; opened: boolean; path: string; message: string }>('/api/history/open', { method: 'POST' }),
+};

@@ -1,8 +1,1393 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { consoleApi, formatApiError } from './api/client';
+import { EnvironmentHealthBar } from './components/EnvironmentHealthBar';
+import { ExecutionMonitorStep } from './components/ExecutionMonitorStep';
+import { Header } from './components/Header';
+import { DownloadsModal } from './components/modals/DownloadsModal';
+import { ExtensionGuideModal } from './components/modals/ExtensionGuideModal';
+import { HistoryLedgerModal } from './components/modals/HistoryLedgerModal';
+import { SettingsModal } from './components/modals/SettingsModal';
+import { TgAuthModal } from './components/modals/TgAuthModal';
+import { SaveOptionsStep } from './components/SaveOptionsStep';
+import { TelegramWorkspace } from './components/TelegramWorkspace';
+import { XWorkspace } from './components/XWorkspace';
+import type {
+  CapturedLinkItem,
+  HealthData,
+  LogEntry,
+  LogFilterMode,
+  Platform,
+  RecentSearchEntry,
+  SaveOptionsState,
+  TaskRunRecord,
+  TaskStatusResponse,
+  TgDialogFolder,
+  TgDialogItem,
+  TgFormState,
+  TgStatus,
+  TranslateLangCode,
+  TranslateTermState,
+  TranslatorState,
+  XBrowserMode,
+  XLinksFormState,
+  XMode,
+  XSearchFormState,
+} from './types/console';
+import {
+  buildSearchQueryParts,
+  buildSearchUrl,
+  buildTranslatedFormula,
+  collectAppliedForeignTokens,
+  createInitialTranslatorState,
+  extractLinksFromText,
+  extractTermsAndOperators,
+  formatKeywordsAndOperators,
+  formatTokenClient,
+  getAllChatsScopeLabel,
+  getTermSelectionKey,
+  normalizeAdjacentHashtags,
+  openExternalSafe,
+  parseTgTagsList,
+  reformatKeywordTokensByOrMode,
+  TRANSLATE_LANGS,
+} from './utils/xQuery';
 
-export default function App() {
-  return <div></div>;
+type TranslatorTarget = 'search' | 'links' | 'tg';
+
+const STORAGE_KEYS = {
+  theme: 'gdl_ui_theme',
+  platform: 'gdl_active_platform',
+  browserMode: 'gdl_x_browser_mode',
+  recentSearches: 'gdl_recent_searches',
+  prefs: 'gdl_non_secret_prefs',
+};
+
+const INITIAL_HEALTH: HealthData = {
+  ok: true,
+  exe_found: false,
+  exe_path: '',
+  proxy: '',
+  has_proxy: false,
+  proxy_mode: 'auto',
+  proxy_auto_synced: false,
+  proxy_last_sync_at: '',
+  has_token: false,
+};
+
+const INITIAL_TG_STATUS: TgStatus = {
+  stage: 'idle',
+  isAuthorized: false,
+  phoneMasked: '',
+  user: null,
+  dialogsCount: 0,
+  lastError: '',
+};
+
+const INITIAL_X_SEARCH: XSearchFormState = {
+  keyword: '',
+  keywordOr: false,
+  author: '',
+  langs: [],
+  mediaFilter: 'filter:media',
+  excludeVideos: false,
+  excludeReplies: true,
+  excludeRetweets: true,
+  searchTab: 'live',
+  sinceDate: '',
+  untilDate: '',
+  minFaves: '',
+  autoSyncSearch: false,
+};
+
+const INITIAL_X_LINKS: XLinksFormState = {
+  batchMode: false,
+  singleUrl: '',
+  batchUrls: '',
+  keyword: '',
+  keywordOr: false,
+  langs: [],
+  mediaFilter: '',
+  excludeReplies: false,
+  excludeRetweets: false,
+};
+
+const INITIAL_TG_FORM: TgFormState = {
+  sourceMode: 'dialog',
+  dialogSearch: '',
+  typeFilter: 'all',
+  dialogScope: 'all_chats',
+  selectedDialogId: '',
+  selectedDialogTitle: getAllChatsScopeLabel('all'),
+  selectedFolderId: '',
+  selectedFolderDialogIds: [],
+  chatLink: '',
+  tagsInput: '',
+  tagOr: true,
+  mediaType: 'all',
+  messageLimit: '200',
+};
+
+const INITIAL_SAVE_OPTS: SaveOptionsState = {
+  outputDir: './downloads',
+  folderMode: 'author',
+  captionMode: 'txt',
+  useArchive: true,
+  skipExistingByName: true,
+  tgFilenameSelect: '{msg_id}_{file_name}',
+  tgFilenameCustom: '{msg_id}_{file_name}',
+  advRetweets: 'false',
+  advReplies: 'false',
+  advInclude: 'default',
+  advSize: 'orig,4096x4096,large,medium,small',
+  advQuoted: false,
+  advConversations: false,
+  advPinned: false,
+  advFilterAds: true,
+  advVideos: true,
+  advMediaType: 'all',
+  advCustomFilter: '',
+  advFilesizeMin: '',
+  advFilesizeMax: '',
+  advRange: '',
+  advFilenameSelect: '{tweet_id}_{num}.{extension}',
+  advFilenameCustom: '{tweet_id}_{num}.{extension}',
+  advAbortAfter: '0',
+  advSleepRequest: '',
+  advSleep: '',
+  advRateLimit: '',
+  advRatelimitStrategy: 'wait',
+  advSyncMtime: true,
+  advWindowsFilenames: true,
+  advNoSkip: false,
+};
+
+const INITIAL_TASK_STATUS: TaskStatusResponse = {
+  status: 'idle',
+  task_id: null,
+  task_type: 'idle',
+  platform: 'x',
+  stats: { downloaded: 0, skipped: 0, errors: 0 },
+  logs: [],
+  next_offset: 0,
+  exit_code: null,
+};
+
+function nowHms(): string {
+  const d = new Date();
+  return d.toTimeString().slice(0, 8);
 }
+
+function loadJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function App() {
+  // Theme & Platform
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.theme) === 'dark';
+    } catch {
+      return false;
+    }
+  });
+  const [activePlatform, setActivePlatform] = useState<Platform>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.platform) === 'telegram' ? 'telegram' : 'x';
+    } catch {
+      return 'x';
+    }
+  });
+  const [xMode, setXMode] = useState<XMode>('search');
+  const [xBrowserMode, setXBrowserMode] = useState<XBrowserMode>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.browserMode) === 'dual_tabs' ? 'dual_tabs' : 'split_windows';
+    } catch {
+      return 'split_windows';
+    }
+  });
+
+  // Backend & Extension Status
+  const [backendAvailable, setBackendAvailable] = useState(true);
+  const [extensionReady, setExtensionReady] = useState(false);
+  const [health, setHealth] = useState<HealthData>(INITIAL_HEALTH);
+  const [tgStatus, setTgStatus] = useState<TgStatus>(INITIAL_TG_STATUS);
+  const [tgDialogs, setTgDialogs] = useState<TgDialogItem[]>([]);
+  const [tgFolders, setTgFolders] = useState<TgDialogFolder[]>([]);
+  const [historyCount, setHistoryCount] = useState(0);
+
+  // Forms (with safe localStorage restoration)
+  const [searchForm, setSearchForm] = useState<XSearchFormState>(() => {
+    const saved = loadJsonStorage<Partial<XSearchFormState>>(STORAGE_KEYS.prefs, {});
+    return {
+      ...INITIAL_X_SEARCH,
+      autoSyncSearch: Boolean(saved.autoSyncSearch),
+    };
+  });
+  const [linksForm, setLinksForm] = useState<XLinksFormState>(INITIAL_X_LINKS);
+  const [tgForm, setTgForm] = useState<TgFormState>(INITIAL_TG_FORM);
+  const [saveOpts, setSaveOpts] = useState<SaveOptionsState>(() => {
+    const saved = loadJsonStorage<Partial<SaveOptionsState>>(STORAGE_KEYS.prefs, {});
+    return {
+      ...INITIAL_SAVE_OPTS,
+      outputDir: typeof saved.outputDir === 'string' && saved.outputDir ? saved.outputDir : INITIAL_SAVE_OPTS.outputDir,
+      folderMode: saved.folderMode === 'flat' ? 'flat' : 'author',
+      captionMode:
+        saved.captionMode === 'none' || saved.captionMode === 'json' || saved.captionMode === 'txt'
+          ? saved.captionMode
+          : 'txt',
+      useArchive: typeof saved.useArchive === 'boolean' ? saved.useArchive : true,
+      skipExistingByName: typeof saved.skipExistingByName === 'boolean' ? saved.skipExistingByName : true,
+    };
+  });
+  const [recentSearches, setRecentSearches] = useState<RecentSearchEntry[]>(() =>
+    loadJsonStorage<RecentSearchEntry[]>(STORAGE_KEYS.recentSearches, []),
+  );
+
+  // Translators
+  const [translators, setTranslators] = useState<Record<TranslatorTarget, TranslatorState>>({
+    search: createInitialTranslatorState(),
+    links: createInitialTranslatorState(),
+    tg: createInitialTranslatorState(),
+  });
+  const translatorsRef = useRef(translators);
+  translatorsRef.current = translators;
+
+  const translateTimerRef = useRef<Record<TranslatorTarget, number | null>>({
+    search: null,
+    links: null,
+    tg: null,
+  });
+  const autoSyncTimerRef = useRef<number | null>(null);
+  const [syncStatusText, setSyncStatusText] = useState('');
+
+  // Task Monitor & Logs
+  const [taskStatus, setTaskStatus] = useState<TaskStatusResponse>(INITIAL_TASK_STATUS);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logFilter, setLogFilter] = useState<LogFilterMode>('all');
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [capturedLinks, setCapturedLinks] = useState<CapturedLinkItem[]>([]);
+  const [recentTasks, setRecentTasks] = useState<TaskRunRecord[]>([]);
+  const [recentTasksLoading, setRecentTasksLoading] = useState(false);
+
+  const pollOffsetRef = useRef(0);
+  const statusTimerRef = useRef<number | null>(null);
+
+  // Modals
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [extGuideOpen, setExtGuideOpen] = useState(false);
+  const [tgAuthOpen, setTgAuthOpen] = useState(false);
+  const [downloadsModalOpen, setDownloadsModalOpen] = useState(false);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+
+  const appendUiLog = useCallback((text: string, level: LogEntry['level'] = 'info') => {
+    setLogs((prev) => [...prev, { ts: nowHms(), level, text }]);
+  }, []);
+
+  // Theme sync
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem(STORAGE_KEYS.theme, darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  }, [darkMode]);
+
+  // Platform persistence
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.platform, activePlatform);
+    } catch {
+      // ignore
+    }
+  }, [activePlatform]);
+
+  // Non-secret prefs persistence
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.prefs,
+        JSON.stringify({
+          outputDir: saveOpts.outputDir,
+          folderMode: saveOpts.folderMode,
+          captionMode: saveOpts.captionMode,
+          useArchive: saveOpts.useArchive,
+          skipExistingByName: saveOpts.skipExistingByName,
+          autoSyncSearch: searchForm.autoSyncSearch,
+        }),
+      );
+    } catch {
+      // ignore
+    }
+  }, [
+    saveOpts.outputDir,
+    saveOpts.folderMode,
+    saveOpts.captionMode,
+    saveOpts.useArchive,
+    saveOpts.skipExistingByName,
+    searchForm.autoSyncSearch,
+  ]);
+
+  // Keyboard Escape handler
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (downloadsModalOpen) setDownloadsModalOpen(false);
+      else if (historyModalOpen) setHistoryModalOpen(false);
+      else if (tgAuthOpen) setTgAuthOpen(false);
+      else if (settingsModalOpen) setSettingsModalOpen(false);
+      else if (extGuideOpen) setExtGuideOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [downloadsModalOpen, historyModalOpen, tgAuthOpen, settingsModalOpen, extGuideOpen]);
+
+  // Refresh Recent Tasks from SQLite
+  const refreshRecentTasks = useCallback(async () => {
+    setRecentTasksLoading(true);
+    try {
+      const res = await consoleApi.getTasks(30);
+      setRecentTasks(res.tasks || []);
+    } catch {
+      // ignore when backend offline
+    } finally {
+      setRecentTasksLoading(false);
+    }
+  }, []);
+
+  // Refresh Telegram dialogs
+  const refreshTgDialogs = useCallback(async (force = false) => {
+    try {
+      const res = await consoleApi.getTgDialogs(force);
+      if (res.authorized) {
+        setTgDialogs(res.dialogs || []);
+        setTgFolders(res.folders || []);
+      } else {
+        setTgDialogs([]);
+        setTgFolders([]);
+      }
+    } catch (err) {
+      appendUiLog(formatApiError(err, '刷新 Telegram 对话失败'), 'warn');
+    }
+  }, [appendUiLog]);
+
+  // Health Poll
+  const refreshHealth = useCallback(async () => {
+    try {
+      const data = await consoleApi.getHealth();
+      setBackendAvailable(true);
+      setHealth(data);
+      if (typeof data.history_count === 'number') {
+        setHistoryCount(data.history_count);
+      }
+      if (data.telegram) {
+        setTgStatus(data.telegram);
+        if (data.telegram.isAuthorized && tgDialogs.length === 0 && data.telegram.dialogsCount > 0) {
+          refreshTgDialogs(false);
+        }
+      }
+    } catch {
+      setBackendAvailable(false);
+    }
+  }, [tgDialogs.length, refreshTgDialogs]);
+
+  // Poll Task Status
+  const pollStatusOnce = useCallback(async () => {
+    try {
+      const st = await consoleApi.getStatus(pollOffsetRef.current);
+      setBackendAvailable(true);
+      setTaskStatus(st);
+      if (Array.isArray(st.logs) && st.logs.length > 0) {
+        setLogs((prev) => {
+          const next = [...prev, ...st.logs];
+          return next.length > 5000 ? next.slice(-4000) : next;
+        });
+        const newFound: CapturedLinkItem[] = [];
+        st.logs.forEach((l) => {
+          extractLinksFromText(l.text).forEach((item) => newFound.push(item));
+        });
+        if (newFound.length > 0) {
+          setCapturedLinks((prev) => {
+            const seen = new Set(prev.map((x) => x.url));
+            const merged = [...prev];
+            newFound.forEach((item) => {
+              if (!seen.has(item.url)) {
+                seen.add(item.url);
+                merged.unshift(item);
+              }
+            });
+            return merged.slice(0, 40);
+          });
+        }
+      }
+      pollOffsetRef.current = st.next_offset;
+
+      if (st.status !== 'running') {
+        if (statusTimerRef.current !== null) {
+          window.clearInterval(statusTimerRef.current);
+          statusTimerRef.current = null;
+        }
+        refreshHealth();
+        refreshRecentTasks();
+      }
+    } catch {
+      if (statusTimerRef.current !== null) {
+        window.clearInterval(statusTimerRef.current);
+        statusTimerRef.current = null;
+      }
+    }
+  }, [refreshHealth, refreshRecentTasks]);
+
+  const startStatusPolling = useCallback(() => {
+    if (statusTimerRef.current !== null) {
+      window.clearInterval(statusTimerRef.current);
+    }
+    pollStatusOnce();
+    statusTimerRef.current = window.setInterval(pollStatusOnce, 500);
+  }, [pollStatusOnce]);
+
+  // Initial mount: check health, tasks, running task, Chrome extension bridge
+  useEffect(() => {
+    refreshHealth();
+    refreshRecentTasks();
+    consoleApi
+      .getStatus(0)
+      .then((st) => {
+        if (st.status === 'running') {
+          setTaskStatus(st);
+          setLogs(st.logs || []);
+          pollOffsetRef.current = st.next_offset || 0;
+          startStatusPolling();
+        }
+      })
+      .catch(() => {
+        // ignore if offline
+      });
+
+    const healthInterval = window.setInterval(refreshHealth, 10000);
+    return () => {
+      window.clearInterval(healthInterval);
+      if (statusTimerRef.current !== null) {
+        window.clearInterval(statusTimerRef.current);
+      }
+    };
+  }, [refreshHealth, refreshRecentTasks, startStatusPolling]);
+
+  // Chrome Extension Bridge listener + PING
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (!data || data.source !== 'x_split_bridge') return;
+      if (data.type === 'BRIDGE_READY' || data.type === 'PONG') {
+        setExtensionReady(true);
+      } else if (data.type === 'TOKEN_SYNCED') {
+        setExtensionReady(true);
+        refreshHealth();
+        if (data.detail) appendUiLog(`扩展桥接: ${data.detail}`, 'info');
+      }
+    };
+    window.addEventListener('message', onMessage);
+    window.postMessage({ source: 'x_console_page', type: 'PING' }, '*');
+    const pingTimer = window.setInterval(() => {
+      window.postMessage({ source: 'x_console_page', type: 'PING' }, '*');
+    }, 6000);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.clearInterval(pingTimer);
+    };
+  }, [refreshHealth, appendUiLog]);
+
+  // Bidirectional media sync helpers
+  const syncMediaToAdvanced = (tabMedia: string) => {
+    if (tabMedia === 'filter:images') {
+      setSaveOpts((prev) => ({ ...prev, advMediaType: 'images', advVideos: false }));
+    } else if (tabMedia === 'filter:videos') {
+      setSaveOpts((prev) => ({ ...prev, advMediaType: 'videos', advVideos: true }));
+    } else {
+      setSaveOpts((prev) => ({ ...prev, advMediaType: 'all', advVideos: true }));
+    }
+  };
+
+  const handleSearchMediaChanged = (mediaVal: string) => {
+    setSearchForm((prev) => ({
+      ...prev,
+      mediaFilter: mediaVal,
+      excludeVideos: mediaVal === 'filter:images' ? prev.excludeVideos : false,
+    }));
+    syncMediaToAdvanced(mediaVal);
+  };
+
+  const handleLinksMediaChanged = (mediaVal: string) => {
+    setLinksForm((prev) => ({ ...prev, mediaFilter: mediaVal }));
+    syncMediaToAdvanced(mediaVal);
+  };
+
+  const handleAdvMediaTypeChanged = (advType: SaveOptionsState['advMediaType']) => {
+    setSaveOpts((prev) => ({
+      ...prev,
+      advMediaType: advType,
+      advVideos: advType === 'images' ? false : true,
+    }));
+    const targetMedia = advType === 'images' ? 'filter:images' : advType === 'videos' ? 'filter:videos' : '';
+    if (xMode === 'search') {
+      setSearchForm((prev) => ({
+        ...prev,
+        mediaFilter: targetMedia || (prev.mediaFilter === 'filter:media' ? 'filter:media' : ''),
+      }));
+    } else {
+      setLinksForm((prev) => ({ ...prev, mediaFilter: targetMedia }));
+    }
+  };
+
+  const handleAdvVideosChanged = (checked: boolean) => {
+    setSaveOpts((prev) => ({
+      ...prev,
+      advVideos: checked,
+      advMediaType: !checked ? 'images' : prev.advMediaType === 'images' ? 'all' : prev.advMediaType,
+    }));
+    if (!checked) {
+      if (xMode === 'search') {
+        setSearchForm((prev) => ({ ...prev, mediaFilter: 'filter:images' }));
+      } else {
+        setLinksForm((prev) => ({ ...prev, mediaFilter: 'filter:images' }));
+      }
+    }
+  };
+
+  // Helper to read/write input value by translator target
+  const getTargetInput = useCallback(
+    (target: TranslatorTarget): string => {
+      if (target === 'search') return searchForm.keyword;
+      if (target === 'links') return linksForm.keyword;
+      return tgForm.tagsInput;
+    },
+    [searchForm.keyword, linksForm.keyword, tgForm.tagsInput],
+  );
+
+  const setTargetInput = useCallback((target: TranslatorTarget, nextVal: string) => {
+    if (target === 'search') {
+      setSearchForm((prev) => ({ ...prev, keyword: nextVal }));
+    } else if (target === 'links') {
+      setLinksForm((prev) => ({ ...prev, keyword: nextVal }));
+    } else {
+      setTgForm((prev) => ({ ...prev, tagsInput: nextVal }));
+    }
+  }, []);
+
+  // Auto unlock language restriction silently when foreign languages are active
+  const applyTranslatorToTarget = useCallback(
+    (target: TranslatorTarget, st: TranslatorState) => {
+      const hasForeign = TRANSLATE_LANGS.some(
+        (l) => l.code !== st.sourceLang && Boolean(st.selectedLangs[l.code]),
+      );
+      let nextConflictNotice = '';
+
+      if (hasForeign && st.autoUnlockLangFilter && (target === 'search' || target === 'links')) {
+        if (target === 'search' && searchForm.langs.length > 0) {
+          setSearchForm((prev) => ({ ...prev, langs: [] }));
+          nextConflictNotice = '已自动放开推文语言筛选，以确保多语言搜图不会被单语过滤掉。';
+        } else if (target === 'links' && linksForm.langs.length > 0) {
+          setLinksForm((prev) => ({ ...prev, langs: [] }));
+          nextConflictNotice = '已自动放开推文语言限制，以确保多语言命中有效。';
+        }
+      }
+
+      let formula = buildTranslatedFormula(st);
+      if (target === 'tg') {
+        // For Telegram, format nicely
+        if (!formula && st.terms.length) {
+          formula = st.terms.map((t) => t.source_text).join(' ');
+        }
+      }
+
+      if (st.preservedOperators.length > 0) {
+        formula = formula ? `${formula} ${st.preservedOperators.join(' ')}` : st.preservedOperators.join(' ');
+      }
+
+      const appliedTokens = collectAppliedForeignTokens(st);
+      setTranslators((prev) => ({
+        ...prev,
+        [target]: {
+          ...st,
+          appliedForeignTokens: appliedTokens,
+          lastAppliedFormula: formula,
+          langConflictNotice: nextConflictNotice || st.langConflictNotice,
+        },
+      }));
+
+      if (formula) {
+        setTargetInput(target, formula);
+      }
+    },
+    [searchForm.langs.length, linksForm.langs.length, setTargetInput],
+  );
+
+  const fetchTranslationForTarget = useCallback(
+    async (target: TranslatorTarget, rawText: string, forceOpen = true) => {
+      const curState = translatorsRef.current[target];
+      const extracted = extractTermsAndOperators(rawText, curState);
+      if (extracted.terms.length === 0) {
+        setTranslators((prev) => ({
+          ...prev,
+          [target]: {
+            ...prev[target],
+            open: forceOpen ? true : prev[target].open,
+            terms: [],
+            sourceSummary: '',
+            error: forceOpen ? '请先在上方输入框填写需要翻译的关键词或 #标签' : '',
+            loading: false,
+          },
+        }));
+        return;
+      }
+
+      const sourceKey = extracted.terms.join(' | ');
+      setTranslators((prev) => ({
+        ...prev,
+        [target]: {
+          ...prev[target],
+          open: forceOpen ? true : prev[target].open,
+          loading: true,
+          error: '',
+          sourceSummary: extracted.terms.join(' '),
+          lastSyncedSourceKey: sourceKey,
+          preservedOperators: extracted.operators,
+        },
+      }));
+
+      try {
+        const res = await consoleApi.translateTerms(extracted.terms, ['zh', 'en', 'ja', 'ko']);
+        const mappedTerms: TranslateTermState[] = (res.terms || []).map((item, idx) => {
+          const byLang: TranslateTermState['byLang'] = {};
+          (item.translations || []).forEach((tr) => {
+            byLang[tr.lang] = tr;
+          });
+          return {
+            index: idx,
+            source_text: item.source_text,
+            clean_query: item.clean_query,
+            has_hash: Boolean(item.has_hash),
+            source_lang: item.source_lang,
+            source_label: item.source_label,
+            keyword_token: item.keyword_token,
+            byLang,
+          };
+        });
+
+        setTranslators((prev) => {
+          const old = prev[target];
+          const updated: TranslatorState = {
+            ...old,
+            open: forceOpen ? true : old.open,
+            loading: false,
+            error: '',
+            sourceLang: res.source_lang || old.sourceLang,
+            sourceLabel: res.source_label || old.sourceLabel,
+            terms: mappedTerms,
+            preservedOperators: extracted.operators,
+          };
+          updated.appliedForeignTokens = collectAppliedForeignTokens(updated);
+          return { ...prev, [target]: updated };
+        });
+      } catch (err) {
+        setTranslators((prev) => ({
+          ...prev,
+          [target]: {
+            ...prev[target],
+            loading: false,
+            error: formatApiError(err, '获取多语言译文失败'),
+          },
+        }));
+      }
+    },
+    [],
+  );
+
+  const scheduleTranslatorSync = useCallback(
+    (target: TranslatorTarget, rawText: string) => {
+      if (!translatorsRef.current[target].open) return;
+      if (translateTimerRef.current[target] !== null) {
+        window.clearTimeout(translateTimerRef.current[target]!);
+      }
+      translateTimerRef.current[target] = window.setTimeout(() => {
+        const st = translatorsRef.current[target];
+        const ext = extractTermsAndOperators(rawText, st);
+        const key = ext.terms.join(' | ');
+        if (key && key !== st.lastSyncedSourceKey) {
+          fetchTranslationForTarget(target, rawText, false);
+        }
+      }, 380);
+    },
+    [fetchTranslationForTarget],
+  );
+
+  const handleToggleTranslator = (target: TranslatorTarget) => {
+    const cur = translators[target];
+    if (cur.open) {
+      setTranslators((prev) => ({ ...prev, [target]: { ...prev[target], open: false } }));
+      return;
+    }
+    const text = getTargetInput(target);
+    fetchTranslationForTarget(target, text, true);
+  };
+
+  const handleTranslatorAction = (
+    target: TranslatorTarget,
+    action:
+      | { type: 'scope'; value: 'include_source' | 'foreign_only' }
+      | { type: 'strategy'; value: 'per_lang_or' | 'cross_and' }
+      | { type: 'toggleLang'; lang: TranslateLangCode }
+      | { type: 'selectAllForeign' }
+      | { type: 'clearLangs' }
+      | { type: 'restoreOriginal' }
+      | { type: 'editToken'; termIdx: number; lang: TranslateLangCode; value: string }
+      | { type: 'revertToken'; termIdx: number; lang: TranslateLangCode }
+      | { type: 'toggleTerm'; termIdx: number }
+      | { type: 'close' },
+  ) => {
+    const cur = translators[target];
+    if (action.type === 'close') {
+      setTranslators((prev) => ({ ...prev, [target]: { ...prev[target], open: false } }));
+      return;
+    }
+    if (action.type === 'restoreOriginal') {
+      const restoredTerms = cur.terms
+        .map((t) => formatTokenClient(t.source_text || t.clean_query, Boolean(t.has_hash)))
+        .filter(Boolean);
+      const useOr = target === 'search' ? searchForm.keywordOr : target === 'links' ? linksForm.keywordOr : tgForm.tagOr;
+      const restoredText = formatKeywordsAndOperators(restoredTerms, cur.preservedOperators, useOr);
+      const resetState: TranslatorState = {
+        ...cur,
+        selectedLangs: {},
+        editedTokens: {},
+        disabledTerms: {},
+        appliedForeignTokens: {},
+        langConflictNotice: '',
+        lastAppliedFormula: restoredText,
+      };
+      setTranslators((prev) => ({ ...prev, [target]: resetState }));
+      if (restoredText) setTargetInput(target, restoredText);
+      return;
+    }
+
+    let next: TranslatorState = { ...cur };
+    if (action.type === 'scope') {
+      next.scopeMode = action.value;
+    } else if (action.type === 'strategy') {
+      next.multiStrategy = action.value;
+    } else if (action.type === 'toggleLang') {
+      next.selectedLangs = {
+        ...cur.selectedLangs,
+        [action.lang]: !cur.selectedLangs[action.lang],
+      };
+    } else if (action.type === 'selectAllForeign') {
+      const sel: Partial<Record<TranslateLangCode, boolean>> = {};
+      TRANSLATE_LANGS.forEach((l) => {
+        if (l.code !== cur.sourceLang) sel[l.code] = true;
+      });
+      next.selectedLangs = sel;
+    } else if (action.type === 'clearLangs') {
+      next.selectedLangs = {};
+      next.langConflictNotice = '';
+    } else if (action.type === 'editToken') {
+      next.editedTokens = {
+        ...cur.editedTokens,
+        [`${action.termIdx}:${action.lang}`]: action.value,
+      };
+    } else if (action.type === 'revertToken') {
+      const copy = { ...cur.editedTokens };
+      delete copy[`${action.termIdx}:${action.lang}`];
+      next.editedTokens = copy;
+    } else if (action.type === 'toggleTerm') {
+      const termObj = cur.terms[action.termIdx];
+      const key = getTermSelectionKey(termObj, action.termIdx);
+      next.disabledTerms = {
+        ...cur.disabledTerms,
+        [key]: !cur.disabledTerms[key],
+      };
+    }
+
+    applyTranslatorToTarget(target, next);
+  };
+
+  // OR toggle handlers for Search, Links, Telegram
+  const handleToggleSearchKeywordOr = (useOr: boolean) => {
+    const reformatted = reformatKeywordTokensByOrMode(searchForm.keyword, useOr);
+    setSearchForm((prev) => ({
+      ...prev,
+      keywordOr: useOr,
+      keyword: reformatted ?? prev.keyword,
+    }));
+  };
+
+  const handleToggleLinksKeywordOr = (useOr: boolean) => {
+    const reformatted = reformatKeywordTokensByOrMode(linksForm.keyword, useOr);
+    setLinksForm((prev) => ({
+      ...prev,
+      keywordOr: useOr,
+      keyword: reformatted ?? prev.keyword,
+    }));
+  };
+
+  const handleToggleTgTagOr = (useOr: boolean) => {
+    const tags = parseTgTagsList(tgForm.tagsInput);
+    let nextTags = tgForm.tagsInput;
+    if (tags.length > 1) {
+      nextTags = useOr ? tags.join(' OR ') : tags.join(' ');
+    }
+    setTgForm((prev) => ({ ...prev, tagOr: useOr, tagsInput: nextTags }));
+  };
+
+  // Language filter toggles
+  const toggleInArray = (arr: string[], val: string): string[] =>
+    arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val];
+
+  // Auto-sync search URL to split-screen X window when toggled
+  const syncUrlToXWindow = useCallback(
+    async (url: string) => {
+      if (!url) return;
+      setSyncStatusText('正在同步到 X 窗口...');
+      if (extensionReady) {
+        window.postMessage({ source: 'x_console_page', type: 'NAVIGATE_X', url }, '*');
+        setSyncStatusText('已同步至扩展 X 标签');
+        window.setTimeout(() => setSyncStatusText(''), 2000);
+        return;
+      }
+      try {
+        await consoleApi.navigateXBrowser(url);
+        setSyncStatusText('已同步至 X 窗口');
+      } catch {
+        setSyncStatusText('');
+      } finally {
+        window.setTimeout(() => setSyncStatusText(''), 2000);
+      }
+    },
+    [extensionReady],
+  );
+
+  useEffect(() => {
+    if (!searchForm.autoSyncSearch || activePlatform !== 'x' || xMode !== 'search') return;
+    const url = buildSearchUrl(searchForm);
+    if (!url) return;
+    if (autoSyncTimerRef.current !== null) window.clearTimeout(autoSyncTimerRef.current);
+    autoSyncTimerRef.current = window.setTimeout(() => {
+      syncUrlToXWindow(url);
+    }, 450);
+    return () => {
+      if (autoSyncTimerRef.current !== null) window.clearTimeout(autoSyncTimerRef.current);
+    };
+  }, [searchForm, activePlatform, xMode, syncUrlToXWindow]);
+
+  // X Browser Launch & Token Sync
+  const handleLaunchXBrowser = async (mode: XBrowserMode) => {
+    setXBrowserMode(mode);
+    try {
+      localStorage.setItem(STORAGE_KEYS.browserMode, mode);
+    } catch {
+      // ignore
+    }
+    const targetUrl = buildSearchUrl(searchForm) || 'https://x.com/explore';
+    if (extensionReady) {
+      window.postMessage(
+        {
+          source: 'x_console_page',
+          type: mode === 'split_windows' ? 'SPLIT_WINDOWS' : 'DUAL_TABS',
+          xUrl: targetUrl,
+          consoleUrl: window.location.href,
+        },
+        '*',
+      );
+      appendUiLog(`已请求 Chrome 扩展以「${mode === 'split_windows' ? '左右分屏' : '双标签'}」模式打开 X。`, 'info');
+      return;
+    }
+    try {
+      const res = await consoleApi.launchXBrowser({
+        mode,
+        x_url: targetUrl,
+        console_url: window.location.href,
+      });
+      appendUiLog(res.message || '已启动 X 浏览联动窗口。', 'info');
+    } catch {
+      openExternalSafe(targetUrl);
+    }
+  };
+
+  const handleSyncTokenNow = async () => {
+    if (extensionReady) {
+      window.postMessage({ source: 'x_console_page', type: 'SYNC_TOKEN' }, '*');
+      appendUiLog('已向 Chrome 扩展请求同步最新 X 登录 auth_token...', 'info');
+      return;
+    }
+    try {
+      const res = await consoleApi.syncTokenXBrowser();
+      appendUiLog(res.detail || (res.synced ? '已同步 auth_token。' : '未读取到 auth_token。'), res.synced ? 'success' : 'warn');
+      refreshHealth();
+    } catch (err) {
+      appendUiLog(formatApiError(err, '同步 auth_token 失败'), 'warn');
+    }
+  };
+
+  // Pick / Open Folder
+  const handlePickFolder = async () => {
+    try {
+      const res = await consoleApi.pickFolder(saveOpts.outputDir);
+      if (res.ok && res.path) {
+        setSaveOpts((prev) => ({ ...prev, outputDir: res.path! }));
+      } else if (res.detail) {
+        appendUiLog(res.detail, 'info');
+      }
+    } catch (err) {
+      appendUiLog(formatApiError(err, '选择文件夹失败'), 'warn');
+    }
+  };
+
+  const handleOpenFolder = async () => {
+    try {
+      const res = await consoleApi.openFolder(saveOpts.outputDir);
+      if (res.message) appendUiLog(res.message, 'info');
+    } catch (err) {
+      appendUiLog(formatApiError(err, '打开保存目录失败'), 'warn');
+    }
+  };
+
+  const handleOpenHistoryFile = async () => {
+    try {
+      const res = await consoleApi.openHistoryFile();
+      if (res.message) appendUiLog(res.message, 'info');
+    } catch (err) {
+      appendUiLog(formatApiError(err, '打开去重文本失败'), 'warn');
+    }
+  };
+
+  // Record recent search
+  const recordRecentSearch = (form: XSearchFormState) => {
+    const query = buildSearchQueryParts(form);
+    if (!query) return;
+    const entry: RecentSearchEntry = {
+      query,
+      label: [form.keyword.trim(), form.author.trim() ? `@${form.author.trim().replace(/^@+/, '')}` : '']
+        .filter(Boolean)
+        .join(' · '),
+      keyword: form.keyword,
+      author: form.author,
+      since: form.sinceDate,
+      until: form.untilDate,
+      minFaves: form.minFaves,
+      media: form.mediaFilter,
+      langs: form.langs,
+      tab: form.searchTab,
+    };
+    setRecentSearches((prev) => {
+      const deduped = [entry, ...prev.filter((x) => x.query !== entry.query)].slice(0, 8);
+      try {
+        localStorage.setItem(STORAGE_KEYS.recentSearches, JSON.stringify(deduped));
+      } catch {
+        // ignore
+      }
+      return deduped;
+    });
+  };
+
+  // Execute X or Telegram Task
+  const executeTask = async (simulate: boolean) => {
+    if (taskStatus.status === 'running') return;
+
+    if (activePlatform === 'x') {
+      const cleanKeyword = normalizeAdjacentHashtags(searchForm.keyword.trim());
+      const linksList = linksForm.batchMode
+        ? extractLinksFromText(linksForm.batchUrls)
+            .filter((i) => i.platform === 'x')
+            .map((i) => i.url)
+        : linksForm.singleUrl.trim()
+          ? [linksForm.singleUrl.trim()]
+          : [];
+
+      if (xMode === 'search') {
+        const query = buildSearchQueryParts({ ...searchForm, keyword: cleanKeyword });
+        if (!query) {
+          appendUiLog('请至少填写一个搜索关键词、#标签或指定作者用户名。', 'error');
+          return;
+        }
+        recordRecentSearch({ ...searchForm, keyword: cleanKeyword });
+      } else if (linksList.length === 0) {
+        appendUiLog('请至少粘贴一条有效的 X / Twitter 链接。', 'error');
+        return;
+      }
+
+      const filenameTpl =
+        saveOpts.advFilenameSelect === 'custom'
+          ? saveOpts.advFilenameCustom.trim() || '{tweet_id}_{num}.{extension}'
+          : saveOpts.advFilenameSelect;
+
+      const payload: Record<string, unknown> = {
+        mode: xMode,
+        simulate,
+        keyword: cleanKeyword,
+        author: searchForm.author.trim(),
+        langs: searchForm.langs,
+        media_filter: searchForm.mediaFilter,
+        exclude_videos: searchForm.excludeVideos,
+        exclude_replies: searchForm.excludeReplies,
+        exclude_retweets: searchForm.excludeRetweets,
+        search_tab: searchForm.searchTab,
+        since_date: searchForm.sinceDate,
+        until_date: searchForm.untilDate,
+        min_faves: searchForm.minFaves ? Number(searchForm.minFaves) : 0,
+        batch_mode: linksForm.batchMode,
+        urls: linksList,
+        links_keyword: normalizeAdjacentHashtags(linksForm.keyword.trim()),
+        links_langs: linksForm.langs,
+        links_media_filter: linksForm.mediaFilter,
+        links_exclude_replies: linksForm.excludeReplies,
+        links_exclude_retweets: linksForm.excludeRetweets,
+        output_dir: saveOpts.outputDir.trim() || './downloads',
+        folder_mode: saveOpts.folderMode,
+        caption_mode: saveOpts.captionMode,
+        use_archive: saveOpts.useArchive,
+        skip_existing_by_name: saveOpts.skipExistingByName,
+        retweets: saveOpts.advRetweets,
+        replies: saveOpts.advReplies,
+        include: saveOpts.advInclude,
+        size_preset: saveOpts.advSize,
+        quoted: saveOpts.advQuoted,
+        conversations: saveOpts.advConversations,
+        pinned: saveOpts.advPinned,
+        filter_ads: saveOpts.advFilterAds,
+        videos: saveOpts.advVideos,
+        media_type_filter: saveOpts.advMediaType,
+        custom_filter: saveOpts.advCustomFilter,
+        filesize_min: saveOpts.advFilesizeMin,
+        filesize_max: saveOpts.advFilesizeMax,
+        range: saveOpts.advRange,
+        filename_template: filenameTpl,
+        abort_after_skips: saveOpts.advAbortAfter ? Number(saveOpts.advAbortAfter) : 0,
+        sleep_request: saveOpts.advSleepRequest,
+        sleep: saveOpts.advSleep,
+        rate_limit: saveOpts.advRateLimit,
+        ratelimit_strategy: saveOpts.advRatelimitStrategy,
+        sync_mtime: saveOpts.advSyncMtime,
+        windows_filenames: saveOpts.advWindowsFilenames,
+        no_skip: saveOpts.advNoSkip,
+      };
+
+      try {
+        pollOffsetRef.current = 0;
+        setLogs([]);
+        await consoleApi.runXTask(payload);
+        startStatusPolling();
+      } catch (err) {
+        appendUiLog(formatApiError(err, '启动 X 任务失败'), 'error');
+      }
+    } else {
+      // Telegram
+      if (tgForm.sourceMode === 'link' && !tgForm.chatLink.trim()) {
+        appendUiLog('请先输入 Telegram 频道、群组或单条消息链接。', 'error');
+        return;
+      }
+      if (tgForm.sourceMode === 'dialog' && !tgStatus.isAuthorized) {
+        appendUiLog('请先登录 Telegram 账号后再执行群组扫描与下载。', 'error');
+        setTgAuthOpen(true);
+        return;
+      }
+
+      const tgTpl =
+        saveOpts.tgFilenameSelect === 'custom'
+          ? saveOpts.tgFilenameCustom.trim() || '{msg_id}_{file_name}'
+          : saveOpts.tgFilenameSelect;
+
+      const payload: Record<string, unknown> = {
+        simulate,
+        source_mode: tgForm.sourceMode,
+        dialog_scope: tgForm.dialogScope,
+        dialog_type_filter: tgForm.typeFilter,
+        dialog_id: tgForm.selectedDialogId,
+        dialog_title: tgForm.selectedDialogTitle,
+        folder_id: tgForm.selectedFolderId,
+        folder_dialog_ids: tgForm.selectedFolderDialogIds,
+        chat_link: tgForm.chatLink.trim(),
+        tags: tgForm.tagsInput.trim(),
+        tag_mode: tgForm.tagOr ? 'or' : 'and',
+        media_type: tgForm.mediaType,
+        limit: tgForm.messageLimit ? Number(tgForm.messageLimit) : 0,
+        output_dir: saveOpts.outputDir.trim() || './downloads',
+        folder_mode: saveOpts.folderMode,
+        caption_mode: saveOpts.captionMode,
+        use_archive: saveOpts.useArchive,
+        skip_existing_by_name: saveOpts.skipExistingByName,
+        tg_filename_template: tgTpl,
+      };
+
+      try {
+        pollOffsetRef.current = 0;
+        setLogs([]);
+        await consoleApi.runTgTask(payload);
+        startStatusPolling();
+      } catch (err) {
+        appendUiLog(formatApiError(err, '启动 Telegram 任务失败'), 'error');
+      }
+    }
+  };
+
+  const handleStopTask = async () => {
+    try {
+      await consoleApi.stopTask();
+    } catch (err) {
+      appendUiLog(formatApiError(err, '停止任务失败'), 'error');
+    }
+  };
+
+  const handleUpdateCore = async () => {
+    if (taskStatus.status === 'running') return;
+    try {
+      pollOffsetRef.current = 0;
+      setLogs([]);
+      await consoleApi.updateCore();
+      startStatusPolling();
+    } catch (err) {
+      appendUiLog(formatApiError(err, '更新内核失败'), 'error');
+    }
+  };
+
+  const handleCopyLogs = async () => {
+    const text = logs.map((l) => `[${l.ts}] ${l.text}`).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      appendUiLog('已复制全部终端日志到剪贴板。', 'info');
+    } catch {
+      appendUiLog('复制失败，请手动选中终端文本复制。', 'warn');
+    }
+  };
+
+  const handleCopySearchUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      appendUiLog(`已复制 X 搜索链接: ${url}`, 'info');
+    } catch {
+      appendUiLog('复制链接失败。', 'warn');
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <Header
+        activePlatform={activePlatform}
+        onSwitchPlatform={(p) => setActivePlatform(p)}
+        onOpenSettings={() => setSettingsModalOpen(true)}
+        onUpdateCore={handleUpdateCore}
+        onOpenTgLogin={() => setTgAuthOpen(true)}
+        darkMode={darkMode}
+        onToggleTheme={() => setDarkMode((d) => !d)}
+        tgStatus={tgStatus}
+        hasToken={health.has_token}
+        hasProxy={health.has_proxy}
+        isTaskRunning={taskStatus.status === 'running'}
+      />
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+        <EnvironmentHealthBar
+          activePlatform={activePlatform}
+          health={health}
+          tgStatus={tgStatus}
+          tgFoldersCount={tgFolders.length}
+          backendAvailable={backendAvailable}
+          extensionReady={extensionReady}
+          xBrowserMode={xBrowserMode}
+          onChangeXBrowserMode={setXBrowserMode}
+          onLaunchXBrowser={handleLaunchXBrowser}
+          onSyncTokenNow={handleSyncTokenNow}
+          onOpenExtensionGuide={() => setExtGuideOpen(true)}
+          onOpenSettings={() => setSettingsModalOpen(true)}
+          onOpenTgLogin={() => setTgAuthOpen(true)}
+          onRefreshTgDialogs={() => refreshTgDialogs(true)}
+          onLogoutTg={async () => {
+            try {
+              await consoleApi.tgLogout();
+              setTgDialogs([]);
+              setTgFolders([]);
+              refreshHealth();
+              appendUiLog('已退出当前 Telegram 账号。', 'info');
+            } catch (err) {
+              appendUiLog(formatApiError(err, '退出 Telegram 失败'), 'error');
+            }
+          }}
+        />
+
+        {activePlatform === 'x' ? (
+          <XWorkspace
+            mode={xMode}
+            onChangeMode={setXMode}
+            searchForm={searchForm}
+            onUpdateSearchForm={(patch) => {
+              setSearchForm((prev) => ({ ...prev, ...patch }));
+              if (typeof patch.keyword === 'string') {
+                scheduleTranslatorSync('search', patch.keyword);
+              }
+            }}
+            onToggleSearchKeywordOr={handleToggleSearchKeywordOr}
+            onToggleSearchLang={(val) =>
+              setSearchForm((prev) => ({ ...prev, langs: toggleInArray(prev.langs, val) }))
+            }
+            onResetSearchFilters={() => setSearchForm((prev) => ({ ...INITIAL_X_SEARCH, autoSyncSearch: prev.autoSyncSearch }))}
+            searchTranslator={translators.search}
+            onToggleSearchTranslator={() => handleToggleTranslator('search')}
+            onTranslatorAction={(target, action) => handleTranslatorAction(target, action)}
+            recentSearches={recentSearches}
+            onApplyRecentSearch={(entry) =>
+              setSearchForm((prev) => ({
+                ...prev,
+                keyword: entry.keyword || '',
+                author: entry.author || '',
+                sinceDate: entry.since || '',
+                untilDate: entry.until || '',
+                minFaves: entry.minFaves || '',
+                mediaFilter: entry.media || 'filter:media',
+                langs: entry.langs || [],
+                searchTab: entry.tab || 'live',
+              }))
+            }
+            onOpenSearchInX={(url) => openExternalSafe(url)}
+            onCopySearchUrl={handleCopySearchUrl}
+            syncStatusText={syncStatusText}
+            linksForm={linksForm}
+            onUpdateLinksForm={(patch) => {
+              setLinksForm((prev) => ({ ...prev, ...patch }));
+              if (typeof patch.keyword === 'string') {
+                scheduleTranslatorSync('links', patch.keyword);
+              }
+            }}
+            onToggleLinksKeywordOr={handleToggleLinksKeywordOr}
+            onToggleLinksLang={(val) =>
+              setLinksForm((prev) => ({ ...prev, langs: toggleInArray(prev.langs, val) }))
+            }
+            onResetLinksFilters={() =>
+              setLinksForm((prev) => ({
+                ...prev,
+                keyword: '',
+                keywordOr: false,
+                langs: [],
+                mediaFilter: '',
+                excludeReplies: false,
+                excludeRetweets: false,
+              }))
+            }
+            linksTranslator={translators.links}
+            onToggleLinksTranslator={() => handleToggleTranslator('links')}
+            onSearchMediaChanged={handleSearchMediaChanged}
+            onLinksMediaChanged={handleLinksMediaChanged}
+          />
+        ) : (
+          <TelegramWorkspace
+            tgStatus={tgStatus}
+            dialogs={tgDialogs}
+            folders={tgFolders}
+            form={tgForm}
+            onUpdateForm={(patch) => {
+              setTgForm((prev) => ({ ...prev, ...patch }));
+              if (typeof patch.tagsInput === 'string') {
+                scheduleTranslatorSync('tg', patch.tagsInput);
+              }
+            }}
+            onToggleTagOr={handleToggleTgTagOr}
+            translator={translators.tg}
+            onToggleTranslator={() => handleToggleTranslator('tg')}
+            onTranslatorAction={(action) => handleTranslatorAction('tg', action)}
+            onOpenTgLogin={() => setTgAuthOpen(true)}
+          />
+        )}
+
+        <SaveOptionsStep
+          activePlatform={activePlatform}
+          saveOpts={saveOpts}
+          onUpdateSaveOpts={(patch) => setSaveOpts((prev) => ({ ...prev, ...patch }))}
+          onAdvMediaTypeChanged={handleAdvMediaTypeChanged}
+          onAdvVideosChanged={handleAdvVideosChanged}
+          onPickFolder={handlePickFolder}
+          onOpenFolder={handleOpenFolder}
+          onViewDownloads={() => setDownloadsModalOpen(true)}
+          historyCount={historyCount}
+          onOpenHistoryFile={handleOpenHistoryFile}
+          onManageHistory={() => setHistoryModalOpen(true)}
+        />
+
+        <ExecutionMonitorStep
+          activePlatform={activePlatform}
+          taskStatus={taskStatus}
+          logs={logs}
+          logFilter={logFilter}
+          onChangeLogFilter={setLogFilter}
+          autoScroll={autoScroll}
+          onChangeAutoScroll={setAutoScroll}
+          onRunSimulate={() => executeTask(true)}
+          onRunOrStopPrimary={() =>
+            taskStatus.status === 'running' ? handleStopTask() : executeTask(false)
+          }
+          onCopyLogs={handleCopyLogs}
+          onClearLogs={() => setLogs([])}
+          capturedLinks={capturedLinks}
+          onClearCapturedLinks={() => setCapturedLinks([])}
+          onFillCapturedLink={(item) => {
+            if (item.platform === 'telegram') {
+              setActivePlatform('telegram');
+              setTgForm((prev) => ({ ...prev, sourceMode: 'link', chatLink: item.url }));
+            } else {
+              setActivePlatform('x');
+              setXMode('links');
+              setLinksForm((prev) => ({ ...prev, batchMode: false, singleUrl: item.url }));
+            }
+          }}
+          recentTasks={recentTasks}
+          recentTasksLoading={recentTasksLoading}
+          onRefreshRecentTasks={refreshRecentTasks}
+          onLoadTaskLogs={async (taskId) => {
+            const res = await consoleApi.getTaskLogs(taskId, 400);
+            return res.logs || [];
+          }}
+        />
+      </main>
+
+      {/* Modals */}
+      <SettingsModal
+        open={settingsModalOpen}
+        onClose={() => setSettingsModalOpen(false)}
+        onSaved={() => {
+          refreshHealth();
+          appendUiLog('Token 与代理设置已保存生效。', 'success');
+        }}
+      />
+      <ExtensionGuideModal open={extGuideOpen} onClose={() => setExtGuideOpen(false)} />
+      <TgAuthModal
+        open={tgAuthOpen}
+        tgStatus={tgStatus}
+        onClose={() => setTgAuthOpen(false)}
+        onAuthSuccess={({ dialogs, folders }) => {
+          if (dialogs) setTgDialogs(dialogs);
+          if (folders) setTgFolders(folders);
+          refreshHealth();
+        }}
+        onLoggedOut={() => {
+          setTgDialogs([]);
+          setTgFolders([]);
+          refreshHealth();
+        }}
+      />
+      <DownloadsModal
+        open={downloadsModalOpen}
+        outputDir={saveOpts.outputDir}
+        onClose={() => setDownloadsModalOpen(false)}
+      />
+      <HistoryLedgerModal
+        open={historyModalOpen}
+        onClose={() => setHistoryModalOpen(false)}
+        onChanged={(total) => setHistoryCount(total)}
+      />
+    </div>
+  );
+}
+
+export default App;

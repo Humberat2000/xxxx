@@ -9,7 +9,9 @@ import { formatTimeNow, TaskManager, type LogEntry, type TaskStats } from './tas
 import {
   deleteHistoryEntry,
   getHistoryFilePath,
+  getTaskLogsDb,
   listHistoryEntries,
+  listTaskRuns,
   loadHistoryIndex,
   recordXDownloadLine,
   scanFolderMediaIndex,
@@ -1479,7 +1481,7 @@ async function createServer() {
       const termSl: TranslateLangCode = TRANSLATE_LANG_ORDER.includes(reqSource)
         ? reqSource
         : detectTextLanguage(cleanQuery);
-      const kwTok = formatTranslatedToken(cleanQuery, false);
+      const kwTok = formatTranslatedToken(cleanQuery, hasHash);
       parsedTerms.push({
         index: idx,
         source_text: rawTerm,
@@ -1512,7 +1514,7 @@ async function createServer() {
         const translations = await Promise.all(
           targets.map(async (tl) => {
             if (tl === termInfo.source_lang) {
-              const kwTok = formatTranslatedToken(termInfo.clean_query, false);
+              const kwTok = formatTranslatedToken(termInfo.clean_query, termInfo.has_hash);
               return {
                 lang: tl,
                 label: TRANSLATE_LANG_META[tl].label,
@@ -1526,7 +1528,7 @@ async function createServer() {
             }
             try {
               const out = await translateSingleTerm(termInfo.clean_query, termInfo.source_lang, tl, proxyUrl);
-              const kwTok = formatTranslatedToken(out.text, false);
+              const kwTok = formatTranslatedToken(out.text, termInfo.has_hash);
               return {
                 lang: tl,
                 label: TRANSLATE_LANG_META[tl].label,
@@ -1667,6 +1669,7 @@ async function createServer() {
           const urlIdx = realCmd.indexOf('runtime_urls.txt');
           if (urlIdx !== -1) realCmd[urlIdx] = urlsPath;
         }
+        const targetSummary = urls.length === 1 ? urls[0] : `${urls[0]} (+${urls.length - 1})`;
         taskManager.startRealProcess(
           realCmd,
           taskType,
@@ -1675,10 +1678,13 @@ async function createServer() {
           preLogs,
           process.cwd(),
           !payload.simulate && useArchive ? (line) => { recordXDownloadLine(line); } : undefined,
+          targetSummary,
+          resolvedDir,
         );
       } else {
+        const targetSummary = urls.length === 1 ? urls[0] : `${urls[0]} (+${urls.length - 1})`;
         const steps = buildSimulatedSteps(payload, urls, displayDir, configData, userSettings);
-        taskManager.startSimulatedTask(taskType, displayCmd, steps);
+        taskManager.startSimulatedTask(taskType, displayCmd, steps, 'x', targetSummary, resolvedDir);
       }
       res.json({ ok: true, task_type: taskType, command: displayCmd });
     } catch (err) {
@@ -1699,12 +1705,18 @@ async function createServer() {
     }
     const displayCmd = cmd.join(' ');
     if (bin) {
-      taskManager.startRealProcess(cmd, 'update', false, displayCmd);
+      taskManager.startRealProcess(cmd, 'update', false, displayCmd, [], process.cwd(), undefined, 'gallery-dl -U');
     } else {
-      taskManager.startSimulatedTask('update', displayCmd, [
-        { delayMs: 150, text: '正在检查 gallery-dl 内核版本...', level: 'info' },
-        { delayMs: 450, text: '当前运行于 Node.js 云端兼容模式，内置规则与配置生成器已是最新状态。', level: 'success' },
-      ]);
+      taskManager.startSimulatedTask(
+        'update',
+        displayCmd,
+        [
+          { delayMs: 150, text: '正在检查 gallery-dl 内核版本...', level: 'info' },
+          { delayMs: 450, text: '当前运行于 Node.js 云端兼容模式，内置规则与配置生成器已是最新状态。', level: 'success' },
+        ],
+        'x',
+        'gallery-dl -U',
+      );
     }
     res.json({ ok: true, task_type: 'update', command: displayCmd });
   });
@@ -1718,6 +1730,23 @@ async function createServer() {
     const rawOffset = Number(req.query.offset ?? 0);
     const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
     res.json(taskManager.getStatus(offset));
+  });
+
+  app.get('/api/tasks', (req: Request, res: Response) => {
+    const rawLimit = Number(req.query.limit ?? 50);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 50;
+    res.json({ ok: true, tasks: listTaskRuns(limit) });
+  });
+
+  app.get('/api/tasks/:taskId/logs', (req: Request, res: Response) => {
+    const taskId = Number(req.params.taskId);
+    const rawLimit = Number(req.query.limit ?? 500);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 500;
+    if (!Number.isFinite(taskId) || taskId <= 0) {
+      res.status(400).json({ detail: '无效的任务 ID' });
+      return;
+    }
+    res.json({ ok: true, task_id: taskId, logs: getTaskLogsDb(taskId, limit) });
   });
 
   // ---------------- Telegram MTProto Routes ----------------
@@ -1938,13 +1967,15 @@ async function createServer() {
       ok: true,
       total: data.total,
       path: IS_CLOUD_SANDBOX ? 'downloaded_history.txt' : data.path,
+      db_path: IS_CLOUD_SANDBOX ? 'console_data.sqlite3' : data.dbPath,
       entries: data.entries,
     });
   });
 
   app.post('/api/history/delete', (req: Request, res: Response) => {
-    const body = (req.body || {}) as { lineIndex?: number; raw?: string; clearAll?: boolean };
+    const body = (req.body || {}) as { id?: number; lineIndex?: number; raw?: string; clearAll?: boolean };
     const result = deleteHistoryEntry({
+      id: typeof body.id === 'number' ? body.id : undefined,
       lineIndex: typeof body.lineIndex === 'number' ? body.lineIndex : undefined,
       raw: typeof body.raw === 'string' ? body.raw : undefined,
       clearAll: Boolean(body.clearAll),

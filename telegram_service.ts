@@ -1029,7 +1029,7 @@ function runSandboxTgTask(
     });
   });
 
-  taskManager.startSimulatedTask('simulate', headerCmd, steps, 'telegram');
+  taskManager.startSimulatedTask('simulate', headerCmd, steps, 'telegram', targetLabel, displayDir);
 }
 
 export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayload): {
@@ -1624,6 +1624,8 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         );
       }
     },
+    targetLabel,
+    resolvedDir,
   );
 
   return {
