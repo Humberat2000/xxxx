@@ -40,7 +40,7 @@ if %errorlevel%==0 (
         echo [首次运行] 正在安装前端依赖 ^(npm install^)...
         call npm install
         if not !errorlevel!==0 (
-          echo [错误] npm install 失败，请检查网络连接。
+          echo [错误] npm install 失败，请检查上方报错信息或网络连接。
           pause
           exit /b 1
         )
@@ -98,7 +98,7 @@ if %errorlevel%==0 (
     echo [首次运行] 正在安装 Node.js 依赖 ^(npm install^)...
     call npm install
     if not !errorlevel!==0 (
-      echo [错误] npm install 失败，请检查网络连接。
+      echo [错误] npm install 失败，请检查上方报错信息或网络连接。
       pause
       exit /b 1
     )

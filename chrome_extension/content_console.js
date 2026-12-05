@@ -56,7 +56,7 @@
     if (data.type === 'SPLIT_WINDOWS' || data.type === 'DUAL_TABS') {
       try {
         chrome.runtime.sendMessage(
-          { type: data.type, url: data.url, screenBounds: data.screenBounds },
+          { type: data.type, url: data.url || data.xUrl, screenBounds: data.screenBounds },
           function (resp) {
             if (chrome.runtime.lastError || !resp) {
               postToPage({

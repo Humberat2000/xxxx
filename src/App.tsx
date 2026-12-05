@@ -486,10 +486,17 @@ export function App() {
       if (!data || data.source !== 'x_split_bridge') return;
       if (data.type === 'BRIDGE_READY' || data.type === 'PONG') {
         setExtensionReady(true);
-      } else if (data.type === 'TOKEN_SYNCED') {
+      } else if (data.type === 'TOKEN_SYNCED' || data.type === 'SYNC_TOKEN_RESULT') {
         setExtensionReady(true);
         refreshHealth();
-        if (data.detail) appendUiLog(`扩展桥接: ${data.detail}`, 'info');
+        if (data.detail) appendUiLog(`扩展桥接: ${data.detail}`, data.synced ? 'success' : 'info');
+      } else if (data.type === 'SPLIT_WINDOWS_RESULT' || data.type === 'DUAL_TABS_RESULT') {
+        setExtensionReady(true);
+        if (data.ok && data.detail) {
+          appendUiLog(data.detail, 'info');
+        } else if (!data.ok && data.error) {
+          appendUiLog(`扩展分屏失败: ${data.error}`, 'warn');
+        }
       }
     };
     window.addEventListener('message', onMessage);
@@ -926,8 +933,11 @@ export function App() {
     async (url: string) => {
       if (!url) return;
       setSyncStatusText('正在同步到 X 窗口...');
-      if (extensionReady) {
-        window.postMessage({ source: 'x_console_page', type: 'NAVIGATE_X', url }, '*');
+      const hasExtension =
+        extensionReady ||
+        (typeof document !== 'undefined' && document.documentElement.dataset.xSplitExtension === '1');
+      if (hasExtension) {
+        window.postMessage({ source: 'x_console_page', type: 'NAVIGATE_X', url, autoTriggered: true }, '*');
         setSyncStatusText('已同步至扩展 X 标签');
         window.setTimeout(() => setSyncStatusText(''), 2000);
         return;
@@ -940,6 +950,72 @@ export function App() {
       } finally {
         window.setTimeout(() => setSyncStatusText(''), 2000);
       }
+    },
+    [extensionReady],
+  );
+
+  const openInRightXWindow = useCallback(
+    (url: string) => {
+      const cleaned = (url || '').trim();
+      if (!/^https?:\/\//i.test(cleaned)) return;
+      const hasExtension =
+        extensionReady ||
+        (typeof document !== 'undefined' && document.documentElement.dataset.xSplitExtension === '1');
+
+      if (!hasExtension) {
+        void consoleApi.navigateXBrowser(cleaned).catch(() => {});
+        openExternalSafe(cleaned);
+        return;
+      }
+
+      const requestId = `nav_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      let settled = false;
+      let timerId = 0;
+
+      const cleanup = () => {
+        window.removeEventListener('message', onNavResult);
+        if (timerId) window.clearTimeout(timerId);
+      };
+
+      const onNavResult = (event: MessageEvent) => {
+        const data = event.data;
+        if (
+          !data ||
+          data.source !== 'x_split_bridge' ||
+          data.type !== 'NAVIGATE_RESULT' ||
+          data.requestId !== requestId
+        ) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        if (data.ok) {
+          setSyncStatusText(data.created ? '已在右侧打开 X 页面' : '已在右侧分屏 X 页面打开搜索');
+          window.setTimeout(() => setSyncStatusText(''), 2200);
+        } else {
+          openExternalSafe(cleaned);
+        }
+      };
+
+      window.addEventListener('message', onNavResult);
+      timerId = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        openExternalSafe(cleaned);
+      }, 2500);
+
+      setSyncStatusText('正在在右侧 X 页面打开...');
+      window.postMessage(
+        {
+          source: 'x_console_page',
+          type: 'NAVIGATE_X',
+          url: cleaned,
+          autoTriggered: false,
+          requestId,
+        },
+        '*',
+      );
     },
     [extensionReady],
   );
@@ -966,13 +1042,24 @@ export function App() {
       // ignore
     }
     const targetUrl = buildSearchUrl(searchForm) || 'https://x.com/explore';
-    if (extensionReady) {
+    const hasExtension =
+      extensionReady ||
+      (typeof document !== 'undefined' && document.documentElement.dataset.xSplitExtension === '1');
+    if (hasExtension) {
+      const scr = window.screen as Screen & { availLeft?: number; availTop?: number };
       window.postMessage(
         {
           source: 'x_console_page',
           type: mode === 'split_windows' ? 'SPLIT_WINDOWS' : 'DUAL_TABS',
+          url: targetUrl,
           xUrl: targetUrl,
           consoleUrl: window.location.href,
+          screenBounds: {
+            availLeft: typeof scr.availLeft === 'number' ? scr.availLeft : 0,
+            availTop: typeof scr.availTop === 'number' ? scr.availTop : 0,
+            availWidth: scr.availWidth,
+            availHeight: scr.availHeight,
+          },
         },
         '*',
       );
@@ -992,7 +1079,10 @@ export function App() {
   };
 
   const handleSyncTokenNow = async () => {
-    if (extensionReady) {
+    const hasExtension =
+      extensionReady ||
+      (typeof document !== 'undefined' && document.documentElement.dataset.xSplitExtension === '1');
+    if (hasExtension) {
       window.postMessage({ source: 'x_console_page', type: 'SYNC_TOKEN' }, '*');
       appendUiLog('已向 Chrome 扩展请求同步最新 X 登录 auth_token...', 'info');
       return;
@@ -1333,7 +1423,7 @@ export function App() {
                 searchTab: entry.tab || 'live',
               }))
             }
-            onOpenSearchInX={(url) => openExternalSafe(url)}
+            onOpenSearchInX={openInRightXWindow}
             onCopySearchUrl={handleCopySearchUrl}
             syncStatusText={syncStatusText}
             linksForm={linksForm}
