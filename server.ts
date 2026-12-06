@@ -144,6 +144,7 @@ function isPrivateOrLoopbackIp(rawIp: string): boolean {
 
 async function assertSafeGrokApiBase(rawBase: string): Promise<string> {
   const val = normalizeGrokApiBaseSync(rawBase);
+  if (!val) return '';
   const parsed = new URL(val);
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
   if (net.isIP(host)) {
@@ -170,7 +171,7 @@ async function assertSafeGrokApiBase(rawBase: string): Promise<string> {
 
 function normalizeGrokApiBaseSync(rawBase: string): string {
   let val = String(rawBase || '').trim();
-  if (!val) return DEFAULT_GROK_API_BASE;
+  if (!val) return '';
   if (val.startsWith('-')) {
     throw new Error('API 地址格式无效');
   }
@@ -181,7 +182,7 @@ function normalizeGrokApiBaseSync(rawBase: string): string {
   try {
     parsed = new URL(val);
   } catch {
-    throw new Error('API 地址格式无效，示例：https://fuelapi.top/v1');
+    throw new Error('API 地址格式无效，示例：https://api.example.com/v1');
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('API 地址仅支持 http:// 或 https:// 协议');
@@ -202,12 +203,12 @@ function normalizeGrokApiBaseSync(rawBase: string): string {
     throw new Error('API 地址不支持内网、本机回环或元数据地址');
   }
   const cleaned = val.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
-  return cleaned || DEFAULT_GROK_API_BASE;
+  return cleaned;
 }
 
 function normalizeGrokModel(rawModel: string): string {
   const val = String(rawModel || '').trim();
-  if (!val) return DEFAULT_GROK_MODEL;
+  if (!val) return '';
   if (/\s/.test(val) || val.length > 120) {
     throw new Error('模型名称格式无效');
   }
@@ -219,26 +220,26 @@ function loadLocalUserSettings(): UserSettings {
     auth_token: '',
     proxy: '',
     proxy_mode: 'auto',
-    grok_api_base: DEFAULT_GROK_API_BASE,
+    grok_api_base: '',
     grok_api_key: '',
-    grok_model: DEFAULT_GROK_MODEL,
+    grok_model: '',
     grok_use_proxy: false,
   };
   if (!IS_CLOUD_SANDBOX && fs.existsSync(SETTINGS_FILE)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8')) as Partial<UserSettings>;
       const rawMode = String(parsed.proxy_mode || '').trim().toLowerCase();
-      let apiBase = DEFAULT_GROK_API_BASE;
+      let apiBase = '';
       try {
         apiBase = normalizeGrokApiBaseSync(String(parsed.grok_api_base || ''));
       } catch {
-        apiBase = DEFAULT_GROK_API_BASE;
+        apiBase = '';
       }
-      let model = DEFAULT_GROK_MODEL;
+      let model = '';
       try {
         model = normalizeGrokModel(String(parsed.grok_model || ''));
       } catch {
-        model = DEFAULT_GROK_MODEL;
+        model = '';
       }
       return {
         auth_token: String(parsed.auth_token || '').trim(),
@@ -259,17 +260,17 @@ function loadLocalUserSettings(): UserSettings {
 function saveLocalUserSettings(next: UserSettings): void {
   if (IS_CLOUD_SANDBOX) return;
   try {
-    let apiBase = DEFAULT_GROK_API_BASE;
+    let apiBase = '';
     try {
       apiBase = normalizeGrokApiBaseSync(next.grok_api_base);
     } catch {
-      apiBase = DEFAULT_GROK_API_BASE;
+      apiBase = '';
     }
-    let model = DEFAULT_GROK_MODEL;
+    let model = '';
     try {
       model = normalizeGrokModel(next.grok_model);
     } catch {
-      model = DEFAULT_GROK_MODEL;
+      model = '';
     }
     const payload: UserSettings = {
       auth_token: String(next.auth_token || '').trim(),
@@ -287,16 +288,16 @@ function saveLocalUserSettings(next: UserSettings): void {
 }
 
 function getEffectiveGrokConfig() {
-  let apiBase = DEFAULT_GROK_API_BASE;
+  let apiBase = '';
   try {
     apiBase = normalizeGrokApiBaseSync(userSettings.grok_api_base);
   } catch {
-    apiBase = DEFAULT_GROK_API_BASE;
+    apiBase = '';
   }
   const savedKey = String(userSettings.grok_api_key || '').trim();
   const envKey = String(process.env.GROK_API_KEY || '').trim();
   const apiKey = savedKey || envKey;
-  const model = String(userSettings.grok_model || '').trim() || DEFAULT_GROK_MODEL;
+  const model = String(userSettings.grok_model || '').trim();
   const useProxy = Boolean(userSettings.grok_use_proxy);
   return { apiBase, apiKey, model, useProxy };
 }
@@ -1057,6 +1058,24 @@ function buildSimulatedSteps(
 
 async function createServer() {
   const app = express();
+  const allowedExtOriginRe =
+    /^(?:chrome-extension:\/\/[a-z0-9]+|edge-extension:\/\/[a-z0-9]+|https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?|https:\/\/[a-z0-9.-]+\.run\.app)$/i;
+  app.use((req, res, next) => {
+    const origin = String(req.headers.origin || '');
+    if (origin && allowedExtOriginRe.test(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    }
+    if (req.method === 'OPTIONS' && req.path.startsWith('/api/')) {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -1253,10 +1272,11 @@ async function createServer() {
         req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : grokCfg.useProxy;
 
       const apiProbeProxy = grokUseProxy ? proxyUrl : '';
-      const [xProbe, apiProbe] = await Promise.all([
-        probeEndpointStatus('https://x.com', proxyUrl, 5500),
-        probeEndpointStatus(`${grokBase}/models`, apiProbeProxy, 5500),
-      ]);
+      const xProbePromise = probeEndpointStatus('https://x.com', proxyUrl, 5500);
+      const apiProbePromise = grokBase
+        ? probeEndpointStatus(`${grokBase}/models`, apiProbeProxy, 5500)
+        : Promise.resolve({ reachable: false, status: 0, latencyMs: 0, error: '未配置 API 地址' });
+      const [xProbe, apiProbe] = await Promise.all([xProbePromise, apiProbePromise]);
 
       const tokenStatus = !tokenVal
         ? '未填写 auth_token'
@@ -1275,9 +1295,11 @@ async function createServer() {
           : `X 连接失败 (${xProbe.error || `HTTP ${xProbe.status || '超时'}`})`,
       );
       parts.push(
-        apiProbe.reachable
-          ? `翻译 API (${apiModeLabel}) 可达 (${apiProbe.latencyMs}ms)`
-          : `翻译 API (${apiModeLabel}) 不可达 (${apiProbe.error || `HTTP ${apiProbe.status || '超时'}`})`,
+        !grokBase
+          ? '未配置翻译 API 地址'
+          : apiProbe.reachable
+            ? `翻译 API (${apiModeLabel}) 可达 (${apiProbe.latencyMs}ms)`
+            : `翻译 API (${apiModeLabel}) 不可达 (${apiProbe.error || `HTTP ${apiProbe.status || '超时'}`})`,
       );
       parts.push(tokenStatus);
 
@@ -1853,8 +1875,14 @@ async function createServer() {
     proxyUrl: string,
   ): Promise<Partial<Record<TranslateLangCode, string[]>>> {
     const cfg = getEffectiveGrokConfig();
+    if (!cfg.apiBase) {
+      throw new GrokApiKeyMissingError('尚未配置翻译 API 地址，请先打开 X 页面「Token 与代理」填写 Base URL 后再试。');
+    }
     if (!cfg.apiKey) {
-      throw new GrokApiKeyMissingError('尚未配置 Grok API Key，请先点击右上角「设置」填写 API Key 后再试。');
+      throw new GrokApiKeyMissingError('尚未配置翻译 API Key，请先打开 X 页面「Token 与代理」填写 API Key 后再试。');
+    }
+    if (!cfg.model) {
+      throw new GrokApiKeyMissingError('尚未选择或填写翻译模型名称，请先打开 X 页面「Token 与代理」选择模型后再试。');
     }
 
     const apiBase = await assertSafeGrokApiBase(cfg.apiBase);

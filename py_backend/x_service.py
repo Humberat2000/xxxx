@@ -337,17 +337,21 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
         proxy_url = config.normalize_proxy_url(str(raw_proxy or ""))
         token_val = str(body.get("auth_token") if "auth_token" in body else config.user_settings.get("auth_token", "")).strip()
         grok_cfg = config.get_effective_grok_config()
-        grok_base = str(body.get("grok_api_base") or grok_cfg.get("api_base") or config.DEFAULT_GROK_API_BASE).strip()
-        grok_base = config.normalize_grok_api_base(grok_base)
+        raw_grok_base = body["grok_api_base"] if "grok_api_base" in body else grok_cfg.get("api_base", "")
+        grok_base = config.normalize_grok_api_base(str(raw_grok_base or "").strip())
         grok_use_proxy = bool(body.get("grok_use_proxy")) if "grok_use_proxy" in body else bool(grok_cfg.get("use_proxy", False))
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
     api_probe_proxy = proxy_url if grok_use_proxy else ""
-    x_probe, api_probe = await asyncio.gather(
-        asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5),
-        asyncio.to_thread(probe_http_endpoint_sync, f"{grok_base}/models", api_probe_proxy, 5.5),
-    )
+    if grok_base:
+        x_probe, api_probe = await asyncio.gather(
+            asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5),
+            asyncio.to_thread(probe_http_endpoint_sync, f"{grok_base}/models", api_probe_proxy, 5.5),
+        )
+    else:
+        x_probe = await asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5)
+        api_probe = {"reachable": False, "status": 0, "latency_ms": 0, "error": "未配置 API 地址"}
 
     if not token_val:
         token_status = "未填写 auth_token"
@@ -360,9 +364,18 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
 
     ok = bool(x_probe["reachable"] or api_probe["reachable"])
     api_mode_label = "代理" if api_probe_proxy else "直连"
+    api_summary = (
+        "未配置翻译 API 地址"
+        if not grok_base
+        else (
+            f"翻译 API ({api_mode_label}) 可达 ({api_probe['latency_ms']}ms)"
+            if api_probe["reachable"]
+            else f"翻译 API ({api_mode_label}) 不可达 ({api_probe['error'] or '超时'})"
+        )
+    )
     parts = [
         f"X 连通正常 ({x_probe['latency_ms']}ms)" if x_probe["reachable"] else f"X 连接失败 ({x_probe['error'] or '超时'})",
-        f"翻译 API ({api_mode_label}) 可达 ({api_probe['latency_ms']}ms)" if api_probe["reachable"] else f"翻译 API ({api_mode_label}) 不可达 ({api_probe['error'] or '超时'})",
+        api_summary,
         token_status,
     ]
     return {

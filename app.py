@@ -1,5 +1,6 @@
 import mimetypes
 import os
+import re
 import subprocess
 import sys
 
@@ -9,7 +10,7 @@ mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("image/svg+xml", ".svg")
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
@@ -49,6 +50,30 @@ from py_backend.x_service import (
 )
 
 app = FastAPI(title="X & Telegram 媒体下载控制台")
+
+_ALLOWED_ORIGIN_RE = re.compile(
+    r"^(?:chrome-extension://[a-z0-9]+|edge-extension://[a-z0-9]+|https?://(?:127\.0\.0\.1|localhost)(?::\d+)?|https://[a-z0-9.-]+\.run\.app)$",
+    re.I,
+)
+
+
+@app.middleware("http")
+async def extension_cors_middleware(request: Request, call_next):
+    origin = request.headers.get("origin", "")
+    allowed = bool(origin and _ALLOWED_ORIGIN_RE.match(origin))
+    if request.method == "OPTIONS" and request.url.path.startswith("/api/"):
+        resp = Response(status_code=204)
+    else:
+        resp = await call_next(request)
+    if allowed:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Vary"] = "Origin"
+        resp.headers["Access-Control-Allow-Credentials"] = "true"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+        resp.headers["Access-Control-Allow-Private-Network"] = "true"
+    return resp
+
 
 app.mount(
     "/assets",

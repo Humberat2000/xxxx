@@ -95,12 +95,17 @@ async function ensureLexiconCacheLoadedFromStorage() {
 }
 
 async function resolveConsoleOriginCandidates() {
-  var candidates = [];
+  var localCandidates = [];
+  var remoteCandidates = [];
   var seen = {};
   var pushUnique = function (org) {
     if (!org || seen[org]) return;
     seen[org] = true;
-    candidates.push(org);
+    if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(org)) {
+      localCandidates.push(org);
+    } else {
+      remoteCandidates.push(org);
+    }
   };
 
   if (activeConsoleOrigin) pushUnique(activeConsoleOrigin);
@@ -124,17 +129,35 @@ async function resolveConsoleOriginCandidates() {
   } catch (e) {}
 
   pushUnique('http://127.0.0.1:8765');
+  pushUnique('http://localhost:8765');
   pushUnique('http://127.0.0.1:3000');
-  return candidates;
+  pushUnique('http://localhost:3000');
+
+  // Prefer local origins first so an inactive or IAP-gated cloud preview URL doesn't shadow localhost.
+  return localCandidates.concat(remoteCandidates);
 }
 
 async function fetchJsonWithOriginFallback(path, fetchOptions) {
   var origins = await resolveConsoleOriginCandidates();
-  var lastErr = null;
+  var lastNonNetErr = null;
+  var failedOrigins = [];
   for (var i = 0; i < origins.length; i++) {
     var origin = origins[i];
     try {
-      var resp = await fetch(origin + path, fetchOptions);
+      var reqOpts = Object.assign({ cache: 'no-store' }, fetchOptions || {});
+      if (/\.run\.app$/i.test(origin)) {
+        reqOpts.credentials = 'include';
+      }
+      var resp = await fetch(origin + path, reqOpts);
+      var ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.includes('application/json')) {
+        var snippet = '';
+        try {
+          snippet = (await resp.text()).replace(/\s+/g, ' ').trim().slice(0, 120);
+        } catch (e) {}
+        failedOrigins.push(origin + ' (非JSON响应 HTTP ' + resp.status + (snippet ? ': ' + snippet.slice(0, 40) : '') + ')');
+        continue;
+      }
       if (!resp.ok) {
         var errBody = null;
         try {
@@ -142,19 +165,27 @@ async function fetchJsonWithOriginFallback(path, fetchOptions) {
         } catch (e) {}
         var errMsg = (errBody && errBody.detail) || 'HTTP ' + resp.status;
         if (resp.status === 404 && origins.length > 1) {
-          lastErr = new Error(errMsg);
+          failedOrigins.push(origin + ' (404)');
           continue;
         }
-        throw new Error(errMsg);
+        lastNonNetErr = new Error(errMsg);
+        throw lastNonNetErr;
       }
       var data = await resp.json();
       setActiveConsoleOrigin(origin);
       return { origin: origin, data: data };
     } catch (err) {
-      lastErr = err;
+      if (lastNonNetErr && err === lastNonNetErr) {
+        throw err;
+      }
+      var msg = err && err.message ? err.message : String(err);
+      failedOrigins.push(origin + ' (' + msg + ')');
     }
   }
-  throw lastErr || new Error('未能连接本地控制台服务，请确认控制台已启动');
+  throw new Error(
+    '无法连接本地控制台服务（请确认已双击「启动.bat」或运行 npm run dev，且在 chrome://extensions 重新加载了最新扩展）。已尝试：' +
+      failedOrigins.slice(0, 3).join('；')
+  );
 }
 
 async function refreshLexiconCacheFromBackend() {
@@ -394,13 +425,13 @@ async function syncTokenToBackend(originUrl, force) {
   }
 
   try {
-    var resp = await fetch(origin + '/api/x-browser/extension-token', {
+    var res = await fetchJsonWithOriginFallback('/api/x-browser/extension-token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ auth_token: token }),
     });
-    if (!resp.ok) {
-      throw new Error('HTTP ' + resp.status);
+    if (!res || !res.data || res.data.ok === false) {
+      throw new Error('同步失败');
     }
     lastPushedToken = token;
     lastSyncAt = formatNowTime();

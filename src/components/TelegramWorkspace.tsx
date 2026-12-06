@@ -172,17 +172,17 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
       {form.sourceMode === 'dialog' ? (
         <div className="space-y-3">
           {!tgStatus.isAuthorized ? (
-            <div className="rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs font-semibold text-sky-900 dark:text-sky-200">
-                需要先登录 Telegram 账号才能拉取已加入的群组与分组文件夹
+            <div className="rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-sky-900 dark:text-sky-200">
+                尚未登录 Telegram 账号，请点击上方 <strong className="font-semibold">TG 登录</strong> 后自动同步已加入的群组与分组文件夹。
               </p>
               <button
                 type="button"
                 onClick={onOpenTgLogin}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer shrink-0"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>立即登录 Telegram</span>
+                <span>打开登录窗口</span>
               </button>
             </div>
           ) : (

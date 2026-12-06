@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Eye, EyeOff, Globe, KeyRound, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { consoleApi, formatApiError } from '../../api/client';
+import { ModelCombobox } from './ModelCombobox';
 
 interface SettingsModalProps {
   open: boolean;
@@ -8,21 +9,18 @@ interface SettingsModalProps {
   onSaved: () => void;
 }
 
-const DEFAULT_GROK_API_BASE = 'https://fuelapi.top/v1';
-const DEFAULT_GROK_MODEL = 'grok-4.5';
-
 export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onSaved }) => {
   const [authToken, setAuthToken] = useState('');
   const [proxy, setProxy] = useState('');
   const [proxyMode, setProxyMode] = useState<'auto' | 'manual'>('auto');
   const [showToken, setShowToken] = useState(false);
 
-  const [grokApiBase, setGrokApiBase] = useState(DEFAULT_GROK_API_BASE);
+  const [grokApiBase, setGrokApiBase] = useState('');
   const [grokApiKeyInput, setGrokApiKeyInput] = useState('');
   const [hasGrokApiKey, setHasGrokApiKey] = useState(false);
   const [grokApiKeyMasked, setGrokApiKeyMasked] = useState('');
   const [clearGrokKey, setClearGrokKey] = useState(false);
-  const [grokModel, setGrokModel] = useState(DEFAULT_GROK_MODEL);
+  const [grokModel, setGrokModel] = useState('');
   const [grokUseProxy, setGrokUseProxy] = useState(false);
   const [showGrokKey, setShowGrokKey] = useState(false);
 
@@ -43,8 +41,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
         setAuthToken(data.auth_token || '');
         setProxy(data.proxy || '');
         setProxyMode(data.proxy_mode === 'manual' ? 'manual' : 'auto');
-        setGrokApiBase(data.grok_api_base || DEFAULT_GROK_API_BASE);
-        setGrokModel(data.grok_model || DEFAULT_GROK_MODEL);
+        setGrokApiBase(data.grok_api_base || '');
+        setGrokModel(data.grok_model || '');
         setGrokUseProxy(Boolean(data.grok_use_proxy));
         setHasGrokApiKey(Boolean(data.has_grok_api_key));
         setGrokApiKeyMasked(data.grok_api_key_masked || '');
@@ -79,7 +77,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
       const res = await consoleApi.testProxy({
         proxy: proxy.trim(),
         auth_token: authToken.trim(),
-        grok_api_base: grokApiBase.trim() || DEFAULT_GROK_API_BASE,
+        grok_api_base: grokApiBase.trim(),
         grok_use_proxy: grokUseProxy,
       });
       setFeedback({
@@ -102,10 +100,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
         auth_token: authToken.trim(),
         proxy: proxy.trim(),
         proxy_mode: proxyMode,
-        grok_api_base: grokApiBase.trim() || DEFAULT_GROK_API_BASE,
+        grok_api_base: grokApiBase.trim(),
         grok_api_key: grokApiKeyInput.trim() || undefined,
         clear_grok_api_key: clearGrokKey && !grokApiKeyInput.trim(),
-        grok_model: grokModel.trim() || DEFAULT_GROK_MODEL,
+        grok_model: grokModel.trim(),
         grok_use_proxy: grokUseProxy,
       });
       setHasGrokApiKey(Boolean(res.has_grok_api_key));
@@ -238,7 +236,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                 <div className="flex items-center justify-between gap-2">
                   <div className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
                     <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                    <span>词库补全翻译 API（Grok / OpenAI 兼容）</span>
+                    <span>词库补全翻译 API（多模型通用）</span>
                   </div>
                   {hasGrokApiKey && !clearGrokKey && (
                     <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
@@ -256,7 +254,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                     type="text"
                     value={grokApiBase}
                     onChange={(e) => setGrokApiBase(e.target.value)}
-                    placeholder={DEFAULT_GROK_API_BASE}
+                    placeholder="输入兼容 OpenAI 格式的接口地址，例如 https://api.example.com/v1"
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                   />
                 </div>
@@ -293,7 +291,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                           ? '已标记清除，保存后生效；可在此重新输入新 Key'
                           : hasGrokApiKey
                             ? `已保存 (${grokApiKeyMasked})，留空则保持不变`
-                            : '填写中转站或 xAI API Key（sk-...）'
+                            : '请输入 API Key'
                       }
                       className="w-full pr-9 pl-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                     />
@@ -308,18 +306,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                <div className="space-y-2.5">
                   <div>
-                    <label htmlFor="cfg-grok-model" className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                      模型名称
-                    </label>
-                    <input
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label htmlFor="cfg-grok-model" className="block font-semibold text-slate-700 dark:text-slate-200">
+                        模型名称
+                      </label>
+                      <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                        支持直接下拉选择或输入关键字筛选
+                      </span>
+                    </div>
+                    <ModelCombobox
                       id="cfg-grok-model"
-                      type="text"
                       value={grokModel}
-                      onChange={(e) => setGrokModel(e.target.value)}
-                      placeholder={DEFAULT_GROK_MODEL}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                      onChange={setGrokModel}
+                      placeholder="请选择或输入模型名称"
                     />
                   </div>
                   <label className="inline-flex items-center gap-2 py-2 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 cursor-pointer select-none">
@@ -335,7 +336,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                 </div>
 
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  默认关闭「API 请求走代理」（国内中转站优先直连，失败再尝试系统代理）；未配置 Key 时仅拦截新增翻译，不影响已有词库检索。
+                  默认关闭「API 请求走代理」（优先直连，失败再尝试系统代理）；未配置 Key 时仅拦截新增翻译，不影响已有词库检索。
                 </p>
               </div>
 

@@ -33,7 +33,14 @@ if %errorlevel%==0 (
   )
 
   echo [3/4] 正在检查前端构建文件...
+  set "NEED_BUILD=0"
   if not exist "%~dp0dist\index.html" (
+    set "NEED_BUILD=1"
+  ) else (
+    powershell -NoProfile -Command "$dist = (Get-Item '%~dp0dist\index.html').LastWriteTimeUtc; $newer = Get-ChildItem -Path '%~dp0src','%~dp0index.html','%~dp0package.json' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $dist } | Select-Object -First 1; if ($newer) { exit 10 }" >nul 2>&1
+    if !errorlevel!==10 set "NEED_BUILD=1"
+  )
+  if "!NEED_BUILD!"=="1" (
     where npm >nul 2>&1
     if !errorlevel!==0 (
       if not exist "%~dp0node_modules" (
@@ -45,14 +52,14 @@ if %errorlevel%==0 (
           exit /b 1
         )
       )
-      echo [首次运行] 正在构建前端页面 ^(npm run build^)...
+      echo [构建] 检测到前端需要构建或源码已更新，正在执行 npm run build...
       call npm run build
       if not !errorlevel!==0 (
         echo [错误] 前端构建失败，请检查上方报错信息。
         pause
         exit /b 1
       )
-    ) else (
+    ) else if not exist "%~dp0dist\index.html" (
       echo [错误] 缺少前端构建目录 dist\index.html，且未检测到 Node.js / npm，无法自动构建。
       echo 请先安装 Node.js ^(LTS^) 后再次双击启动，或先在有 Node.js 的电脑运行 npm run build 后复制 dist 目录过来。
       pause

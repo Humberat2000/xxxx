@@ -1770,15 +1770,8 @@ export function App() {
       <Header
         activePlatform={activePlatform}
         onSwitchPlatform={(p) => setActivePlatform(p)}
-        onOpenSettings={() => setSettingsModalOpen(true)}
-        onUpdateCore={handleUpdateCore}
-        onOpenTgLogin={() => setTgAuthOpen(true)}
         darkMode={darkMode}
         onToggleTheme={() => setDarkMode((d) => !d)}
-        tgStatus={tgStatus}
-        hasToken={health.has_token}
-        hasProxy={health.has_proxy}
-        isTaskRunning={taskStatus.status === 'running'}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
@@ -1791,9 +1784,11 @@ export function App() {
           extensionReady={extensionReady}
           extensionBridgeInfo={extensionBridgeInfo}
           xBrowserMode={xBrowserMode}
+          isTaskRunning={taskStatus.status === 'running'}
           onChangeXBrowserMode={setXBrowserMode}
           onLaunchXBrowser={handleLaunchXBrowser}
           onSyncTokenNow={handleSyncTokenNow}
+          onUpdateCore={handleUpdateCore}
           onOpenExtensionGuide={() => setExtGuideOpen(true)}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onOpenTgLogin={() => setTgAuthOpen(true)}

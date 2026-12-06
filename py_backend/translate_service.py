@@ -411,11 +411,15 @@ def _translate_batch_with_grok_sync(
     cfg = grok_cfg or get_effective_grok_config()
     api_base = str(cfg.get("api_base") or "").strip().rstrip("/")
     api_key = str(cfg.get("api_key") or "").strip()
-    model = str(cfg.get("model") or "grok-4.5").strip() or "grok-4.5"
+    model = str(cfg.get("model") or "").strip()
     use_proxy = bool(cfg.get("use_proxy", False))
 
+    if not api_base:
+        raise GrokApiKeyMissingError("尚未配置翻译 API 地址，请先打开 X 页面「Token 与代理」填写 Base URL 后再试。")
     if not api_key:
-        raise GrokApiKeyMissingError("尚未配置 Grok API Key，请先点击右上角「设置」填写 API Key 后再试。")
+        raise GrokApiKeyMissingError("尚未配置翻译 API Key，请先打开 X 页面「Token 与代理」填写 API Key 后再试。")
+    if not model:
+        raise GrokApiKeyMissingError("尚未选择或填写翻译模型名称，请先打开 X 页面「Token 与代理」选择模型后再试。")
 
     endpoint = f"{api_base}/chat/completions"
     user_prompt = f"源词: {word} | 源语言: {source_lang} | 目标语言: {', '.join(target_langs)}"

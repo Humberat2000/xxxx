@@ -106,26 +106,26 @@ def _is_disallowed_api_host(hostname: str) -> bool:
 def normalize_grok_api_base(raw_base: str) -> str:
     val = (raw_base or "").strip()
     if not val:
-        return DEFAULT_GROK_API_BASE
+        return ""
     if val.startswith("-"):
         raise ValueError("API 地址格式无效")
     if "://" not in val:
         val = f"https://{val}"
     parsed = urlparse(val)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("API 地址仅支持 http:// 或 https:// 协议，示例：https://fuelapi.top/v1")
+        raise ValueError("API 地址仅支持 http:// 或 https:// 协议，示例：https://api.example.com/v1")
     if parsed.username or parsed.password:
         raise ValueError("API 地址中请勿包含用户名或密码")
     if _is_disallowed_api_host(parsed.hostname):
         raise ValueError("API 地址不支持内网、本机回环或元数据地址")
     cleaned = re.sub(r"/chat/completions$", "", val.rstrip("/"), flags=re.I)
-    return cleaned or DEFAULT_GROK_API_BASE
+    return cleaned
 
 
 def normalize_grok_model(raw_model: str) -> str:
     val = str(raw_model or "").strip()
     if not val:
-        return DEFAULT_GROK_MODEL
+        return ""
     if any(ch.isspace() for ch in val) or len(val) > 120:
         raise ValueError("模型名称格式无效")
     return val
@@ -136,9 +136,9 @@ def load_user_settings() -> Dict[str, Any]:
         "auth_token": "",
         "proxy": "",
         "proxy_mode": "auto",
-        "grok_api_base": DEFAULT_GROK_API_BASE,
+        "grok_api_base": "",
         "grok_api_key": "",
-        "grok_model": DEFAULT_GROK_MODEL,
+        "grok_model": "",
         "grok_use_proxy": False,
     }
     if SETTINGS_PATH.exists():
@@ -150,11 +150,11 @@ def load_user_settings() -> Dict[str, Any]:
                 try:
                     api_base = normalize_grok_api_base(str(data.get("grok_api_base") or ""))
                 except Exception:
-                    api_base = DEFAULT_GROK_API_BASE
+                    api_base = ""
                 try:
                     model_name = normalize_grok_model(str(data.get("grok_model") or ""))
                 except Exception:
-                    model_name = DEFAULT_GROK_MODEL
+                    model_name = ""
                 return {
                     "auth_token": str(data.get("auth_token") or "").strip(),
                     "proxy": str(data.get("proxy") or "").strip(),
@@ -173,11 +173,11 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
     try:
         api_base = normalize_grok_api_base(str(settings.get("grok_api_base") or ""))
     except Exception:
-        api_base = DEFAULT_GROK_API_BASE
+        api_base = ""
     try:
         model_name = normalize_grok_model(str(settings.get("grok_model") or ""))
     except Exception:
-        model_name = DEFAULT_GROK_MODEL
+        model_name = ""
     payload = {
         "auth_token": str(settings.get("auth_token") or "").strip(),
         "proxy": str(settings.get("proxy") or "").strip(),
@@ -195,11 +195,11 @@ def get_effective_grok_config() -> Dict[str, Any]:
     try:
         api_base = normalize_grok_api_base(raw_base)
     except Exception:
-        api_base = DEFAULT_GROK_API_BASE
+        api_base = ""
     saved_key = str(user_settings.get("grok_api_key") or "").strip()
     env_key = str(os.environ.get("GROK_API_KEY") or "").strip()
     api_key = saved_key or env_key
-    model = str(user_settings.get("grok_model") or "").strip() or DEFAULT_GROK_MODEL
+    model = str(user_settings.get("grok_model") or "").strip()
     use_proxy = bool(user_settings.get("grok_use_proxy", False))
     return {
         "api_base": api_base,

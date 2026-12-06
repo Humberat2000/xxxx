@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   AlertTriangle,
-  CheckCircle2,
   Columns2,
   FolderTree,
   Globe,
@@ -11,7 +10,9 @@ import {
   Puzzle,
   RefreshCw,
   Send,
+  Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Terminal,
 } from 'lucide-react';
 import type { HealthData, Platform, TgStatus, XBrowserMode } from '../types/console';
@@ -30,9 +31,11 @@ interface EnvironmentHealthBarProps {
     needsReload: boolean;
   };
   xBrowserMode: XBrowserMode;
+  isTaskRunning: boolean;
   onChangeXBrowserMode: (mode: XBrowserMode) => void;
   onLaunchXBrowser: (mode: XBrowserMode) => void;
   onSyncTokenNow: () => void;
+  onUpdateCore: () => void;
   onOpenExtensionGuide: () => void;
   onOpenSettings: () => void;
   onOpenTgLogin: () => void;
@@ -48,14 +51,26 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
   backendAvailable,
   extensionReady,
   extensionBridgeInfo,
+  isTaskRunning,
   onLaunchXBrowser,
   onSyncTokenNow,
+  onUpdateCore,
   onOpenExtensionGuide,
   onOpenSettings,
   onOpenTgLogin,
   onRefreshTgDialogs,
   onLogoutTg,
 }) => {
+  const extStatusText = extensionBridgeInfo?.needsReload
+    ? '需刷新页面 (F5)'
+    : extensionReady
+      ? extensionBridgeInfo?.inSplitView
+        ? '已连接 · 拆分视图'
+        : extensionBridgeInfo?.hasXTab
+          ? '已连接 · 已绑定 X'
+          : '已连接'
+      : '未连接';
+
   return (
     <section className="space-y-3">
       {!backendAvailable && (
@@ -74,129 +89,16 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
       )}
 
       {activePlatform === 'x' ? (
-        <div className="space-y-3">
-          {/* 3-card status strip */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-xs flex items-center gap-3">
-              <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                  health.exe_found
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400'
-                }`}
-              >
-                <Terminal className="w-4 h-4" />
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs space-y-3">
+          {/* Header row: title on left, aligned actions on right */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                <SlidersHorizontal className="w-3.5 h-3.5" />
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  gallery-dl 下载核心
-                </div>
-                <div className="text-xs font-semibold truncate mt-0.5">
-                  {health.exe_found ? '已就绪 (本地可执行文件)' : '兼容模式 (可试跑预览)'}
-                </div>
-                {health.exe_path && (
-                  <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate font-mono">
-                    {health.exe_path}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-xs flex items-center gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
-            >
-              <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                  health.has_proxy
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Globe className="w-4 h-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  网络代理配置
-                </div>
-                <div className="text-xs font-semibold truncate mt-0.5">
-                  {health.has_proxy ? health.proxy : '未配置代理 (直连)'}
-                </div>
-                <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                  {health.proxy_mode === 'auto'
-                    ? health.proxy_auto_synced
-                      ? `自动同步${health.proxy_last_sync_at ? ` · ${health.proxy_last_sync_at}` : ''}`
-                      : '自动跟随系统代理'
-                    : '手动指定代理'}
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-xs flex items-center gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
-            >
-              <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                  health.has_token
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
-                }`}
-              >
-                <KeyRound className="w-4 h-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  X 登录凭证 (auth_token)
-                </div>
-                <div className="text-xs font-semibold truncate mt-0.5">
-                  {health.has_token ? '已配置，支持搜索与受限媒体' : '未配置 (部分搜索可能受限)'}
-                </div>
-              </div>
-            </button>
-          </div>
-
-          {/* X Browser Split-Screen & Chrome Extension Bar */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                <Puzzle className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold">X 联动分屏与 Cookie 自动同步</span>
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
-                      extensionBridgeInfo?.needsReload
-                        ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70'
-                        : extensionReady
-                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        extensionBridgeInfo?.needsReload
-                          ? 'bg-amber-500'
-                          : extensionReady
-                            ? 'bg-emerald-500'
-                            : 'bg-slate-400'
-                      }`}
-                    />
-                    {extensionBridgeInfo?.needsReload
-                      ? '扩展刚更新，请刷新当前页面 (F5)'
-                      : extensionReady
-                        ? extensionBridgeInfo?.inSplitView
-                          ? '扩展已连接 · 已绑定右侧拆分视图'
-                          : extensionBridgeInfo?.hasXTab
-                            ? '扩展已连接 · 已发现 X 标签页'
-                            : 'Chrome 扩展桥接已连接'
-                        : '扩展未连接 (可手动或安装扩展)'}
-                  </span>
-                </div>
-              </div>
+              <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">
+                X 环境与快捷控制
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -204,143 +106,201 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
                 id="btn-dual-tabs"
                 type="button"
                 onClick={() => onLaunchXBrowser('dual_tabs')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors cursor-pointer"
               >
                 <Columns2 className="w-3.5 h-3.5" />
                 <span>左右分屏打开 X</span>
               </button>
+
               <button
                 id="btn-sync-token-now"
                 type="button"
                 onClick={onSyncTokenNow}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                 <span>同步 auth_token</span>
               </button>
+
+              <button
+                id="btn-open-settings"
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                title="设置 X auth_token、网络代理与翻译 API"
+              >
+                <Settings className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <span>Token 与代理</span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    health.has_token && health.has_proxy
+                      ? 'bg-emerald-500'
+                      : health.has_token || health.has_proxy
+                        ? 'bg-amber-500'
+                        : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                />
+              </button>
+
+              <button
+                id="btn-update-core"
+                type="button"
+                disabled={isTaskRunning}
+                onClick={onUpdateCore}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-50 transition-colors cursor-pointer"
+                title="更新 gallery-dl 下载内核"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <span>更新内核</span>
+              </button>
+
               <button
                 id="btn-extension-guide"
                 type="button"
                 onClick={onOpenExtensionGuide}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <HelpCircle className="w-3.5 h-3.5" />
-                <span>扩展安装指南</span>
+                <span>安装指南</span>
               </button>
+            </div>
+          </div>
+
+          {/* Evenly balanced 4-column status grid */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div
+              className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 px-3 py-2 flex items-center gap-2.5 min-w-0"
+              title={health.exe_path || 'gallery-dl 下载核心'}
+            >
+              <div
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  health.exe_found
+                    ? 'bg-emerald-100/80 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-sky-100/80 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400'
+                }`}
+              >
+                <Terminal className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">下载内核</div>
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                  {health.exe_found ? '已就绪' : '兼容模式'}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 px-3 py-2 flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  health.has_proxy
+                    ? 'bg-emerald-100/80 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">网络代理</div>
+                <div className="text-xs font-semibold font-mono text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                  {health.has_proxy ? health.proxy : '直连'}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 px-3 py-2 flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  health.has_token
+                    ? 'bg-emerald-100/80 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-amber-100/80 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">X 凭证</div>
+                <div
+                  className={`text-xs font-semibold truncate mt-0.5 ${
+                    health.has_token
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {health.has_token ? '已配置' : '未配置'}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 px-3 py-2 flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  extensionBridgeInfo?.needsReload
+                    ? 'bg-amber-100/80 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400'
+                    : extensionReady
+                      ? 'bg-indigo-100/80 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400'
+                      : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Puzzle className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">Chrome 扩展</div>
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                  {extStatusText}
+                </div>
+              </div>
             </div>
           </div>
         </div>
       ) : (
-        /* Telegram status strip */
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-xs flex items-center gap-3">
-              <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                  tgStatus.isAuthorized
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400'
-                }`}
-              >
-                <Send className="w-4 h-4" />
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <Send className="w-3.5 h-3.5" />
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  Telethon MTProto 连接
-                </div>
-                <div className="text-xs font-semibold truncate mt-0.5">
-                  {tgStatus.isAuthorized ? '已登录授权 (长连接就绪)' : '待登录验证'}
-                </div>
-                {tgStatus.lastError && (
-                  <div className="text-[11px] text-rose-500 truncate">{tgStatus.lastError}</div>
-                )}
-              </div>
+              <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">
+                Telegram 连接与账号
+              </span>
+              {tgStatus.lastError && (
+                <span className="text-[11px] text-rose-500 truncate max-w-[260px]">
+                  {tgStatus.lastError}
+                </span>
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={onOpenTgLogin}
-              className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-xs flex items-center gap-3 hover:border-sky-300 dark:hover:border-sky-700 transition-colors cursor-pointer"
-            >
-              <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                  tgStatus.isAuthorized
-                    ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400'
-                    : 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
-                }`}
-              >
-                {tgStatus.isAuthorized ? (
-                  <CheckCircle2 className="w-4 h-4" />
-                ) : (
-                  <ShieldCheck className="w-4 h-4" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  当前 Telegram 账号
-                </div>
-                <div className="text-xs font-semibold truncate mt-0.5">
-                  {tgStatus.isAuthorized
-                    ? `${tgStatus.user?.firstName || '已登录'}${tgStatus.user?.username ? ` (@${tgStatus.user.username})` : ''}`
-                    : '未登录 — 点击填入 API ID 与手机号'}
-                </div>
-                {tgStatus.phoneMasked && (
-                  <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                    手机号: {tgStatus.phoneMasked}
-                  </div>
-                )}
-              </div>
-            </button>
-
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-xs flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
-                <FolderTree className="w-4 h-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  群组 / 频道 / 分组目录
-                </div>
-                <div className="text-xs font-semibold truncate mt-0.5">
-                  {tgStatus.isAuthorized
-                    ? `${tgStatus.dialogsCount} 个对话 · ${tgFoldersCount} 个自定义文件夹`
-                    : '登录后自动同步全部对话与分组'}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              {health.has_proxy
-                ? `Telegram 代理将自动走：${health.proxy}`
-                : '提示：如网络需代理访问 Telegram，请在右上角“Token 与代理”配置'}
-            </span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
-                id="btn-tg-login-bar"
+                id="btn-open-tg-login"
                 type="button"
                 onClick={onOpenTgLogin}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-700 text-white transition-colors cursor-pointer"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                  tgStatus.isAuthorized
+                    ? 'border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50'
+                    : 'bg-sky-600 hover:bg-sky-700 text-white shadow-xs'
+                }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{tgStatus.isAuthorized ? '查看账号 / 切换' : '登录 Telegram'}</span>
+                <span>{tgStatus.isAuthorized ? '切换 / 查看账号' : 'TG 登录'}</span>
               </button>
+
               <button
                 id="btn-tg-refresh-dialogs"
                 type="button"
                 disabled={!tgStatus.isAuthorized}
                 onClick={onRefreshTgDialogs}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                 <span>刷新对话</span>
               </button>
+
               {tgStatus.isAuthorized && (
                 <button
                   id="btn-tg-logout"
                   type="button"
                   onClick={onLogoutTg}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>退出登录</span>
@@ -348,8 +308,72 @@ export const EnvironmentHealthBar: React.FC<EnvironmentHealthBarProps> = ({
               )}
             </div>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 px-3 py-2 flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  tgStatus.isAuthorized
+                    ? 'bg-emerald-100/80 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-sky-100/80 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400'
+                }`}
+              >
+                <Send className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">当前账号</div>
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                  {tgStatus.isAuthorized
+                    ? `${tgStatus.user?.firstName || '已登录'}${tgStatus.user?.username ? ` (@${tgStatus.user.username})` : ''}`
+                    : '未登录'}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 px-3 py-2 flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                <FolderTree className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">对话目录</div>
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                  {tgStatus.isAuthorized
+                    ? `${tgStatus.dialogsCount} 个对话 · ${tgFoldersCount} 个分组`
+                    : '登录后同步对话与分组'}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 px-3 py-2 flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                    health.has_proxy
+                      ? 'bg-emerald-100/80 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">网络代理</div>
+                  <div className="text-xs font-semibold font-mono text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                    {health.has_proxy ? health.proxy : '直连'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline shrink-0 cursor-pointer"
+              >
+                调整
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>
   );
 };
+
