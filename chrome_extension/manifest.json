@@ -14,7 +14,10 @@
     "http://localhost/*",
     "https://*.run.app/*",
     "https://x.com/*",
-    "https://twitter.com/*"
+    "https://twitter.com/*",
+    "https://fuelapi.top/*",
+    "https://api.x.ai/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"

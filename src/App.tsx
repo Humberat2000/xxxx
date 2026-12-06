@@ -868,12 +868,15 @@ export function App() {
           };
         });
 
+        const warningText =
+          Array.isArray(res.warnings) && res.warnings.length > 0 ? res.warnings.join('；') : '';
+
         const baseOld = translatorsRef.current[target];
         const nextUpdated: TranslatorState = {
           ...baseOld,
           open: forceOpen ? true : baseOld.open,
           loading: false,
-          error: '',
+          error: warningText,
           sourceSummary: extracted.terms.join(' '),
           lastSyncedSourceKey: sourceKey,
           sourceLang: res.source_lang || baseOld.sourceLang,
@@ -899,7 +902,7 @@ export function App() {
             ...old,
             open: forceOpen ? true : old.open,
             loading: false,
-            error: '',
+            error: warningText,
             sourceSummary: extracted.terms.join(' '),
             lastSyncedSourceKey: sourceKey,
             sourceLang: res.source_lang || old.sourceLang,

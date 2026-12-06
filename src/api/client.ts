@@ -59,6 +59,14 @@ export function formatApiError(err: unknown, actionLabel = ''): string {
     return `${prefix}无法连接到控制台服务 (${origin})，请确认服务正在运行中。`;
   }
 
+  if (
+    anyErr.name === 'AbortError' ||
+    msg.includes('This operation was aborted') ||
+    msg.includes('请求超时（超过45秒未响应）')
+  ) {
+    return `${prefix}请求超时（超过45秒未响应），请检查网络或稍后重试`;
+  }
+
   return `${prefix}${msg}`;
 }
 
@@ -90,20 +98,37 @@ export async function apiJson<T = unknown>(url: string, options?: RequestInit): 
 export const consoleApi = {
   getHealth: () => apiJson<HealthData>('/api/health'),
   getSettings: () => apiJson<SettingsData>('/api/settings'),
-  saveSettings: (payload: { auth_token: string; proxy: string; proxy_mode: 'auto' | 'manual' }) =>
-    apiJson<{ ok: boolean; has_token: boolean; has_proxy: boolean; proxy: string; proxy_mode: 'auto' | 'manual' }>(
-      '/api/settings',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      },
-    ),
+  saveSettings: (payload: {
+    auth_token: string;
+    proxy: string;
+    proxy_mode: 'auto' | 'manual';
+    grok_api_base?: string;
+    grok_api_key?: string;
+    clear_grok_api_key?: boolean;
+    grok_model?: string;
+    grok_use_proxy?: boolean;
+  }) =>
+    apiJson<{
+      ok: boolean;
+      has_token: boolean;
+      has_proxy: boolean;
+      proxy: string;
+      proxy_mode: 'auto' | 'manual';
+      grok_api_base?: string;
+      grok_model?: string;
+      grok_use_proxy?: boolean;
+      has_grok_api_key?: boolean;
+      grok_api_key_masked?: string;
+    }>('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   probeSystemProxy: (apply = true) =>
     apiJson<{ enabled: boolean; proxy: string; detail: string; applied?: boolean }>(
       `/api/system-proxy${apply ? '?apply=1' : ''}`,
     ),
-  testProxy: (payload: { proxy: string; auth_token: string }) =>
+  testProxy: (payload: { proxy: string; auth_token: string; grok_api_base?: string; grok_use_proxy?: boolean }) =>
     apiJson<{ ok: boolean; detail?: string; summary?: string }>('/api/test-proxy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -124,6 +149,7 @@ export const consoleApi = {
         keyword_token: string;
         translations: TranslationLangItem[];
       }>;
+      warnings?: string[];
     }>('/api/translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

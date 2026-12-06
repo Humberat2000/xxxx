@@ -41,14 +41,25 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+import dns from 'node:dns/promises';
+import net from 'node:net';
+
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
 const DEFAULT_SIZES = ['orig', '4096x4096', 'large', 'medium'];
+const DEFAULT_GROK_API_BASE = 'https://fuelapi.top/v1';
+const DEFAULT_GROK_MODEL = 'grok-4.5';
+const GROK_API_TIMEOUT_MS = 45000;
+const PROXY_PRECHECK_TIMEOUT_MS = 1200;
 
 interface UserSettings {
   auth_token: string;
   proxy: string;
   proxy_mode: 'auto' | 'manual';
+  grok_api_base: string;
+  grok_api_key: string;
+  grok_model: string;
+  grok_use_proxy: boolean;
 }
 
 interface RunTaskPayload {
@@ -105,35 +116,189 @@ interface RunTaskPayload {
 
 const SETTINGS_FILE = path.resolve(__dirname, 'user_settings.json');
 
+function maskSecretKey(rawKey: string): string {
+  const val = String(rawKey || '').trim();
+  if (!val) return '';
+  if (val.length <= 8) return '•'.repeat(val.length);
+  return `${val.slice(0, 4)}${'•'.repeat(Math.min(12, Math.max(4, val.length - 8)))}${val.slice(-4)}`;
+}
+
+function isPrivateOrLoopbackIp(rawIp: string): boolean {
+  const ip = String(rawIp || '').split('%')[0].trim().toLowerCase();
+  if (!ip) return true;
+  if (ip === '::1' || ip === '::' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) {
+    return true;
+  }
+  const v4Mapped = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+  const parts = v4Mapped.split('.').map((n) => Number(n));
+  if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+async function assertSafeGrokApiBase(rawBase: string): Promise<string> {
+  const val = normalizeGrokApiBaseSync(rawBase);
+  const parsed = new URL(val);
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (net.isIP(host)) {
+    if (isPrivateOrLoopbackIp(host)) {
+      throw new Error('API 地址不支持内网、本机回环或元数据地址');
+    }
+    return val;
+  }
+  try {
+    const records = await dns.lookup(host, { all: true });
+    for (const rec of records) {
+      if (isPrivateOrLoopbackIp(rec.address)) {
+        throw new Error('API 地址解析到内网或保留地址，已拦截');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('已拦截')) {
+      throw err;
+    }
+    // Allow DNS failures here (e.g. proxy-only environments) as long as hostname is valid.
+  }
+  return val;
+}
+
+function normalizeGrokApiBaseSync(rawBase: string): string {
+  let val = String(rawBase || '').trim();
+  if (!val) return DEFAULT_GROK_API_BASE;
+  if (val.startsWith('-')) {
+    throw new Error('API 地址格式无效');
+  }
+  if (!val.includes('://')) {
+    val = `https://${val}`;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(val);
+  } catch {
+    throw new Error('API 地址格式无效，示例：https://fuelapi.top/v1');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('API 地址仅支持 http:// 或 https:// 协议');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('API 地址中请勿包含用户名或密码');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    (net.isIP(host) && isPrivateOrLoopbackIp(host))
+  ) {
+    throw new Error('API 地址不支持内网、本机回环或元数据地址');
+  }
+  const cleaned = val.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+  return cleaned || DEFAULT_GROK_API_BASE;
+}
+
+function normalizeGrokModel(rawModel: string): string {
+  const val = String(rawModel || '').trim();
+  if (!val) return DEFAULT_GROK_MODEL;
+  if (/\s/.test(val) || val.length > 120) {
+    throw new Error('模型名称格式无效');
+  }
+  return val;
+}
+
 function loadLocalUserSettings(): UserSettings {
+  const defaults: UserSettings = {
+    auth_token: '',
+    proxy: '',
+    proxy_mode: 'auto',
+    grok_api_base: DEFAULT_GROK_API_BASE,
+    grok_api_key: '',
+    grok_model: DEFAULT_GROK_MODEL,
+    grok_use_proxy: false,
+  };
   if (!IS_CLOUD_SANDBOX && fs.existsSync(SETTINGS_FILE)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8')) as Partial<UserSettings>;
       const rawMode = String(parsed.proxy_mode || '').trim().toLowerCase();
+      let apiBase = DEFAULT_GROK_API_BASE;
+      try {
+        apiBase = normalizeGrokApiBaseSync(String(parsed.grok_api_base || ''));
+      } catch {
+        apiBase = DEFAULT_GROK_API_BASE;
+      }
+      let model = DEFAULT_GROK_MODEL;
+      try {
+        model = normalizeGrokModel(String(parsed.grok_model || ''));
+      } catch {
+        model = DEFAULT_GROK_MODEL;
+      }
       return {
         auth_token: String(parsed.auth_token || '').trim(),
         proxy: String(parsed.proxy || '').trim(),
         proxy_mode: rawMode === 'manual' ? 'manual' : 'auto',
+        grok_api_base: apiBase,
+        grok_api_key: String(parsed.grok_api_key || '').trim(),
+        grok_model: model,
+        grok_use_proxy: Boolean(parsed.grok_use_proxy),
       };
     } catch {
       // ignore malformed settings file
     }
   }
-  return { auth_token: '', proxy: '', proxy_mode: 'auto' };
+  return defaults;
 }
 
 function saveLocalUserSettings(next: UserSettings): void {
   if (IS_CLOUD_SANDBOX) return;
   try {
+    let apiBase = DEFAULT_GROK_API_BASE;
+    try {
+      apiBase = normalizeGrokApiBaseSync(next.grok_api_base);
+    } catch {
+      apiBase = DEFAULT_GROK_API_BASE;
+    }
+    let model = DEFAULT_GROK_MODEL;
+    try {
+      model = normalizeGrokModel(next.grok_model);
+    } catch {
+      model = DEFAULT_GROK_MODEL;
+    }
     const payload: UserSettings = {
       auth_token: String(next.auth_token || '').trim(),
       proxy: String(next.proxy || '').trim(),
       proxy_mode: next.proxy_mode === 'manual' ? 'manual' : 'auto',
+      grok_api_base: apiBase,
+      grok_api_key: String(next.grok_api_key || '').trim(),
+      grok_model: model,
+      grok_use_proxy: Boolean(next.grok_use_proxy),
     };
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(payload, null, 2), 'utf-8');
   } catch {
     // ignore write error
   }
+}
+
+function getEffectiveGrokConfig() {
+  let apiBase = DEFAULT_GROK_API_BASE;
+  try {
+    apiBase = normalizeGrokApiBaseSync(userSettings.grok_api_base);
+  } catch {
+    apiBase = DEFAULT_GROK_API_BASE;
+  }
+  const savedKey = String(userSettings.grok_api_key || '').trim();
+  const envKey = String(process.env.GROK_API_KEY || '').trim();
+  const apiKey = savedKey || envKey;
+  const model = String(userSettings.grok_model || '').trim() || DEFAULT_GROK_MODEL;
+  const useProxy = Boolean(userSettings.grok_use_proxy);
+  return { apiBase, apiKey, model, useProxy };
 }
 
 let userSettings: UserSettings = loadLocalUserSettings();
@@ -909,6 +1074,7 @@ async function createServer() {
       proxy_auto_synced: proxySyncState.auto_synced,
       proxy_last_sync_at: proxySyncState.last_sync_at,
       has_token: Boolean(userSettings.auth_token),
+      has_grok_api_key: Boolean(getEffectiveGrokConfig().apiKey),
       is_windows: process.platform === 'win32',
       history_count: hist.total,
       history_path: IS_CLOUD_SANDBOX ? 'downloaded_history.txt' : hist.path,
@@ -1079,10 +1245,17 @@ async function createServer() {
       const rawProxy = req.body?.proxy !== undefined ? String(req.body.proxy) : userSettings.proxy;
       const proxyUrl = normalizeProxyUrl(rawProxy);
       const tokenVal = String(req.body?.auth_token !== undefined ? req.body.auth_token : userSettings.auth_token).trim();
+      const grokCfg = getEffectiveGrokConfig();
+      const grokBase = await assertSafeGrokApiBase(
+        req.body?.grok_api_base !== undefined ? String(req.body.grok_api_base) : grokCfg.apiBase,
+      );
+      const grokUseProxy =
+        req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : grokCfg.useProxy;
 
-      const [xProbe, trProbe] = await Promise.all([
+      const apiProbeProxy = grokUseProxy ? proxyUrl : '';
+      const [xProbe, apiProbe] = await Promise.all([
         probeEndpointStatus('https://x.com', proxyUrl, 5500),
-        probeEndpointStatus('https://translate.googleapis.com/generate_204', proxyUrl, 5500),
+        probeEndpointStatus(`${grokBase}/models`, apiProbeProxy, 5500),
       ]);
 
       const tokenStatus = !tokenVal
@@ -1093,7 +1266,8 @@ async function createServer() {
             ? 'auth_token 已填写'
             : 'auth_token 长度偏短，请确认复制完整';
 
-      const ok = xProbe.reachable || trProbe.reachable;
+      const ok = xProbe.reachable || apiProbe.reachable;
+      const apiModeLabel = apiProbeProxy ? '代理' : '直连';
       const parts: string[] = [];
       parts.push(
         xProbe.reachable
@@ -1101,9 +1275,9 @@ async function createServer() {
           : `X 连接失败 (${xProbe.error || `HTTP ${xProbe.status || '超时'}`})`,
       );
       parts.push(
-        trProbe.reachable
-          ? `翻译服务正常 (${trProbe.latencyMs}ms)`
-          : `翻译服务不可达 (${trProbe.error || `HTTP ${trProbe.status || '超时'}`})`,
+        apiProbe.reachable
+          ? `翻译 API (${apiModeLabel}) 可达 (${apiProbe.latencyMs}ms)`
+          : `翻译 API (${apiModeLabel}) 不可达 (${apiProbe.error || `HTTP ${apiProbe.status || '超时'}`})`,
       );
       parts.push(tokenStatus);
 
@@ -1111,8 +1285,8 @@ async function createServer() {
         ok,
         proxy: proxyUrl,
         x_reachable: xProbe.reachable,
-        translate_reachable: trProbe.reachable,
-        latency_ms: xProbe.reachable ? xProbe.latencyMs : trProbe.latencyMs,
+        translate_reachable: apiProbe.reachable,
+        latency_ms: xProbe.reachable ? xProbe.latencyMs : apiProbe.latencyMs,
         token_status: tokenStatus,
         detail: parts.join(' · '),
       });
@@ -1123,14 +1297,24 @@ async function createServer() {
 
   app.get('/api/settings', (_req: Request, res: Response) => {
     autoSyncSystemProxy({ forceProbe: true });
+    const grokCfg = getEffectiveGrokConfig();
+    const rawSavedKey = String(userSettings.grok_api_key || '').trim();
+    const effectiveKey = grokCfg.apiKey;
     res.json({
-      ...userSettings,
+      auth_token: userSettings.auth_token,
+      proxy: userSettings.proxy,
+      proxy_mode: userSettings.proxy_mode,
+      grok_api_base: grokCfg.apiBase,
+      grok_model: grokCfg.model,
+      grok_use_proxy: grokCfg.useProxy,
+      has_grok_api_key: Boolean(effectiveKey),
+      grok_api_key_masked: maskSecretKey(rawSavedKey || effectiveKey),
       proxy_auto_synced: proxySyncState.auto_synced,
       proxy_last_sync_at: proxySyncState.last_sync_at,
     });
   });
 
-  app.post('/api/settings', (req: Request, res: Response) => {
+  app.post('/api/settings', async (req: Request, res: Response) => {
     try {
       const authToken = String(req.body?.auth_token || '').trim();
       const proxy = normalizeProxyUrl(String(req.body?.proxy || ''));
@@ -1143,19 +1327,49 @@ async function createServer() {
         proxyMode = proxy && sysProbe.enabled && sysProbe.proxy === proxy ? 'auto' : 'manual';
       }
 
-      userSettings = { auth_token: authToken, proxy, proxy_mode: proxyMode };
+      const grokApiBase = await assertSafeGrokApiBase(
+        req.body?.grok_api_base !== undefined ? String(req.body.grok_api_base) : userSettings.grok_api_base,
+      );
+      const grokModel = normalizeGrokModel(
+        req.body?.grok_model !== undefined ? String(req.body.grok_model) : userSettings.grok_model,
+      );
+      const grokUseProxy =
+        req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : Boolean(userSettings.grok_use_proxy);
+
+      let grokApiKey = userSettings.grok_api_key;
+      if (req.body?.clear_grok_api_key) {
+        grokApiKey = '';
+      } else if (typeof req.body?.grok_api_key === 'string' && req.body.grok_api_key.trim()) {
+        grokApiKey = req.body.grok_api_key.trim();
+      }
+
+      userSettings = {
+        auth_token: authToken,
+        proxy,
+        proxy_mode: proxyMode,
+        grok_api_base: grokApiBase,
+        grok_api_key: grokApiKey,
+        grok_model: grokModel,
+        grok_use_proxy: grokUseProxy,
+      };
       saveLocalUserSettings(userSettings);
       if (proxyMode === 'auto') {
         autoSyncSystemProxy({ forceProbe: true });
       } else {
         proxySyncState.auto_synced = false;
       }
+      const effectiveKey = getEffectiveGrokConfig().apiKey;
       res.json({
         ok: true,
         has_token: Boolean(userSettings.auth_token),
         has_proxy: Boolean(userSettings.proxy),
         proxy: userSettings.proxy,
         proxy_mode: userSettings.proxy_mode,
+        grok_api_base: grokApiBase,
+        grok_model: grokModel,
+        grok_use_proxy: grokUseProxy,
+        has_grok_api_key: Boolean(effectiveKey),
+        grok_api_key_masked: maskSecretKey(grokApiKey || effectiveKey),
         proxy_auto_synced: proxySyncState.auto_synced,
       });
     } catch (err) {
@@ -1181,12 +1395,53 @@ async function createServer() {
   const execFileAsync = promisify(execFile);
   type TranslateLangCode = 'zh' | 'en' | 'ja' | 'ko';
   const TRANSLATE_LANG_ORDER: TranslateLangCode[] = ['zh', 'en', 'ja', 'ko'];
-  const TRANSLATE_LANG_META: Record<TranslateLangCode, { label: string; google: string; mymemory: string }> = {
-    zh: { label: '中文', google: 'zh-CN', mymemory: 'zh-CN' },
-    en: { label: '英文', google: 'en', mymemory: 'en' },
-    ja: { label: '日文', google: 'ja', mymemory: 'ja' },
-    ko: { label: '韩文', google: 'ko', mymemory: 'ko' },
+  const TRANSLATE_LANG_META: Record<TranslateLangCode, { label: string }> = {
+    zh: { label: '中文' },
+    en: { label: '英文' },
+    ja: { label: '日文' },
+    ko: { label: '韩文' },
   };
+
+  const INTERNATIONAL_ABBR_WHITELIST = new Set([
+    'ntr', 'bdsm', 'joi', 'pov', '3p', 'atm', 'cosplay', 'sm', 'cbt', 'fwb', 'milf', 'jav', 'pawg', 'jk', 's', 'm',
+  ]);
+
+  const GROK_SYSTEM_PROMPT = `你是一个多语言社交平台内容识别与标签词库维护助手，仅用于构建 X (Twitter) 跨语言检索同义词表。
+
+【输出格式死规定】
+1. 必须只输出一个合法的纯 JSON 对象，严禁输出 Markdown 代码块、严禁输出任何解释文字。
+2. 严禁在标签中添加任何括号、缩写注释、平假名注音或罗马音。
+3. 只输出目标语言的 key（从 zh、en、ja、ko 中排除源语言，共 3 个 key）。
+4. 每个数组放 1~4 个词，按 X 平台搜索热度从高到低排列；若包含 zh，zh 数组固定只保留 1 个最常用的中文词。
+
+【选词规则】
+1. 必须输出 X (Twitter) 成人/亚文化圈用户发推时真正使用的短标签或黑话，严禁输出医学/词典书面语。
+2. 英文优先使用完整常见短语，避开容易与日常/IT/商业撞车的 2~3 位冷门字母缩写（仅 NTR、BDSM、JOI、POV、3P、ATM 这类公认无歧义词除外）。
+3. 若源词是英文驼峰或粘连词（如 FootWorship），先拆解理解后再翻译。
+4. 严禁机械字面直译（如 black silk、original flavor），避开日常电商/新闻噪音词和纯男同向高频词；原味与鞋袜类词条以袜子和鞋子表达优先。
+5. 不要照抄原词作为译文（公认国际缩写除外）。
+
+【参考示例】
+示例1输入：源词: 黑丝 | 源语言: zh | 目标语言: en, ja, ko
+示例1输出：{"en": ["black pantyhose", "black tights", "black nylons"], "ja": ["黒スト", "黒ストッキング", "黒タイツ"], "ko": ["검스", "검정 스타킹"]}
+
+示例2输入：源词: FootWorship | 源语言: en | 目标语言: zh, ja, ko
+示例2输出：{"zh": ["舔脚"], "ja": ["足舐め"], "ko": ["발핥기", "발 핥기"]}
+
+示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
+示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}`;
+
+  class GrokApiKeyMissingError extends Error {}
+  class GrokTimeoutError extends Error {}
+  class GrokHttpError extends Error {}
+
+  function normalizeCompareCollapsed(text: string): string {
+    return String(text || '').trim().replace(/^#+/, '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  function normalizeDedupeKey(text: string): string {
+    return String(text || '').trim().replace(/^#+/, '').replace(/\s+/g, '').toLowerCase();
+  }
 
   interface LexiconEntry {
     zh: string[];
@@ -1240,10 +1495,16 @@ async function createServer() {
       for (const lc of TRANSLATE_LANG_ORDER) {
         const list = Array.isArray(entry[lc]) ? entry[lc] : [];
         for (const rawTerm of list) {
-          const k = String(rawTerm || '').trim().toLowerCase();
-          if (!k) continue;
-          if (!exactByLang.has(`${lc}:${k}`)) exactByLang.set(`${lc}:${k}`, entry);
-          if (!exactAny.has(k)) exactAny.set(k, entry);
+          const collapsed = normalizeCompareCollapsed(String(rawTerm || ''));
+          const compact = normalizeDedupeKey(String(rawTerm || ''));
+          if (collapsed) {
+            if (!exactByLang.has(`${lc}:${collapsed}`)) exactByLang.set(`${lc}:${collapsed}`, entry);
+            if (!exactAny.has(collapsed)) exactAny.set(collapsed, entry);
+          }
+          if (compact && compact !== collapsed) {
+            if (!exactByLang.has(`${lc}:${compact}`)) exactByLang.set(`${lc}:${compact}`, entry);
+            if (!exactAny.has(compact)) exactAny.set(compact, entry);
+          }
         }
       }
     }
@@ -1263,63 +1524,17 @@ async function createServer() {
     reloadTranslationLexicon();
   }
 
-  const MT_LITERAL_FIXES: Record<TranslateLangCode, Array<[RegExp, string]>> = {
-    en: [
-      [/\bblack silk\b/gi, 'black pantyhose'],
-      [/\bwhite silk\b/gi, 'white stockings'],
-      [/\b(?:meat|flesh)\s*silk\b/gi, 'nude pantyhose'],
-      [/\bgray silk\b/gi, 'grey pantyhose'],
-      [/\bgrey silk\b/gi, 'grey pantyhose'],
-      [/\boriginal flavor\b/gi, 'worn'],
-      [/\boriginal taste\b/gi, 'worn'],
-      [/\bsweat feet\b/gi, 'sweaty feet'],
-      [/\bsmell socks\b/gi, 'sock sniffing'],
-      [/\bsmell shoes\b/gi, 'shoe sniffing'],
-      [/\bsmell feet\b/gi, 'foot sniffing'],
-      [/\bfemale\s*s\b/gi, 'femdom'],
-      [/\bmale\s*m\b/gi, 'male sub'],
-      [/\bfoot control\b/gi, 'foot fetish'],
-      [/\blove feet\b/gi, 'foot fetish'],
-    ],
-    ja: [
-      [/黒シルク/g, '黒スト'],
-      [/白シルク/g, '白タイツ'],
-      [/肉シルク/g, '肌スト'],
-      [/オリジナル味/g, '使用済み'],
-      [/元の味/g, '使用済み'],
-      [/元の風味/g, '使用済み'],
-      [/女性S/g, '女王様'],
-      [/男性M/g, 'M男'],
-      [/足のコントロール/g, '足フェチ'],
-      [/足を愛する/g, '足フェチ'],
-    ],
-    ko: [
-      [/검은\s*실크/g, '검스'],
-      [/블랙\s*실크/g, '검스'],
-      [/흰\s*실크/g, '흰스'],
-      [/화이트\s*실크/g, '흰스'],
-      [/살\s*실크/g, '살스'],
-      [/원래\s*맛/g, '신던거'],
-      [/오리지널\s*맛/g, '신던거'],
-      [/여성\s*S/g, '여왕님'],
-      [/남성\s*M/g, '마조남'],
-    ],
-    zh: [],
-  };
-
-  function postProcessMtText(text: string, targetLang: TranslateLangCode): string {
-    let out = String(text || '').trim();
-    if (!out) return '';
-    for (const [pattern, replacement] of MT_LITERAL_FIXES[targetLang] || []) {
-      out = out.replace(pattern, replacement);
-    }
-    return out.replace(/\s+/g, ' ').trim();
-  }
-
   function lookupLexiconExact(query: string, sourceLang: TranslateLangCode): LexiconEntry | null {
-    const k = query.trim().replace(/^#+/, '').trim().toLowerCase();
-    if (!k) return null;
-    return LEXICON.exactByLang.get(`${sourceLang}:${k}`) || LEXICON.exactAny.get(k) || null;
+    const collapsed = normalizeCompareCollapsed(query);
+    const compact = normalizeDedupeKey(query);
+    if (!collapsed && !compact) return null;
+    return (
+      LEXICON.exactByLang.get(`${sourceLang}:${collapsed}`) ||
+      LEXICON.exactAny.get(collapsed) ||
+      LEXICON.exactByLang.get(`${sourceLang}:${compact}`) ||
+      LEXICON.exactAny.get(compact) ||
+      null
+    );
   }
 
   const TRANSLATE_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -1363,105 +1578,396 @@ async function createServer() {
     return /\s+/.test(kw) ? `"${kw}"` : kw;
   }
 
-  async function httpGetJsonWithOptionalProxy(url: string, proxyUrl = '', timeoutMs = 6000): Promise<unknown> {
+  function isTimeoutOrAbortError(err: unknown): boolean {
+    if (err instanceof GrokTimeoutError) return true;
+    const e = err as { name?: string; code?: string; message?: string; cause?: { code?: string; message?: string } } | null;
+    if (!e) return false;
+    if (e.name === 'AbortError' || e.name === 'TimeoutError') return true;
+    const combined = `${e.message || ''} ${e.code || ''} ${e.cause?.message || ''} ${e.cause?.code || ''}`.toLowerCase();
+    return (
+      combined.includes('this operation was aborted') ||
+      combined.includes('aborted') ||
+      combined.includes('timed out') ||
+      combined.includes('timeout') ||
+      combined.includes('etimedout') ||
+      combined.includes('und_err_headers_timeout') ||
+      combined.includes('und_err_connect_timeout')
+    );
+  }
+
+  async function isProxyTcpReachable(proxyUrl: string, timeoutMs = PROXY_PRECHECK_TIMEOUT_MS): Promise<boolean> {
+    if (!proxyUrl) return true;
+    let host = '';
+    let port = 0;
+    try {
+      const parsed = new URL(proxyUrl);
+      host = parsed.hostname;
+      port = Number(parsed.port) || (parsed.protocol.startsWith('socks') ? 1080 : parsed.protocol === 'https:' ? 443 : 80);
+    } catch {
+      return false;
+    }
+    if (!host || !port) return false;
+    return new Promise<boolean>((resolve) => {
+      const socket = net.connect({ host, port });
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        resolve(ok);
+      };
+      socket.setTimeout(timeoutMs);
+      socket.once('connect', () => done(true));
+      socket.once('timeout', () => done(false));
+      socket.once('error', () => done(false));
+    });
+  }
+
+  async function httpPostJsonWithOptionalProxy(
+    url: string,
+    headers: Record<string, string>,
+    payload: Record<string, unknown>,
+    proxyUrl = '',
+    timeoutMs = GROK_API_TIMEOUT_MS,
+  ): Promise<{ status: number; text: string }> {
+    const bodyStr = JSON.stringify(payload);
     const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+
     if (proxyUrl) {
       const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
-      const { stdout } = await execFileAsync(
-        curlBin,
-        ['-sS', '-m', String(Math.ceil(timeoutMs / 1000)), '--proxy', proxyUrl, '-A', ua, url],
-        { timeout: timeoutMs + 2000, maxBuffer: 1024 * 1024 },
+      const tmpBodyFile = path.join(
+        os.tmpdir(),
+        `gdl-grok-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`,
       );
-      return JSON.parse(stdout);
+      fs.writeFileSync(tmpBodyFile, bodyStr, 'utf-8');
+      try {
+        const escapeCurlCfg = (v: string) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        const maxSec = Math.max(10, Math.ceil(timeoutMs / 1000));
+        const cfgLines = [
+          `url = "${escapeCurlCfg(url)}"`,
+          `proxy = "${escapeCurlCfg(proxyUrl)}"`,
+          'request = "POST"',
+          'connect-timeout = 10',
+          `max-time = ${maxSec}`,
+          'write-out = "\\n__HTTP_CODE__:%{http_code}"',
+          'silent',
+          'show-error',
+          `user-agent = "${ua}"`,
+          'header = "Content-Type: application/json"',
+          'header = "Accept: application/json"',
+          ...Object.entries(headers).map(([k, v]) => `header = "${escapeCurlCfg(`${k}: ${v}`)}"`),
+          `data-binary = "@${escapeCurlCfg(tmpBodyFile)}"`,
+        ];
+
+        const rawOut = await new Promise<string>((resolve, reject) => {
+          const child = spawn(curlBin, ['-K', '-'], {
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
+          let out = '';
+          let errOut = '';
+          let killedByTimer = false;
+          const timer = setTimeout(() => {
+            killedByTimer = true;
+            child.kill();
+            reject(new GrokTimeoutError('请求超时（超过45秒未响应），请检查网络或稍后重试'));
+          }, timeoutMs + 5000);
+          child.stdout.on('data', (d) => {
+            out += d.toString('utf-8');
+          });
+          child.stderr.on('data', (d) => {
+            errOut += d.toString('utf-8');
+          });
+          child.on('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+          child.on('close', (code) => {
+            clearTimeout(timer);
+            if (killedByTimer) return;
+            const marker = '\n__HTTP_CODE__:';
+            const markerIdx = out.lastIndexOf(marker);
+            const parsedCode =
+              markerIdx !== -1 ? parseInt(out.slice(markerIdx + marker.length).trim(), 10) || 0 : 0;
+
+            if (code === 28) {
+              reject(new GrokTimeoutError('请求超时（超过45秒未响应），请检查网络或稍后重试'));
+              return;
+            }
+            if (code !== 0 && (markerIdx === -1 || parsedCode === 0)) {
+              reject(new Error(errOut.trim() || `代理请求失败 (curl 退出码 ${code})`));
+              return;
+            }
+            if (markerIdx !== -1 && parsedCode === 0) {
+              reject(new Error(errOut.trim() || '代理未收到有效的 HTTP 响应'));
+              return;
+            }
+            resolve(out);
+          });
+          child.stdin.write(`${cfgLines.join('\n')}\n`);
+          child.stdin.end();
+        });
+
+        const marker = '\n__HTTP_CODE__:';
+        const idx = rawOut.lastIndexOf(marker);
+        if (idx !== -1) {
+          const respBody = rawOut.slice(0, idx);
+          const status = parseInt(rawOut.slice(idx + marker.length).trim(), 10) || 0;
+          return { status, text: respBody };
+        }
+        return { status: 200, text: rawOut };
+      } finally {
+        try {
+          if (fs.existsSync(tmpBodyFile)) fs.unlinkSync(tmpBodyFile);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
     }
+
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const resp = await fetch(url, {
-        headers: { 'User-Agent': ua, Accept: 'application/json, text/plain, */*' },
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': ua,
+          ...headers,
+        },
+        body: bodyStr,
         signal: ctrl.signal,
       });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      return await resp.json();
+      const text = await resp.text();
+      return { status: resp.status, text };
+    } catch (err) {
+      if (ctrl.signal.aborted || isTimeoutOrAbortError(err)) {
+        throw new GrokTimeoutError('请求超时（超过45秒未响应），请检查网络或稍后重试');
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async function translateSingleTerm(
-    query: string,
+  function extractApiErrorDetail(status: number, rawBody: string): string {
+    let msg = '';
+    try {
+      const parsed = JSON.parse(rawBody) as { error?: { message?: string }; message?: string; detail?: string };
+      if (parsed?.error?.message) msg = String(parsed.error.message);
+      else if (parsed?.message) msg = String(parsed.message);
+      else if (parsed?.detail) msg = String(parsed.detail);
+    } catch {
+      // ignore non-JSON body
+    }
+    const rawCompact = (rawBody || '').replace(/\s+/g, ' ').trim();
+    const rawSnippet = rawCompact.length > 480 ? `${rawCompact.slice(0, 480)}...` : rawCompact;
+    const msgCompact = msg.replace(/\s+/g, ' ').trim();
+    if (msgCompact && rawSnippet && rawSnippet !== msgCompact) {
+      const bodyPart = rawSnippet.length > 320 ? `${rawSnippet.slice(0, 320)}...` : rawSnippet;
+      return `HTTP ${status}: ${msgCompact} | 响应体: ${bodyPart}`;
+    }
+    const chosen = msgCompact || rawSnippet;
+    return chosen ? `HTTP ${status}: ${chosen}` : `HTTP ${status}`;
+  }
+
+  function shouldRetryWithoutResponseFormat(status: number, rawBody: string): boolean {
+    if (status !== 400) return false;
+    const low = (rawBody || '').toLowerCase();
+    return (
+      low.includes('response_format') ||
+      low.includes('json_object') ||
+      low.includes('structured_outputs') ||
+      (low.includes('unsupported') && low.includes('format')) ||
+      (low.includes('not supported') && low.includes('format'))
+    );
+  }
+
+  function cleanGrokJsonResults(
+    rawContent: string,
+    sourceWord: string,
+    targetLangs: TranslateLangCode[],
+  ): Partial<Record<TranslateLangCode, string[]>> {
+    let cleanedRaw = String(rawContent || '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .trim();
+    cleanedRaw = cleanedRaw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+
+    const jsonMatch = cleanedRaw.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+      throw new Error('模型未返回有效的 JSON 对象');
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      const obj = JSON.parse(jsonMatch[0]);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+        throw new Error('JSON 根节点不是对象');
+      }
+      parsed = obj as Record<string, unknown>;
+    } catch (err) {
+      throw new Error(`模型返回的 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    const srcCompact = normalizeDedupeKey(sourceWord);
+    const out: Partial<Record<TranslateLangCode, string[]>> = {};
+
+    for (const tl of targetLangs) {
+      const rawArr = parsed[tl];
+      if (!Array.isArray(rawArr)) {
+        out[tl] = [];
+        continue;
+      }
+      const seen = new Set<string>();
+      const items: string[] = [];
+      const limit = tl === 'zh' ? 1 : 4;
+      for (const cand of rawArr) {
+        const s = String(cand || '')
+          .trim()
+          .replace(/^#+/, '')
+          .trim()
+          .replace(/\s+/g, ' ');
+        if (!s) continue;
+        const candCompact = normalizeDedupeKey(s);
+        if (!candCompact) continue;
+        if (candCompact === srcCompact && !INTERNATIONAL_ABBR_WHITELIST.has(candCompact)) {
+          continue;
+        }
+        const dedupeKey = s.toLowerCase();
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        items.push(s);
+        if (items.length >= limit) break;
+      }
+      out[tl] = items;
+    }
+
+    return out;
+  }
+
+  async function translateBatchWithGrok(
+    word: string,
     sourceLang: TranslateLangCode,
-    targetLang: TranslateLangCode,
+    targetLangs: TranslateLangCode[],
     proxyUrl: string,
-    explicitSource = false,
-  ): Promise<{ text: string; provider: string }> {
-    const exactHit = lookupLexiconExact(query, sourceLang);
-    if (exactHit && Array.isArray(exactHit[targetLang]) && exactHit[targetLang].length > 0) {
-      return {
-        text: exactHit[targetLang][0],
-        provider: 'lexicon',
-      };
+  ): Promise<Partial<Record<TranslateLangCode, string[]>>> {
+    const cfg = getEffectiveGrokConfig();
+    if (!cfg.apiKey) {
+      throw new GrokApiKeyMissingError('尚未配置 Grok API Key，请先点击右上角「设置」填写 API Key 后再试。');
     }
 
-    const cacheKey = `${query.trim().toLowerCase()}|${sourceLang}|${targetLang}`;
-    const cached = translateCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return { text: cached.value.text, provider: cached.value.provider };
-    }
-    if (cached) translateCache.delete(cacheKey);
+    const apiBase = await assertSafeGrokApiBase(cfg.apiBase);
+    const endpoint = `${apiBase}/chat/completions`;
+    const userPrompt = `源词: ${word} | 源语言: ${sourceLang} | 目标语言: ${targetLangs.join(', ')}`;
 
-    const storeCache = (val: { text: string; provider: string }) => {
-      if (translateCache.size >= TRANSLATE_CACHE_MAX) {
-        const firstKey = translateCache.keys().next().value;
-        if (firstKey !== undefined) translateCache.delete(firstKey);
-      }
-      translateCache.set(cacheKey, {
-        value: { text: val.text, alternatives: [], provider: val.provider },
-        expiresAt: Date.now() + TRANSLATE_CACHE_TTL_MS,
-      });
-      return val;
+    const basePayload: Record<string, unknown> = {
+      model: cfg.model,
+      temperature: 0.2,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: GROK_SYSTEM_PROMPT },
+        { role: 'user', content: userPrompt },
+      ],
     };
+    const headers = { Authorization: `Bearer ${cfg.apiKey}` };
 
-    const tlMeta = TRANSLATE_LANG_META[targetLang];
-    const slMeta = TRANSLATE_LANG_META[sourceLang];
-    const gSl = explicitSource ? slMeta.google : 'auto';
-    const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(gSl)}&tl=${encodeURIComponent(tlMeta.google)}&dt=t&q=${encodeURIComponent(query)}`;
+    const proxyCandidates = cfg.useProxy
+      ? proxyUrl
+        ? [proxyUrl, '']
+        : ['']
+      : proxyUrl
+        ? ['', proxyUrl]
+        : [''];
 
-    const candidates = proxyUrl ? [proxyUrl, ''] : [''];
-    for (const pxy of candidates) {
+    let timeoutOccurred = false;
+    let primaryErr: Error | null = null;
+    const attemptLogs: string[] = [];
+
+    for (const pxy of proxyCandidates) {
+      const routeLabel = pxy ? `代理 ${pxy}` : '直连';
+      if (pxy) {
+        const proxyAlive = await isProxyTcpReachable(pxy, PROXY_PRECHECK_TIMEOUT_MS);
+        if (!proxyAlive) {
+          const skipMsg = `代理不可达（端口未开启或连接超时）: ${pxy}`;
+          console.warn(`[Grok API] 跳过${routeLabel}: ${skipMsg}`);
+          attemptLogs.push(`${routeLabel}: ${skipMsg}`);
+          if (!primaryErr) primaryErr = new Error(skipMsg);
+          continue;
+        }
+      }
+
+      let resp: { status: number; text: string };
       try {
-        const data = (await httpGetJsonWithOptionalProxy(gUrl, pxy, 5500)) as unknown[];
-        if (Array.isArray(data) && Array.isArray(data[0])) {
-          const rawTranslated = (data[0] as unknown[])
-            .map((seg) => (Array.isArray(seg) && seg[0] ? String(seg[0]) : ''))
-            .join('')
-            .trim();
-          const translated = postProcessMtText(rawTranslated, targetLang);
-          if (translated) return storeCache({ text: translated, provider: 'google' });
+        resp = await httpPostJsonWithOptionalProxy(endpoint, headers, basePayload, pxy, GROK_API_TIMEOUT_MS);
+        if (shouldRetryWithoutResponseFormat(resp.status, resp.text)) {
+          console.warn(
+            `[Grok API] HTTP 400 不支持 response_format，自动降级重试 (${routeLabel}) endpoint=${endpoint} body=${resp.text}`,
+          );
+          const fallbackPayload = { ...basePayload };
+          delete fallbackPayload.response_format;
+          resp = await httpPostJsonWithOptionalProxy(endpoint, headers, fallbackPayload, pxy, GROK_API_TIMEOUT_MS);
         }
-      } catch {
-        // try next candidate or fallback
+      } catch (err) {
+        if (isTimeoutOrAbortError(err)) {
+          timeoutOccurred = true;
+          const tMsg = '请求超时（超过45秒未响应），请检查网络或稍后重试';
+          console.error(
+            `[Grok API] 请求超时 (${routeLabel}, >${GROK_API_TIMEOUT_MS}ms) endpoint=${endpoint} model=${cfg.model}: ${
+              err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+            }`,
+          );
+          attemptLogs.push(`${routeLabel}: ${tMsg}`);
+          if (!primaryErr) primaryErr = new GrokTimeoutError(tMsg);
+        } else {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          console.error(
+            `[Grok API] 网络连接异常 (${routeLabel}) endpoint=${endpoint} model=${cfg.model}: ${errMsg}`,
+          );
+          attemptLogs.push(`${routeLabel}: ${errMsg}`);
+          if (!primaryErr) primaryErr = err instanceof Error ? err : new Error(errMsg);
+        }
+        continue;
       }
+
+      if (resp.status < 200 || resp.status >= 300) {
+        const detail = extractApiErrorDetail(resp.status, resp.text);
+        console.error(
+          `[Grok API] 中转站返回 HTTP ${resp.status} (${routeLabel}) endpoint=${endpoint} model=${cfg.model}\nResponse Body: ${resp.text}`,
+        );
+        throw new GrokHttpError(detail);
+      }
+
+      let data: { choices?: Array<{ message?: { content?: string } }> };
+      try {
+        data = JSON.parse(resp.text) as { choices?: Array<{ message?: { content?: string } }> };
+      } catch (parseErr) {
+        const rawHead = resp.text.replace(/\s+/g, ' ').trim().slice(0, 400);
+        console.error(
+          `[Grok API] 响应非有效 JSON (${routeLabel}) endpoint=${endpoint} status=${resp.status} body=${resp.text}`,
+        );
+        throw new GrokHttpError(
+          `API 返回非 JSON 内容 (${parseErr instanceof Error ? parseErr.message : String(parseErr)}): ${rawHead}`,
+        );
+      }
+
+      const content = String(data?.choices?.[0]?.message?.content || '').trim();
+      if (!content) {
+        console.error(
+          `[Grok API] 响应 choices[0].message.content 为空 (${routeLabel}) endpoint=${endpoint} body=${resp.text}`,
+        );
+        throw new GrokHttpError('API 响应内容为空');
+      }
+      return cleanGrokJsonResults(content, word, targetLangs);
     }
 
-    if (slMeta.mymemory !== tlMeta.mymemory) {
-      const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(query)}&langpair=${encodeURIComponent(`${slMeta.mymemory}|${tlMeta.mymemory}`)}`;
-      for (const pxy of proxyUrl ? ['', proxyUrl] : ['']) {
-        try {
-          const data = (await httpGetJsonWithOptionalProxy(mmUrl, pxy, 6000)) as {
-            responseData?: { translatedText?: string };
-          };
-          const translated = postProcessMtText(String(data?.responseData?.translatedText || '').trim(), targetLang);
-          if (translated && !translated.toUpperCase().includes('MYMEMORY WARNING')) {
-            return storeCache({ text: translated, provider: 'mymemory' });
-          }
-        } catch {
-          // ignore
-        }
-      }
+    if (timeoutOccurred) {
+      throw new GrokTimeoutError('请求超时（超过45秒未响应），请检查网络或稍后重试');
     }
-
-    throw new Error(`无法翻译至${tlMeta.label}，请检查网络连接或代理设置`);
+    if (attemptLogs.length > 1) {
+      throw new Error(`Grok API 请求失败（${attemptLogs.join('；')}）`);
+    }
+    throw new Error(`Grok API 请求失败: ${primaryErr ? primaryErr.message : '网络连接异常'}`);
   }
 
   app.post('/api/translate', async (req: Request, res: Response) => {
@@ -1567,106 +2073,172 @@ async function createServer() {
       parsedTerms.map(async (termInfo) => {
         const customMap = getCustomLexiconForSource(termInfo.clean_query);
         const builtInEntry = lookupLexiconExact(termInfo.clean_query, termInfo.source_lang);
-        const translations = await Promise.all(
-          targets.map(async (tl) => {
-            const customList = dedupeTerms(customMap[tl] || []);
-            const builtInList = dedupeTerms(
-              builtInEntry && Array.isArray(builtInEntry[tl]) ? builtInEntry[tl] : [],
+        const resolvedByLang = new Map<TranslateLangCode, Record<string, unknown>>();
+        const missingLangs: TranslateLangCode[] = [];
+
+        for (const tl of targets) {
+          const customList = dedupeTerms(customMap[tl] || []);
+          const builtInList = dedupeTerms(
+            builtInEntry && Array.isArray(builtInEntry[tl]) ? builtInEntry[tl] : [],
+          );
+
+          if (customList.length > 0) {
+            const primaryText = customList[0];
+            const customAlts = customList.slice(1);
+            const primaryNorm = primaryText.replace(/^#+/, '').toLowerCase();
+            const customAltNorms = new Set(customAlts.map((x) => x.replace(/^#+/, '').toLowerCase()));
+            const builtInExtras = builtInList.filter((x) => {
+              const n = x.replace(/^#+/, '').toLowerCase();
+              return n && n !== primaryNorm && !customAltNorms.has(n);
+            });
+            const allAlts = dedupeTerms([...customAlts, ...builtInExtras]);
+            const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
+            resolvedByLang.set(tl, {
+              lang: tl,
+              label: TRANSLATE_LANG_META[tl].label,
+              text: primaryText,
+              token: kwTok,
+              keyword_token: kwTok,
+              alternatives: allAlts,
+              alternative_tokens: allAlts.map((a) => formatTranslatedToken(a, termInfo.has_hash)).filter(Boolean),
+              active_alternatives: customAlts,
+              active_alternative_tokens: customAlts
+                .map((a) => formatTranslatedToken(a, termInfo.has_hash))
+                .filter(Boolean),
+              provider: 'custom',
+              ok: true,
+            });
+            continue;
+          }
+
+          if (tl === termInfo.source_lang) {
+            const primaryText = termInfo.clean_query;
+            const primaryNorm = primaryText.replace(/^#+/, '').toLowerCase();
+            const builtInExtras = builtInList.filter(
+              (x) => x.replace(/^#+/, '').toLowerCase() !== primaryNorm,
             );
+            const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
+            resolvedByLang.set(tl, {
+              lang: tl,
+              label: TRANSLATE_LANG_META[tl].label,
+              text: primaryText,
+              token: kwTok,
+              keyword_token: kwTok,
+              alternatives: builtInExtras,
+              alternative_tokens: builtInExtras
+                .map((a) => formatTranslatedToken(a, termInfo.has_hash))
+                .filter(Boolean),
+              active_alternatives: [],
+              active_alternative_tokens: [],
+              provider: 'source',
+              ok: true,
+            });
+            continue;
+          }
 
-            if (customList.length > 0) {
-              const primaryText = customList[0];
-              const customAlts = customList.slice(1);
-              const primaryNorm = primaryText.replace(/^#+/, '').toLowerCase();
-              const customAltNorms = new Set(customAlts.map((x) => x.replace(/^#+/, '').toLowerCase()));
-              const builtInExtras = builtInList.filter((x) => {
-                const n = x.replace(/^#+/, '').toLowerCase();
-                return n && n !== primaryNorm && !customAltNorms.has(n);
-              });
-              const allAlts = dedupeTerms([...customAlts, ...builtInExtras]);
-              const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
-              return {
-                lang: tl,
-                label: TRANSLATE_LANG_META[tl].label,
-                text: primaryText,
-                token: kwTok,
-                keyword_token: kwTok,
-                alternatives: allAlts,
-                alternative_tokens: allAlts
-                  .map((a) => formatTranslatedToken(a, termInfo.has_hash))
-                  .filter(Boolean),
-                active_alternatives: customAlts,
-                active_alternative_tokens: customAlts
-                  .map((a) => formatTranslatedToken(a, termInfo.has_hash))
-                  .filter(Boolean),
-                provider: 'custom',
-                ok: true,
-              };
+          if (builtInList.length > 0) {
+            const primaryText = builtInList[0];
+            const builtInExtras = builtInList.slice(1);
+            const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
+            resolvedByLang.set(tl, {
+              lang: tl,
+              label: TRANSLATE_LANG_META[tl].label,
+              text: primaryText,
+              token: kwTok,
+              keyword_token: kwTok,
+              alternatives: builtInExtras,
+              alternative_tokens: builtInExtras
+                .map((a) => formatTranslatedToken(a, termInfo.has_hash))
+                .filter(Boolean),
+              active_alternatives: [],
+              active_alternative_tokens: [],
+              provider: 'lexicon',
+              ok: true,
+            });
+            continue;
+          }
+
+          const cacheKey = `${termInfo.clean_query.trim().toLowerCase()}|${termInfo.source_lang}|${tl}`;
+          const cached = translateCache.get(cacheKey);
+          if (cached && cached.expiresAt > Date.now() && cached.value.text) {
+            const primaryText = cached.value.text;
+            const alts = cached.value.alternatives || [];
+            const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
+            resolvedByLang.set(tl, {
+              lang: tl,
+              label: TRANSLATE_LANG_META[tl].label,
+              text: primaryText,
+              token: kwTok,
+              keyword_token: kwTok,
+              alternatives: alts,
+              alternative_tokens: alts.map((a) => formatTranslatedToken(a, termInfo.has_hash)).filter(Boolean),
+              active_alternatives: [],
+              active_alternative_tokens: [],
+              provider: cached.value.provider,
+              ok: true,
+            });
+          } else {
+            if (cached) translateCache.delete(cacheKey);
+            missingLangs.push(tl);
+          }
+        }
+
+        if (missingLangs.length > 0) {
+          try {
+            const grokOut = await translateBatchWithGrok(
+              termInfo.clean_query,
+              termInfo.source_lang,
+              missingLangs,
+              proxyUrl,
+            );
+            for (const tl of missingLangs) {
+              const list = grokOut[tl] || [];
+              if (list.length > 0) {
+                const primaryText = list[0];
+                const alts = list.slice(1);
+                const cacheKey = `${termInfo.clean_query.trim().toLowerCase()}|${termInfo.source_lang}|${tl}`;
+                if (translateCache.size >= TRANSLATE_CACHE_MAX) {
+                  const firstKey = translateCache.keys().next().value;
+                  if (firstKey !== undefined) translateCache.delete(firstKey);
+                }
+                translateCache.set(cacheKey, {
+                  value: { text: primaryText, alternatives: alts, provider: 'grok' },
+                  expiresAt: Date.now() + TRANSLATE_CACHE_TTL_MS,
+                });
+                const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
+                resolvedByLang.set(tl, {
+                  lang: tl,
+                  label: TRANSLATE_LANG_META[tl].label,
+                  text: primaryText,
+                  token: kwTok,
+                  keyword_token: kwTok,
+                  alternatives: alts,
+                  alternative_tokens: alts.map((a) => formatTranslatedToken(a, termInfo.has_hash)).filter(Boolean),
+                  active_alternatives: [],
+                  active_alternative_tokens: [],
+                  provider: 'grok',
+                  ok: true,
+                });
+              } else {
+                resolvedByLang.set(tl, {
+                  lang: tl,
+                  label: TRANSLATE_LANG_META[tl].label,
+                  text: '',
+                  token: '',
+                  keyword_token: '',
+                  alternatives: [],
+                  alternative_tokens: [],
+                  active_alternatives: [],
+                  active_alternative_tokens: [],
+                  error: `未能译出${TRANSLATE_LANG_META[tl].label}`,
+                  ok: false,
+                });
+              }
             }
-
-            if (tl === termInfo.source_lang) {
-              const primaryText = termInfo.clean_query;
-              const primaryNorm = primaryText.replace(/^#+/, '').toLowerCase();
-              const builtInExtras = builtInList.filter(
-                (x) => x.replace(/^#+/, '').toLowerCase() !== primaryNorm,
-              );
-              const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
-              return {
-                lang: tl,
-                label: TRANSLATE_LANG_META[tl].label,
-                text: primaryText,
-                token: kwTok,
-                keyword_token: kwTok,
-                alternatives: builtInExtras,
-                alternative_tokens: builtInExtras
-                  .map((a) => formatTranslatedToken(a, termInfo.has_hash))
-                  .filter(Boolean),
-                active_alternatives: [],
-                active_alternative_tokens: [],
-                provider: 'source',
-                ok: true,
-              };
-            }
-
-            if (builtInList.length > 0) {
-              const primaryText = builtInList[0];
-              const builtInExtras = builtInList.slice(1);
-              const kwTok = formatTranslatedToken(primaryText, termInfo.has_hash);
-              return {
-                lang: tl,
-                label: TRANSLATE_LANG_META[tl].label,
-                text: primaryText,
-                token: kwTok,
-                keyword_token: kwTok,
-                alternatives: builtInExtras,
-                alternative_tokens: builtInExtras
-                  .map((a) => formatTranslatedToken(a, termInfo.has_hash))
-                  .filter(Boolean),
-                active_alternatives: [],
-                active_alternative_tokens: [],
-                provider: 'lexicon',
-                ok: true,
-              };
-            }
-
-            try {
-              const out = await translateSingleTerm(termInfo.clean_query, termInfo.source_lang, tl, proxyUrl);
-              const kwTok = formatTranslatedToken(out.text, termInfo.has_hash);
-              return {
-                lang: tl,
-                label: TRANSLATE_LANG_META[tl].label,
-                text: out.text,
-                token: kwTok,
-                keyword_token: kwTok,
-                alternatives: [],
-                alternative_tokens: [],
-                active_alternatives: [],
-                active_alternative_tokens: [],
-                provider: out.provider,
-                ok: true,
-              };
-            } catch (err) {
-              return {
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            for (const tl of missingLangs) {
+              resolvedByLang.set(tl, {
                 lang: tl,
                 label: TRANSLATE_LANG_META[tl].label,
                 text: '',
@@ -1676,22 +2248,43 @@ async function createServer() {
                 alternative_tokens: [],
                 active_alternatives: [],
                 active_alternative_tokens: [],
-                error: err instanceof Error ? err.message : String(err),
+                error: errMsg,
                 ok: false,
-              };
+              });
             }
-          }),
-        );
+          }
+        }
+
+        const translations = targets.map((tl) => resolvedByLang.get(tl)!);
         return { ...termInfo, translations };
       }),
     );
 
-    const allTranslations = termOutputs.flatMap((t) => t.translations);
-    if (!allTranslations.some((r) => r.ok)) {
-      const firstErr = allTranslations.find((r) => r.error)?.error || '翻译服务暂时不可用，请检查网络或代理设置';
+    const allTranslations = termOutputs.flatMap((t) => t.translations) as Array<{
+      ok?: boolean;
+      error?: string;
+      provider?: string;
+    }>;
+    const nonSourceTranslations = allTranslations.filter((r) => r.provider !== 'source');
+    if (nonSourceTranslations.length > 0 && !nonSourceTranslations.some((r) => r.ok)) {
+      const firstErr =
+        nonSourceTranslations.find((r) => r.error)?.error || '翻译服务暂时不可用，请检查设置与网络';
       res.status(502).json({ detail: firstErr });
       return;
     }
+    if (!allTranslations.some((r) => r.ok)) {
+      const firstErr = allTranslations.find((r) => r.error)?.error || '翻译服务暂时不可用，请检查设置与网络';
+      res.status(502).json({ detail: firstErr });
+      return;
+    }
+
+    const warnings = Array.from(
+      new Set(
+        nonSourceTranslations
+          .filter((r) => !r.ok && r.error)
+          .map((r) => String(r.error)),
+      ),
+    );
 
     const firstTerm = termOutputs[0];
     res.json({
@@ -1703,6 +2296,7 @@ async function createServer() {
       source_label: firstTerm.source_label,
       translations: firstTerm.translations,
       terms: termOutputs,
+      warnings,
     });
   });
 
@@ -1792,10 +2386,10 @@ async function createServer() {
 
     autoSyncSystemProxy();
     const current = reloadTranslationLexicon();
-    const lowerKey = rawWord.toLowerCase();
+    const normKey = normalizeDedupeKey(rawWord);
     const existingIdx = current.entries.findIndex((e) =>
       TRANSLATE_LANG_ORDER.some((lc) =>
-        (Array.isArray(e[lc]) ? e[lc] : []).some((w) => String(w || '').trim().toLowerCase() === lowerKey),
+        (Array.isArray(e[lc]) ? e[lc] : []).some((w) => normalizeDedupeKey(String(w || '')) === normKey),
       ),
     );
     if (existingIdx >= 0) {
@@ -1816,24 +2410,32 @@ async function createServer() {
       return;
     }
 
+    const grokCfg = getEffectiveGrokConfig();
+    if (!grokCfg.apiKey) {
+      res.status(400).json({
+        detail: '尚未配置 Grok API Key，请先在右上角「设置」中填写 API Key 后再新增词条（已有词库检索不受影响）。',
+      });
+      return;
+    }
+
     const newEntry: LexiconEntry = { zh: [], en: [], ja: [], ko: [] };
     newEntry[srcLang] = [rawWord];
 
     const otherLangs = TRANSLATE_LANG_ORDER.filter((l) => l !== srcLang);
     const warnings: string[] = [];
-    await Promise.all(
-      otherLangs.map(async (tl) => {
-        try {
-          const tr = await translateSingleTerm(rawWord, srcLang, tl, userSettings.proxy, explicitSource);
-          const text = String(tr.text || '').trim();
-          if (text) {
-            newEntry[tl] = [text];
-          }
-        } catch (err) {
-          warnings.push(`${TRANSLATE_LANG_META[tl].label}: ${err instanceof Error ? err.message : String(err)}`);
+    try {
+      const translatedMap = await translateBatchWithGrok(rawWord, srcLang, otherLangs, userSettings.proxy);
+      for (const tl of otherLangs) {
+        const vals = translatedMap[tl] || [];
+        if (vals.length > 0) {
+          newEntry[tl] = vals;
+        } else {
+          warnings.push(`${TRANSLATE_LANG_META[tl].label}: 未返回有效译词`);
         }
-      }),
-    );
+      }
+    } catch (err) {
+      warnings.push(`Grok 自动翻译失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
     if (newEntry.zh.length === 0) {
       newEntry.zh = [rawWord];

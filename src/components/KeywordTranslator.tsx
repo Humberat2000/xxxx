@@ -142,7 +142,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
       </div>
 
       {translator.error && (
-        <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+        <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 break-all">
           {translator.error}
         </div>
       )}

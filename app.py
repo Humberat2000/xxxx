@@ -119,6 +119,7 @@ async def api_health():
         "proxy_auto_synced": bool(config.proxy_sync_state.get("auto_synced")),
         "proxy_last_sync_at": config.proxy_sync_state.get("last_sync_at", ""),
         "has_token": bool(config.user_settings.get("auth_token", "")),
+        "has_grok_api_key": bool(config.get_effective_grok_config().get("api_key")),
         "is_windows": sys.platform == "win32",
         "history_count": hist["total"],
         "history_path": hist["path"],
@@ -231,8 +232,18 @@ async def api_test_proxy(req: Request):
 @app.get("/api/settings")
 async def api_get_settings():
     config.auto_sync_system_proxy()
+    grok_cfg = config.get_effective_grok_config()
+    raw_saved_key = str(config.user_settings.get("grok_api_key") or "").strip()
+    effective_key = str(grok_cfg.get("api_key") or "").strip()
     return {
-        **config.user_settings,
+        "auth_token": config.user_settings.get("auth_token", ""),
+        "proxy": config.user_settings.get("proxy", ""),
+        "proxy_mode": config.user_settings.get("proxy_mode", "auto"),
+        "grok_api_base": grok_cfg["api_base"],
+        "grok_model": grok_cfg["model"],
+        "grok_use_proxy": bool(grok_cfg["use_proxy"]),
+        "has_grok_api_key": bool(effective_key),
+        "grok_api_key_masked": config.mask_secret_key(raw_saved_key or effective_key),
         "proxy_auto_synced": bool(config.proxy_sync_state.get("auto_synced")),
         "proxy_last_sync_at": config.proxy_sync_state.get("last_sync_at", ""),
     }
@@ -251,20 +262,49 @@ async def api_save_settings(req: Request):
             sys_res = config.read_windows_system_proxy()
             proxy_mode = "auto" if (proxy and sys_res.get("enabled") and sys_res.get("proxy") == proxy) else "manual"
 
+        grok_api_base = config.normalize_grok_api_base(
+            str(body.get("grok_api_base") if "grok_api_base" in body else config.user_settings.get("grok_api_base", ""))
+        )
+        grok_model = config.normalize_grok_model(
+            str(body.get("grok_model") if "grok_model" in body else config.user_settings.get("grok_model", ""))
+        )
+        grok_use_proxy = (
+            bool(body.get("grok_use_proxy"))
+            if "grok_use_proxy" in body
+            else bool(config.user_settings.get("grok_use_proxy", False))
+        )
+
+        if bool(body.get("clear_grok_api_key")):
+            grok_api_key = ""
+        elif "grok_api_key" in body and str(body.get("grok_api_key") or "").strip():
+            grok_api_key = str(body.get("grok_api_key") or "").strip()
+        else:
+            grok_api_key = str(config.user_settings.get("grok_api_key") or "").strip()
+
         config.user_settings["auth_token"] = auth_token
         config.user_settings["proxy"] = proxy
         config.user_settings["proxy_mode"] = proxy_mode
+        config.user_settings["grok_api_base"] = grok_api_base
+        config.user_settings["grok_api_key"] = grok_api_key
+        config.user_settings["grok_model"] = grok_model
+        config.user_settings["grok_use_proxy"] = grok_use_proxy
         config.save_user_settings(config.user_settings)
         if proxy_mode == "auto":
             config.auto_sync_system_proxy()
         else:
             config.proxy_sync_state["auto_synced"] = False
+        effective_key = str(config.get_effective_grok_config().get("api_key") or "").strip()
         return {
             "ok": True,
             "has_token": bool(config.user_settings.get("auth_token")),
             "has_proxy": bool(config.user_settings.get("proxy")),
             "proxy": config.user_settings.get("proxy", ""),
             "proxy_mode": config.user_settings.get("proxy_mode", "auto"),
+            "grok_api_base": grok_api_base,
+            "grok_model": grok_model,
+            "grok_use_proxy": grok_use_proxy,
+            "has_grok_api_key": bool(effective_key),
+            "grok_api_key_masked": config.mask_secret_key(grok_api_key or effective_key),
             "proxy_auto_synced": bool(config.proxy_sync_state.get("auto_synced")),
         }
     except Exception as exc:

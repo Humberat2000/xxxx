@@ -319,9 +319,9 @@ def probe_http_endpoint_sync(url: str, proxy_url: str = "", timeout_sec: float =
     try:
         if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
-            resp = opener.open(req, timeout=timeout_sec)
         else:
-            resp = urllib.request.urlopen(req, timeout=timeout_sec)
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        resp = opener.open(req, timeout=timeout_sec)
         with resp:
             code = int(getattr(resp, "status", 200) or 200)
         return {"reachable": 200 <= code < 500, "status": code, "latency_ms": int((time.time() - started) * 1000), "error": ""}
@@ -336,12 +336,17 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
         raw_proxy = body.get("proxy") if "proxy" in body else config.user_settings.get("proxy", "")
         proxy_url = config.normalize_proxy_url(str(raw_proxy or ""))
         token_val = str(body.get("auth_token") if "auth_token" in body else config.user_settings.get("auth_token", "")).strip()
+        grok_cfg = config.get_effective_grok_config()
+        grok_base = str(body.get("grok_api_base") or grok_cfg.get("api_base") or config.DEFAULT_GROK_API_BASE).strip()
+        grok_base = config.normalize_grok_api_base(grok_base)
+        grok_use_proxy = bool(body.get("grok_use_proxy")) if "grok_use_proxy" in body else bool(grok_cfg.get("use_proxy", False))
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    x_probe, tr_probe = await asyncio.gather(
+    api_probe_proxy = proxy_url if grok_use_proxy else ""
+    x_probe, api_probe = await asyncio.gather(
         asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5),
-        asyncio.to_thread(probe_http_endpoint_sync, "https://translate.googleapis.com/generate_204", proxy_url, 5.5),
+        asyncio.to_thread(probe_http_endpoint_sync, f"{grok_base}/models", api_probe_proxy, 5.5),
     )
 
     if not token_val:
@@ -353,18 +358,19 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
     else:
         token_status = "auth_token 长度偏短，请确认复制完整"
 
-    ok = bool(x_probe["reachable"] or tr_probe["reachable"])
+    ok = bool(x_probe["reachable"] or api_probe["reachable"])
+    api_mode_label = "代理" if api_probe_proxy else "直连"
     parts = [
         f"X 连通正常 ({x_probe['latency_ms']}ms)" if x_probe["reachable"] else f"X 连接失败 ({x_probe['error'] or '超时'})",
-        f"翻译服务正常 ({tr_probe['latency_ms']}ms)" if tr_probe["reachable"] else f"翻译服务不可达 ({tr_probe['error'] or '超时'})",
+        f"翻译 API ({api_mode_label}) 可达 ({api_probe['latency_ms']}ms)" if api_probe["reachable"] else f"翻译 API ({api_mode_label}) 不可达 ({api_probe['error'] or '超时'})",
         token_status,
     ]
     return {
         "ok": ok,
         "proxy": proxy_url,
         "x_reachable": x_probe["reachable"],
-        "translate_reachable": tr_probe["reachable"],
-        "latency_ms": x_probe["latency_ms"] if x_probe["reachable"] else tr_probe["latency_ms"],
+        "translate_reachable": api_probe["reachable"],
+        "latency_ms": x_probe["latency_ms"] if x_probe["reachable"] else api_probe["latency_ms"],
         "token_status": token_status,
         "detail": " · ".join(parts),
     }

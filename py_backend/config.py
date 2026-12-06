@@ -1,6 +1,8 @@
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +22,9 @@ IS_CLOUD_SANDBOX = (
     sys.platform != "win32" and (Path("/.aistudio").exists() or bool(os.environ.get("K_SERVICE")))
 )
 SANDBOX_ROOT = Path("/tmp/gdl-downloads")
+
+DEFAULT_GROK_API_BASE = "https://fuelapi.top/v1"
+DEFAULT_GROK_MODEL = "grok-4.5"
 
 
 def get_runtime_root() -> Path:
@@ -51,33 +56,160 @@ def now_timestamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def load_user_settings() -> Dict[str, str]:
+def mask_secret_key(raw_key: str) -> str:
+    val = str(raw_key or "").strip()
+    if not val:
+        return ""
+    if len(val) <= 8:
+        return "•" * len(val)
+    return f"{val[:4]}{'•' * min(12, max(4, len(val) - 8))}{val[-4:]}"
+
+
+def _is_disallowed_api_host(hostname: str) -> bool:
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return True
+    if host in {"localhost", "metadata.google.internal", "metadata"} or host.endswith(".localhost") or host.endswith(".local"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        return (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        )
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        for info in infos:
+            addr = info[4][0]
+            ip_obj = ipaddress.ip_address(addr.split("%", 1)[0])
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            ):
+                return True
+    except Exception:
+        # Allow domain resolution failures here (e.g. offline/proxy-only environments) as long as hostname itself isn't a blocked IP/local host.
+        pass
+    return False
+
+
+def normalize_grok_api_base(raw_base: str) -> str:
+    val = (raw_base or "").strip()
+    if not val:
+        return DEFAULT_GROK_API_BASE
+    if val.startswith("-"):
+        raise ValueError("API 地址格式无效")
+    if "://" not in val:
+        val = f"https://{val}"
+    parsed = urlparse(val)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("API 地址仅支持 http:// 或 https:// 协议，示例：https://fuelapi.top/v1")
+    if parsed.username or parsed.password:
+        raise ValueError("API 地址中请勿包含用户名或密码")
+    if _is_disallowed_api_host(parsed.hostname):
+        raise ValueError("API 地址不支持内网、本机回环或元数据地址")
+    cleaned = re.sub(r"/chat/completions$", "", val.rstrip("/"), flags=re.I)
+    return cleaned or DEFAULT_GROK_API_BASE
+
+
+def normalize_grok_model(raw_model: str) -> str:
+    val = str(raw_model or "").strip()
+    if not val:
+        return DEFAULT_GROK_MODEL
+    if any(ch.isspace() for ch in val) or len(val) > 120:
+        raise ValueError("模型名称格式无效")
+    return val
+
+
+def load_user_settings() -> Dict[str, Any]:
+    defaults: Dict[str, Any] = {
+        "auth_token": "",
+        "proxy": "",
+        "proxy_mode": "auto",
+        "grok_api_base": DEFAULT_GROK_API_BASE,
+        "grok_api_key": "",
+        "grok_model": DEFAULT_GROK_MODEL,
+        "grok_use_proxy": False,
+    }
     if SETTINGS_PATH.exists():
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 raw_mode = str(data.get("proxy_mode") or "").strip().lower()
                 proxy_mode = "manual" if raw_mode == "manual" else "auto"
+                try:
+                    api_base = normalize_grok_api_base(str(data.get("grok_api_base") or ""))
+                except Exception:
+                    api_base = DEFAULT_GROK_API_BASE
+                try:
+                    model_name = normalize_grok_model(str(data.get("grok_model") or ""))
+                except Exception:
+                    model_name = DEFAULT_GROK_MODEL
                 return {
                     "auth_token": str(data.get("auth_token") or "").strip(),
                     "proxy": str(data.get("proxy") or "").strip(),
                     "proxy_mode": proxy_mode,
+                    "grok_api_base": api_base,
+                    "grok_api_key": str(data.get("grok_api_key") or "").strip(),
+                    "grok_model": model_name,
+                    "grok_use_proxy": bool(data.get("grok_use_proxy", False)),
                 }
         except Exception:
             pass
-    return {"auth_token": "", "proxy": "", "proxy_mode": "auto"}
+    return defaults
 
 
-def save_user_settings(settings: Dict[str, str]) -> None:
+def save_user_settings(settings: Dict[str, Any]) -> None:
+    try:
+        api_base = normalize_grok_api_base(str(settings.get("grok_api_base") or ""))
+    except Exception:
+        api_base = DEFAULT_GROK_API_BASE
+    try:
+        model_name = normalize_grok_model(str(settings.get("grok_model") or ""))
+    except Exception:
+        model_name = DEFAULT_GROK_MODEL
     payload = {
         "auth_token": str(settings.get("auth_token") or "").strip(),
         "proxy": str(settings.get("proxy") or "").strip(),
         "proxy_mode": "manual" if str(settings.get("proxy_mode") or "").strip().lower() == "manual" else "auto",
+        "grok_api_base": api_base,
+        "grok_api_key": str(settings.get("grok_api_key") or "").strip(),
+        "grok_model": model_name,
+        "grok_use_proxy": bool(settings.get("grok_use_proxy", False)),
     }
     SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-user_settings: Dict[str, str] = load_user_settings()
+def get_effective_grok_config() -> Dict[str, Any]:
+    raw_base = str(user_settings.get("grok_api_base") or "").strip()
+    try:
+        api_base = normalize_grok_api_base(raw_base)
+    except Exception:
+        api_base = DEFAULT_GROK_API_BASE
+    saved_key = str(user_settings.get("grok_api_key") or "").strip()
+    env_key = str(os.environ.get("GROK_API_KEY") or "").strip()
+    api_key = saved_key or env_key
+    model = str(user_settings.get("grok_model") or "").strip() or DEFAULT_GROK_MODEL
+    use_proxy = bool(user_settings.get("grok_use_proxy", False))
+    return {
+        "api_base": api_base,
+        "api_key": api_key,
+        "model": model,
+        "use_proxy": use_proxy,
+    }
+
+
+user_settings: Dict[str, Any] = load_user_settings()
 last_output_dir: Path = (get_runtime_root() / "downloads").resolve() if IS_CLOUD_SANDBOX else (APP_DIR / "downloads").resolve()
 
 proxy_sync_state: Dict[str, Any] = {

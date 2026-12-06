@@ -1,34 +1,88 @@
 import asyncio
 import json
+import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
-from .config import APP_DIR, auto_sync_system_proxy, user_settings
+from .config import APP_DIR, auto_sync_system_proxy, get_effective_grok_config, user_settings
 from .db import get_custom_lexicon_for_source
 
 TRANSLATE_LANG_META: Dict[str, Dict[str, str]] = {
-    "zh": {"label": "中文", "google": "zh-CN", "mymemory": "zh-CN"},
-    "en": {"label": "英文", "google": "en", "mymemory": "en"},
-    "ja": {"label": "日文", "google": "ja", "mymemory": "ja"},
-    "ko": {"label": "韩文", "google": "ko", "mymemory": "ko"},
+    "zh": {"label": "中文"},
+    "en": {"label": "英文"},
+    "ja": {"label": "日文"},
+    "ko": {"label": "韩文"},
 }
 TRANSLATE_LANG_ORDER = ["zh", "en", "ja", "ko"]
 TRANSLATE_CACHE_TTL_SEC = 1800.0
 TRANSLATE_CACHE_MAX = 1000
+GROK_API_TIMEOUT_SEC = 45.0
+PROXY_PRECHECK_TIMEOUT_SEC = 1.2
 _translate_cache_lock = threading.Lock()
 _translate_cache: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
 
-
 _lexicon_lock = threading.Lock()
+
+_INTERNATIONAL_ABBR_WHITELIST = {
+    "ntr", "bdsm", "joi", "pov", "3p", "atm", "cosplay", "sm", "cbt", "fwb", "milf", "jav", "pawg", "jk", "s", "m",
+}
+
+GROK_SYSTEM_PROMPT = """你是一个多语言社交平台内容识别与标签词库维护助手，仅用于构建 X (Twitter) 跨语言检索同义词表。
+
+【输出格式死规定】
+1. 必须只输出一个合法的纯 JSON 对象，严禁输出 Markdown 代码块、严禁输出任何解释文字。
+2. 严禁在标签中添加任何括号、缩写注释、平假名注音或罗马音。
+3. 只输出目标语言的 key（从 zh、en、ja、ko 中排除源语言，共 3 个 key）。
+4. 每个数组放 1~4 个词，按 X 平台搜索热度从高到低排列；若包含 zh，zh 数组固定只保留 1 个最常用的中文词。
+
+【选词规则】
+1. 必须输出 X (Twitter) 成人/亚文化圈用户发推时真正使用的短标签或黑话，严禁输出医学/词典书面语。
+2. 英文优先使用完整常见短语，避开容易与日常/IT/商业撞车的 2~3 位冷门字母缩写（仅 NTR、BDSM、JOI、POV、3P、ATM 这类公认无歧义词除外）。
+3. 若源词是英文驼峰或粘连词（如 FootWorship），先拆解理解后再翻译。
+4. 严禁机械字面直译（如 black silk、original flavor），避开日常电商/新闻噪音词和纯男同向高频词；原味与鞋袜类词条以袜子和鞋子表达优先。
+5. 不要照抄原词作为译文（公认国际缩写除外）。
+
+【参考示例】
+示例1输入：源词: 黑丝 | 源语言: zh | 目标语言: en, ja, ko
+示例1输出：{"en": ["black pantyhose", "black tights", "black nylons"], "ja": ["黒スト", "黒ストッキング", "黒タイツ"], "ko": ["검스", "검정 스타킹"]}
+
+示例2输入：源词: FootWorship | 源语言: en | 目标语言: zh, ja, ko
+示例2输出：{"zh": ["舔脚"], "ja": ["足舐め"], "ko": ["발핥기", "발 핥기"]}
+
+示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
+示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}"""
+
+
+class GrokApiKeyMissingError(RuntimeError):
+    pass
+
+
+class GrokTimeoutError(RuntimeError):
+    pass
+
+
+class GrokHttpError(RuntimeError):
+    pass
+
+
+def _normalize_compare_collapsed(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "").strip().lstrip("#").strip()).lower()
+
+
+def _normalize_dedupe_key(text: str) -> str:
+    return re.sub(r"\s+", "", str(text or "").strip().lstrip("#")).lower()
 
 
 def _get_lexicon_zh_words(entries: List[Dict[str, List[str]]]) -> List[str]:
@@ -62,11 +116,14 @@ def _load_translation_lexicon() -> Dict[str, Any]:
     for entry in entries:
         for lc in TRANSLATE_LANG_ORDER:
             for item in entry.get(lc) or []:
-                k = str(item or "").strip().lower()
-                if not k:
-                    continue
-                exact_by_lang.setdefault(f"{lc}:{k}", entry)
-                exact_any.setdefault(k, entry)
+                collapsed = _normalize_compare_collapsed(str(item or ""))
+                compact = _normalize_dedupe_key(str(item or ""))
+                if collapsed:
+                    exact_by_lang.setdefault(f"{lc}:{collapsed}", entry)
+                    exact_any.setdefault(collapsed, entry)
+                if compact and compact != collapsed:
+                    exact_by_lang.setdefault(f"{lc}:{compact}", entry)
+                    exact_any.setdefault(compact, entry)
     return {
         "entries": entries,
         "exact_by_lang": exact_by_lang,
@@ -88,56 +145,18 @@ def _save_translation_lexicon_unlocked(entries: List[Dict[str, List[str]]]) -> D
     lex_path.write_text(json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return reload_translation_lexicon()
 
-_MT_LITERAL_FIXES: Dict[str, List[Tuple[re.Pattern, str]]] = {
-    "en": [
-        (re.compile(r"\bblack silk\b", re.I), "black pantyhose"),
-        (re.compile(r"\bwhite silk\b", re.I), "white stockings"),
-        (re.compile(r"\b(?:meat|flesh)\s*silk\b", re.I), "nude pantyhose"),
-        (re.compile(r"\bgray silk\b|\bgrey silk\b", re.I), "grey pantyhose"),
-        (re.compile(r"\boriginal flavor\b|\boriginal taste\b", re.I), "worn"),
-        (re.compile(r"\bsweat feet\b", re.I), "sweaty feet"),
-        (re.compile(r"\bsmell socks\b", re.I), "sock sniffing"),
-        (re.compile(r"\bsmell shoes\b", re.I), "shoe sniffing"),
-        (re.compile(r"\bsmell feet\b", re.I), "foot sniffing"),
-        (re.compile(r"\bfemale\s*s\b", re.I), "femdom"),
-        (re.compile(r"\bmale\s*m\b", re.I), "male sub"),
-        (re.compile(r"\bfoot control\b|\blove feet\b", re.I), "foot fetish"),
-    ],
-    "ja": [
-        (re.compile(r"黒シルク"), "黒スト"),
-        (re.compile(r"白シルク"), "白タイツ"),
-        (re.compile(r"肉シルク"), "肌スト"),
-        (re.compile(r"オリジナル味|元の味|元の風味"), "使用済み"),
-        (re.compile(r"女性S"), "女王様"),
-        (re.compile(r"男性M"), "M男"),
-        (re.compile(r"足のコントロール|足を愛する"), "足フェチ"),
-    ],
-    "ko": [
-        (re.compile(r"검은\s*실크|블랙\s*실크"), "검스"),
-        (re.compile(r"흰\s*실크|화이트\s*실크"), "흰스"),
-        (re.compile(r"살\s*실크"), "살스"),
-        (re.compile(r"원래\s*맛|오리지널\s*맛"), "신던거"),
-        (re.compile(r"여성\s*S"), "여왕님"),
-        (re.compile(r"남성\s*M"), "마조남"),
-    ],
-    "zh": [],
-}
-
-
-def _post_process_mt_text(text: str, target_lang: str) -> str:
-    out = (text or "").strip()
-    if not out:
-        return ""
-    for pat, repl in _MT_LITERAL_FIXES.get(target_lang, []):
-        out = pat.sub(repl, out)
-    return re.sub(r"\s+", " ", out).strip()
-
 
 def _lookup_lexicon_exact(query: str, source_lang: str) -> Optional[Dict[str, List[str]]]:
-    k = query.strip().lstrip("#").strip().lower()
-    if not k:
+    collapsed = _normalize_compare_collapsed(query)
+    compact = _normalize_dedupe_key(query)
+    if not collapsed and not compact:
         return None
-    return LEXICON["exact_by_lang"].get(f"{source_lang}:{k}") or LEXICON["exact_any"].get(k)
+    return (
+        LEXICON["exact_by_lang"].get(f"{source_lang}:{collapsed}")
+        or LEXICON["exact_any"].get(collapsed)
+        or LEXICON["exact_by_lang"].get(f"{source_lang}:{compact}")
+        or LEXICON["exact_any"].get(compact)
+    )
 
 
 def detect_text_language(text: str) -> str:
@@ -151,102 +170,361 @@ def detect_text_language(text: str) -> str:
     return "en"
 
 
-def _http_get_json_sync(url: str, proxy_url: str = "", timeout_sec: float = 6.0) -> Any:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept": "application/json, text/plain, */*",
-    }
+def _is_timeout_exception(exc: BaseException) -> bool:
+    if isinstance(exc, (GrokTimeoutError, TimeoutError, socket.timeout, subprocess.TimeoutExpired)):
+        return True
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout)):
+        return True
+    low = f"{type(exc).__name__}: {exc}".lower()
+    return (
+        "timed out" in low
+        or "timeout" in low
+        or "aborted" in low
+    )
+
+
+def _is_proxy_tcp_reachable(proxy_url: str, timeout_sec: float = PROXY_PRECHECK_TIMEOUT_SEC) -> bool:
+    if not proxy_url:
+        return True
+    try:
+        parsed = urlparse(proxy_url)
+        host = parsed.hostname
+        scheme = (parsed.scheme or "").lower()
+        port = parsed.port or (1080 if scheme.startswith("socks") else (443 if scheme == "https" else 80))
+    except Exception:
+        return False
+    if not host or not port:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout_sec):
+            return True
+    except Exception:
+        return False
+
+
+def _http_post_json_sync(
+    url: str,
+    headers: Dict[str, str],
+    payload: Dict[str, Any],
+    proxy_url: str = "",
+    timeout_sec: float = GROK_API_TIMEOUT_SEC,
+) -> Tuple[int, str]:
+    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+
     if proxy_url and proxy_url.lower().startswith("socks"):
         curl_bin = shutil.which("curl.exe") or shutil.which("curl")
-        if curl_bin:
-            proc = subprocess.run(
-                [curl_bin, "-sS", "-m", str(int(timeout_sec)), "--proxy", proxy_url, "-A", headers["User-Agent"], url],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_sec + 2,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                return json.loads(proc.stdout)
-            raise RuntimeError(proc.stderr.strip() or "SOCKS 代理请求失败")
+        if not curl_bin:
+            raise RuntimeError("使用 SOCKS 代理需要系统可用 curl")
 
-    req = urllib.request.Request(url, headers=headers)
+        def _esc_cfg(val: str) -> str:
+            return str(val).replace("\\", "\\\\").replace('"', '\\"')
+
+        max_sec = max(10, int(round(timeout_sec)))
+        config_lines = [
+            f'url = "{_esc_cfg(url)}"',
+            f'proxy = "{_esc_cfg(proxy_url)}"',
+            'request = "POST"',
+            "connect-timeout = 10",
+            f"max-time = {max_sec}",
+            'write-out = "\\n__HTTP_CODE__:%{http_code}"',
+            "silent",
+            "show-error",
+            f'user-agent = "{ua}"',
+        ]
+        for hk, hv in headers.items():
+            config_lines.append(f'header = "{_esc_cfg(f"{hk}: {hv}")}"')
+        config_lines.append('header = "Content-Type: application/json"')
+        config_lines.append('header = "Accept: application/json"')
+
+        with tempfile.NamedTemporaryFile("wb", suffix=".json", delete=False) as tf:
+            tf.write(body_bytes)
+            tmp_body_path = tf.name
+        try:
+            config_lines.append(f'data-binary = "@{_esc_cfg(tmp_body_path)}"')
+            try:
+                proc = subprocess.run(
+                    [curl_bin, "-K", "-"],
+                    input=("\n".join(config_lines) + "\n").encode("utf-8"),
+                    capture_output=True,
+                    timeout=timeout_sec + 5.0,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise GrokTimeoutError("请求超时（超过45秒未响应），请检查网络或稍后重试") from exc
+
+            raw_out = (proc.stdout or b"").decode("utf-8", errors="replace")
+            err_txt = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+            marker = "\n__HTTP_CODE__:"
+            has_marker = marker in raw_out
+            status_code = 0
+            resp_body = raw_out
+            if has_marker:
+                resp_body, code_str = raw_out.rsplit(marker, 1)
+                try:
+                    status_code = int(code_str.strip() or "0")
+                except ValueError:
+                    status_code = 0
+
+            if proc.returncode == 28:
+                raise GrokTimeoutError("请求超时（超过45秒未响应），请检查网络或稍后重试")
+            if proc.returncode != 0 and (not has_marker or status_code == 0):
+                raise RuntimeError(err_txt or f"代理请求失败 (curl 退出码 {proc.returncode})")
+            if has_marker and status_code == 0:
+                raise RuntimeError(err_txt or "代理未收到有效的 HTTP 响应")
+            return (status_code if has_marker else 200), resp_body
+        finally:
+            try:
+                os.unlink(tmp_body_path)
+            except Exception:
+                pass
+
+    req_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": ua,
+        **headers,
+    }
+    req = urllib.request.Request(url, data=body_bytes, headers=req_headers, method="POST")
+    # Explicitly bypass system proxy when proxy_url is empty so direct-first truly stays direct.
     if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    else:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    try:
         with opener.open(req, timeout=timeout_sec) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
-
-
-def _translate_single_sync(
-    query: str,
-    source_lang: str,
-    target_lang: str,
-    proxy_url: str,
-    explicit_source: bool = False,
-) -> Dict[str, Any]:
-    exact_hit = _lookup_lexicon_exact(query, source_lang)
-    if exact_hit and (exact_hit.get(target_lang) or []):
-        tlist = exact_hit[target_lang]
-        return {"text": tlist[0], "provider": "lexicon"}
-
-    cache_key = (query.strip().lower(), source_lang, target_lang)
-    now = time.time()
-    with _translate_cache_lock:
-        cached = _translate_cache.get(cache_key)
-        if cached and cached[0] > now:
-            return dict(cached[1])
-        if cached:
-            _translate_cache.pop(cache_key, None)
-
-    meta_tl = TRANSLATE_LANG_META[target_lang]
-    meta_sl = TRANSLATE_LANG_META.get(source_lang, TRANSLATE_LANG_META["zh"])
-    g_sl = meta_sl["google"] if explicit_source else "auto"
-    g_url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl={quote(g_sl)}&tl={quote(meta_tl['google'])}&dt=t&q={quote(query)}"
-
-    def store_cache(res: Dict[str, Any]) -> Dict[str, Any]:
-        with _translate_cache_lock:
-            if len(_translate_cache) >= TRANSLATE_CACHE_MAX:
-                oldest_key = next(iter(_translate_cache), None)
-                if oldest_key is not None:
-                    _translate_cache.pop(oldest_key, None)
-            _translate_cache[cache_key] = (
-                time.time() + TRANSLATE_CACHE_TTL_SEC,
-                dict(res),
-            )
-        return res
-
-    proxy_candidates = [proxy_url, ""] if proxy_url else [""]
-    for pxy in proxy_candidates:
+            status = int(getattr(resp, "status", 200) or 200)
+            text = resp.read().decode("utf-8", errors="replace")
+            return status, text
+    except urllib.error.HTTPError as he:
+        err_text = ""
         try:
-            data = _http_get_json_sync(g_url, pxy, timeout_sec=5.5)
-            if isinstance(data, list) and data and isinstance(data[0], list):
-                raw_translated = "".join(str(seg[0]) for seg in data[0] if isinstance(seg, list) and seg and seg[0]).strip()
-                translated = _post_process_mt_text(raw_translated, target_lang)
-                if translated:
-                    return store_cache({"text": translated, "provider": "google"})
+            err_text = he.read().decode("utf-8", errors="replace")
         except Exception:
+            err_text = str(he)
+        return int(he.code), err_text
+    except Exception as exc:
+        if _is_timeout_exception(exc):
+            raise GrokTimeoutError("请求超时（超过45秒未响应），请检查网络或稍后重试") from exc
+        raise
+
+
+def _extract_api_error_detail(status_code: int, raw_body: str) -> str:
+    msg = ""
+    try:
+        parsed = json.loads(raw_body)
+        if isinstance(parsed, dict):
+            err_obj = parsed.get("error")
+            if isinstance(err_obj, dict) and err_obj.get("message"):
+                msg = str(err_obj["message"])
+            elif parsed.get("message"):
+                msg = str(parsed["message"])
+            elif parsed.get("detail"):
+                msg = str(parsed["detail"])
+    except Exception:
+        pass
+    raw_compact = re.sub(r"\s+", " ", (raw_body or "").strip())
+    raw_snippet = raw_compact[:480] + ("..." if len(raw_compact) > 480 else "")
+    msg_compact = re.sub(r"\s+", " ", (msg or "").strip())
+    if msg_compact and raw_snippet and raw_snippet != msg_compact:
+        body_part = raw_snippet[:320] + ("..." if len(raw_snippet) > 320 else "")
+        return f"HTTP {status_code}: {msg_compact} | 响应体: {body_part}"
+    chosen = msg_compact or raw_snippet
+    return f"HTTP {status_code}: {chosen}" if chosen else f"HTTP {status_code}"
+
+
+def _should_retry_without_response_format(status_code: int, raw_body: str) -> bool:
+    if status_code != 400:
+        return False
+    low = (raw_body or "").lower()
+    return (
+        "response_format" in low
+        or "json_object" in low
+        or "structured_outputs" in low
+        or ("unsupported" in low and "format" in low)
+        or ("not supported" in low and "format" in low)
+    )
+
+
+def _clean_grok_json_results(
+    raw_content: str,
+    source_word: str,
+    target_langs: List[str],
+) -> Dict[str, List[str]]:
+    cleaned_raw = re.sub(r"<think>[\s\S]*?</think>", "", raw_content or "", flags=re.I).strip()
+    cleaned_raw = re.sub(r"^```(?:json)?\s*", "", cleaned_raw, flags=re.I)
+    cleaned_raw = re.sub(r"\s*```$", "", cleaned_raw).strip()
+
+    match = re.search(r"\{[\s\S]*\}", cleaned_raw)
+    if not match:
+        raise RuntimeError("模型未返回有效的 JSON 对象")
+
+    try:
+        parsed = json.loads(match.group(0))
+    except Exception as exc:
+        raise RuntimeError(f"模型返回的 JSON 解析失败: {exc}")
+
+    if not isinstance(parsed, dict):
+        raise RuntimeError("模型返回结果不是有效的 JSON 对象")
+
+    src_compact = _normalize_dedupe_key(source_word)
+    out: Dict[str, List[str]] = {}
+
+    for tl in target_langs:
+        raw_val = parsed.get(tl)
+        if not isinstance(raw_val, list):
+            out[tl] = []
             continue
 
-    mm_sl = meta_sl["mymemory"]
-    mm_tl = meta_tl["mymemory"]
-    if mm_sl != mm_tl:
-        mm_url = f"https://api.mymemory.translated.net/get?q={quote(query)}&langpair={quote(mm_sl + '|' + mm_tl)}"
-        for pxy in (["", proxy_url] if proxy_url else [""]):
-            try:
-                data = _http_get_json_sync(mm_url, pxy, timeout_sec=6.0)
-                if isinstance(data, dict):
-                    resp_data = data.get("responseData") or {}
-                    translated = _post_process_mt_text(str(resp_data.get("translatedText") or "").strip(), target_lang)
-                    if translated and "MYMEMORY WARNING" not in translated.upper():
-                        return store_cache({"text": translated, "provider": "mymemory"})
-            except Exception:
+        seen = set()
+        items: List[str] = []
+        limit = 1 if tl == "zh" else 4
+        for cand in raw_val:
+            s = re.sub(r"\s+", " ", str(cand or "").strip().lstrip("#").strip()).strip()
+            if not s:
                 continue
+            cand_compact = _normalize_dedupe_key(s)
+            if not cand_compact:
+                continue
+            if cand_compact == src_compact and cand_compact not in _INTERNATIONAL_ABBR_WHITELIST:
+                continue
+            dedupe_key = s.lower()
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            items.append(s)
+            if len(items) >= limit:
+                break
+        out[tl] = items
 
-    raise RuntimeError(f"无法翻译至{meta_tl['label']}，请检查网络连接或代理设置")
+    return out
+
+
+def _translate_batch_with_grok_sync(
+    word: str,
+    source_lang: str,
+    target_langs: List[str],
+    proxy_url: str,
+    grok_cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, List[str]]:
+    cfg = grok_cfg or get_effective_grok_config()
+    api_base = str(cfg.get("api_base") or "").strip().rstrip("/")
+    api_key = str(cfg.get("api_key") or "").strip()
+    model = str(cfg.get("model") or "grok-4.5").strip() or "grok-4.5"
+    use_proxy = bool(cfg.get("use_proxy", False))
+
+    if not api_key:
+        raise GrokApiKeyMissingError("尚未配置 Grok API Key，请先点击右上角「设置」填写 API Key 后再试。")
+
+    endpoint = f"{api_base}/chat/completions"
+    user_prompt = f"源词: {word} | 源语言: {source_lang} | 目标语言: {', '.join(target_langs)}"
+    base_payload: Dict[str, Any] = {
+        "model": model,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": GROK_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    headers = {"Authorization": f"Bearer {api_key}"}
+
+    if use_proxy:
+        proxy_candidates = [proxy_url, ""] if proxy_url else [""]
+    else:
+        proxy_candidates = ["", proxy_url] if proxy_url else [""]
+
+    timeout_occurred = False
+    primary_err: Optional[Exception] = None
+    attempt_logs: List[str] = []
+
+    for pxy in proxy_candidates:
+        route_label = f"代理 {pxy}" if pxy else "直连"
+        if pxy and not _is_proxy_tcp_reachable(pxy, timeout_sec=PROXY_PRECHECK_TIMEOUT_SEC):
+            skip_msg = f"代理不可达（端口未开启或连接超时）: {pxy}"
+            print(f"[Grok API] 跳过{route_label}: {skip_msg}", file=sys.stderr)
+            attempt_logs.append(f"{route_label}: {skip_msg}")
+            if primary_err is None:
+                primary_err = RuntimeError(skip_msg)
+            continue
+
+        try:
+            status_code, resp_text = _http_post_json_sync(
+                endpoint, headers, base_payload, pxy, timeout_sec=GROK_API_TIMEOUT_SEC
+            )
+            if _should_retry_without_response_format(status_code, resp_text):
+                print(
+                    f"[Grok API] HTTP 400 不支持 response_format，自动降级重试 ({route_label}) endpoint={endpoint} body={resp_text}",
+                    file=sys.stderr,
+                )
+                fallback_payload = dict(base_payload)
+                fallback_payload.pop("response_format", None)
+                status_code, resp_text = _http_post_json_sync(
+                    endpoint, headers, fallback_payload, pxy, timeout_sec=GROK_API_TIMEOUT_SEC
+                )
+        except Exception as exc:
+            if _is_timeout_exception(exc):
+                timeout_occurred = True
+                t_msg = "请求超时（超过45秒未响应），请检查网络或稍后重试"
+                print(
+                    f"[Grok API] 请求超时 ({route_label}, >{int(GROK_API_TIMEOUT_SEC)}s) endpoint={endpoint} model={model}: {exc}",
+                    file=sys.stderr,
+                )
+                attempt_logs.append(f"{route_label}: {t_msg}")
+                if primary_err is None:
+                    primary_err = GrokTimeoutError(t_msg)
+            else:
+                print(
+                    f"[Grok API] 网络连接异常 ({route_label}) endpoint={endpoint} model={model}: {exc}",
+                    file=sys.stderr,
+                )
+                attempt_logs.append(f"{route_label}: {exc}")
+                if primary_err is None:
+                    primary_err = exc
+            continue
+
+        if status_code < 200 or status_code >= 300:
+            detail = _extract_api_error_detail(status_code, resp_text)
+            print(
+                f"[Grok API] 中转站返回 HTTP {status_code} ({route_label}) endpoint={endpoint} model={model}\nResponse Body: {resp_text}",
+                file=sys.stderr,
+            )
+            raise GrokHttpError(detail)
+
+        try:
+            data = json.loads(resp_text)
+        except Exception as parse_exc:
+            raw_head = re.sub(r"\s+", " ", (resp_text or "").strip())[:400]
+            print(
+                f"[Grok API] 响应非有效 JSON ({route_label}) endpoint={endpoint} status={status_code} body={resp_text}",
+                file=sys.stderr,
+            )
+            raise GrokHttpError(f"API 返回非 JSON 内容 ({parse_exc}): {raw_head}")
+
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices:
+            print(
+                f"[Grok API] 响应缺少 choices 内容 ({route_label}) endpoint={endpoint} body={resp_text}",
+                file=sys.stderr,
+            )
+            raise GrokHttpError("API 响应中缺少 choices 内容")
+        msg_obj = choices[0].get("message") if isinstance(choices[0], dict) else None
+        content = str((msg_obj or {}).get("content") or "").strip()
+        if not content:
+            print(
+                f"[Grok API] 响应 choices[0].message.content 为空 ({route_label}) endpoint={endpoint} body={resp_text}",
+                file=sys.stderr,
+            )
+            raise GrokHttpError("API 响应内容为空")
+
+        return _clean_grok_json_results(content, word, target_langs)
+
+    if timeout_occurred:
+        raise GrokTimeoutError("请求超时（超过45秒未响应），请检查网络或稍后重试")
+    if len(attempt_logs) > 1:
+        raise RuntimeError(f"Grok API 请求失败（{'；'.join(attempt_logs)}）")
+    raise RuntimeError(f"Grok API 请求失败: {primary_err or '网络连接异常'}")
 
 
 def format_translated_token(translated: str, has_hash: bool) -> str:
@@ -265,7 +543,7 @@ def format_translated_token(translated: str, has_hash: bool) -> str:
             if not sanitized:
                 continue
             if multi and sanitized.isascii() and sanitized[0].isalpha():
-                camel_parts.append(sanitized[0].upper() + sanitized.slice(1) if hasattr(sanitized, "slice") else sanitized[0].upper() + sanitized[1:])
+                camel_parts.append(sanitized[0].upper() + sanitized[1:])
             else:
                 camel_parts.append(sanitized)
         camel = "".join(camel_parts)
@@ -327,7 +605,8 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
         })
 
     auto_sync_system_proxy()
-    proxy_url = user_settings.get("proxy", "").strip()
+    proxy_url = str(user_settings.get("proxy") or "").strip()
+    grok_cfg = get_effective_grok_config()
 
     primary_source_lang = parsed_terms[0]["source_lang"]
     raw_targets = body.get("targets")
@@ -364,7 +643,10 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
         custom_map = get_custom_lexicon_for_source(clean_q)
         built_in_entry = _lookup_lexicon_exact(clean_q, term_sl)
 
-        async def run_one(tl: str):
+        resolved_by_lang: Dict[str, Dict[str, Any]] = {}
+        missing_langs: List[str] = []
+
+        for tl in targets:
             custom_list = _dedupe_terms(custom_map.get(tl) or [])
             built_in_list = _dedupe_terms(list(built_in_entry.get(tl) or []) if built_in_entry else [])
 
@@ -380,7 +662,7 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
                 ]
                 all_alts = _dedupe_terms([*custom_alts, *built_in_extras])
                 kw_tok = format_translated_token(primary_text, has_hash_flag)
-                return {
+                resolved_by_lang[tl] = {
                     "lang": tl,
                     "label": TRANSLATE_LANG_META[tl]["label"],
                     "text": primary_text,
@@ -397,6 +679,7 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
                     "provider": "custom",
                     "ok": True,
                 }
+                continue
 
             if tl == term_sl:
                 primary_norm = re.sub(r"^#+", "", clean_q).lower()
@@ -404,7 +687,7 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
                     x for x in built_in_list if re.sub(r"^#+", "", x).lower() != primary_norm
                 ]
                 kw_tok = format_translated_token(clean_q, has_hash_flag)
-                return {
+                resolved_by_lang[tl] = {
                     "lang": tl,
                     "label": TRANSLATE_LANG_META[tl]["label"],
                     "text": clean_q,
@@ -419,12 +702,13 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
                     "provider": "source",
                     "ok": True,
                 }
+                continue
 
             if built_in_list:
                 primary_text = built_in_list[0]
                 built_in_extras = built_in_list[1:]
                 kw_tok = format_translated_token(primary_text, has_hash_flag)
-                return {
+                resolved_by_lang[tl] = {
                     "lang": tl,
                     "label": TRANSLATE_LANG_META[tl]["label"],
                     "text": primary_text,
@@ -439,40 +723,113 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
                     "provider": "lexicon",
                     "ok": True,
                 }
+                continue
 
-            try:
-                res = await asyncio.to_thread(_translate_single_sync, clean_q, term_sl, tl, proxy_url)
-                text_out = res["text"]
-                kw_tok = format_translated_token(text_out, has_hash_flag)
-                return {
+            cache_key = (clean_q.strip().lower(), term_sl, tl)
+            cached_val: Optional[Dict[str, Any]] = None
+            now = time.time()
+            with _translate_cache_lock:
+                entry_c = _translate_cache.get(cache_key)
+                if entry_c and entry_c[0] > now:
+                    cached_val = dict(entry_c[1])
+                elif entry_c:
+                    _translate_cache.pop(cache_key, None)
+
+            if cached_val and cached_val.get("text"):
+                primary_text = str(cached_val["text"])
+                alts = list(cached_val.get("alternatives") or [])
+                kw_tok = format_translated_token(primary_text, has_hash_flag)
+                resolved_by_lang[tl] = {
                     "lang": tl,
                     "label": TRANSLATE_LANG_META[tl]["label"],
-                    "text": text_out,
+                    "text": primary_text,
                     "token": kw_tok,
                     "keyword_token": kw_tok,
-                    "alternatives": [],
-                    "alternative_tokens": [],
+                    "alternatives": alts,
+                    "alternative_tokens": [
+                        tok for tok in (format_translated_token(a, has_hash_flag) for a in alts) if tok
+                    ],
                     "active_alternatives": [],
                     "active_alternative_tokens": [],
-                    "provider": res.get("provider", "google"),
+                    "provider": cached_val.get("provider", "grok"),
                     "ok": True,
                 }
-            except Exception as exc:
-                return {
-                    "lang": tl,
-                    "label": TRANSLATE_LANG_META[tl]["label"],
-                    "text": "",
-                    "token": "",
-                    "keyword_token": "",
-                    "alternatives": [],
-                    "alternative_tokens": [],
-                    "active_alternatives": [],
-                    "active_alternative_tokens": [],
-                    "error": str(exc),
-                    "ok": False,
-                }
+            else:
+                missing_langs.append(tl)
 
-        term_results = await asyncio.gather(*(run_one(tl) for tl in targets))
+        if missing_langs:
+            try:
+                grok_res = await asyncio.to_thread(
+                    _translate_batch_with_grok_sync,
+                    clean_q,
+                    term_sl,
+                    missing_langs,
+                    proxy_url,
+                    grok_cfg,
+                )
+                for tl in missing_langs:
+                    terms_list = grok_res.get(tl) or []
+                    if terms_list:
+                        primary_text = terms_list[0]
+                        alts = terms_list[1:]
+                        cache_key = (clean_q.strip().lower(), term_sl, tl)
+                        with _translate_cache_lock:
+                            if len(_translate_cache) >= TRANSLATE_CACHE_MAX:
+                                oldest_key = next(iter(_translate_cache), None)
+                                if oldest_key is not None:
+                                    _translate_cache.pop(oldest_key, None)
+                            _translate_cache[cache_key] = (
+                                time.time() + TRANSLATE_CACHE_TTL_SEC,
+                                {"text": primary_text, "alternatives": alts, "provider": "grok"},
+                            )
+                        kw_tok = format_translated_token(primary_text, has_hash_flag)
+                        resolved_by_lang[tl] = {
+                            "lang": tl,
+                            "label": TRANSLATE_LANG_META[tl]["label"],
+                            "text": primary_text,
+                            "token": kw_tok,
+                            "keyword_token": kw_tok,
+                            "alternatives": alts,
+                            "alternative_tokens": [
+                                tok for tok in (format_translated_token(a, has_hash_flag) for a in alts) if tok
+                            ],
+                            "active_alternatives": [],
+                            "active_alternative_tokens": [],
+                            "provider": "grok",
+                            "ok": True,
+                        }
+                    else:
+                        resolved_by_lang[tl] = {
+                            "lang": tl,
+                            "label": TRANSLATE_LANG_META[tl]["label"],
+                            "text": "",
+                            "token": "",
+                            "keyword_token": "",
+                            "alternatives": [],
+                            "alternative_tokens": [],
+                            "active_alternatives": [],
+                            "active_alternative_tokens": [],
+                            "error": f"未能译出{TRANSLATE_LANG_META[tl]['label']}",
+                            "ok": False,
+                        }
+            except Exception as exc:
+                err_msg = str(exc)
+                for tl in missing_langs:
+                    resolved_by_lang[tl] = {
+                        "lang": tl,
+                        "label": TRANSLATE_LANG_META[tl]["label"],
+                        "text": "",
+                        "token": "",
+                        "keyword_token": "",
+                        "alternatives": [],
+                        "alternative_tokens": [],
+                        "active_alternatives": [],
+                        "active_alternative_tokens": [],
+                        "error": err_msg,
+                        "ok": False,
+                    }
+
+        term_results = [resolved_by_lang[tl] for tl in targets]
         return {
             **term_info,
             "translations": term_results,
@@ -480,9 +837,21 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
 
     term_outputs = await asyncio.gather(*(translate_term_item(t) for t in parsed_terms))
     all_translations = [tr for t in term_outputs for tr in t["translations"]]
-    if not any(r.get("ok") for r in all_translations):
-        first_err = next((r.get("error") for r in all_translations if r.get("error")), "翻译服务暂时不可用，请检查网络或代理设置")
+    non_source = [r for r in all_translations if r.get("provider") != "source"]
+    if non_source and not any(r.get("ok") for r in non_source):
+        first_err = next((r.get("error") for r in non_source if r.get("error")), "翻译服务暂时不可用，请检查设置与网络")
         raise HTTPException(status_code=502, detail=first_err)
+    if not any(r.get("ok") for r in all_translations):
+        first_err = next((r.get("error") for r in all_translations if r.get("error")), "翻译服务暂时不可用，请检查设置与网络")
+        raise HTTPException(status_code=502, detail=first_err)
+
+    warnings: List[str] = []
+    seen_warn = set()
+    for r in non_source:
+        err_txt = str(r.get("error") or "").strip()
+        if not r.get("ok") and err_txt and err_txt not in seen_warn:
+            seen_warn.add(err_txt)
+            warnings.append(err_txt)
 
     first_term = term_outputs[0]
     return {
@@ -494,6 +863,7 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
         "source_label": first_term["source_label"],
         "translations": first_term["translations"],
         "terms": term_outputs,
+        "warnings": warnings,
     }
 
 
@@ -537,14 +907,14 @@ async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto")
     src_lang = req_lang if explicit_source else detect_text_language(clean_word)
 
     auto_sync_system_proxy()
-    proxy_url = user_settings.get("proxy", "")
+    proxy_url = str(user_settings.get("proxy") or "").strip()
 
     with _lexicon_lock:
         current = reload_translation_lexicon()
-        lower_key = clean_word.lower()
+        norm_key = _normalize_dedupe_key(clean_word)
         for idx, entry in enumerate(current["entries"]):
             if any(
-                str(w or "").strip().lower() == lower_key
+                _normalize_dedupe_key(str(w or "")) == norm_key
                 for lc in TRANSLATE_LANG_ORDER
                 for w in (entry.get(lc) or [])
             ):
@@ -563,21 +933,35 @@ async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto")
                     "zhWords": zh_words,
                 }
 
+    grok_cfg = get_effective_grok_config()
+    if not grok_cfg.get("api_key"):
+        raise HTTPException(
+            status_code=400,
+            detail="尚未配置 Grok API Key，请先在右上角「设置」中填写 API Key 后再新增词条（已有词库检索不受影响）。",
+        )
+
     new_entry: Dict[str, List[str]] = {"zh": [], "en": [], "ja": [], "ko": []}
     new_entry[src_lang] = [clean_word]
     other_langs = [lc for lc in TRANSLATE_LANG_ORDER if lc != src_lang]
     warnings: List[str] = []
 
-    async def fill_one(tl: str) -> None:
-        try:
-            tr = await asyncio.to_thread(_translate_single_sync, clean_word, src_lang, tl, proxy_url, explicit_source)
-            txt = str(tr.get("text") or "").strip()
-            if txt:
-                new_entry[tl] = [txt]
-        except Exception as exc:
-            warnings.append(f"{TRANSLATE_LANG_META[tl]['label']}: {exc}")
-
-    await asyncio.gather(*(fill_one(tl) for tl in other_langs))
+    try:
+        translated_map = await asyncio.to_thread(
+            _translate_batch_with_grok_sync,
+            clean_word,
+            src_lang,
+            other_langs,
+            proxy_url,
+            grok_cfg,
+        )
+        for tl in other_langs:
+            vals = translated_map.get(tl) or []
+            if vals:
+                new_entry[tl] = vals
+            else:
+                warnings.append(f"{TRANSLATE_LANG_META[tl]['label']}: 未返回有效译词")
+    except Exception as exc:
+        warnings.append(f"Grok 自动翻译失败: {exc}")
 
     if not new_entry["zh"]:
         new_entry["zh"] = [clean_word]

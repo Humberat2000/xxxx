@@ -61,6 +61,7 @@ export interface HealthData {
   proxy_auto_synced: boolean;
   proxy_last_sync_at: string;
   has_token: boolean;
+  has_grok_api_key?: boolean;
   is_windows?: boolean;
   history_count?: number;
   history_path?: string;
@@ -73,6 +74,11 @@ export interface SettingsData {
   auth_token: string;
   proxy: string;
   proxy_mode: 'auto' | 'manual';
+  grok_api_base?: string;
+  grok_model?: string;
+  grok_use_proxy?: boolean;
+  has_grok_api_key?: boolean;
+  grok_api_key_masked?: string;
   proxy_auto_synced?: boolean;
   proxy_last_sync_at?: string;
 }
