@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -6,13 +6,17 @@ import {
   Film,
   FolderOpen,
   Image as ImageIcon,
+  LayoutGrid,
+  List,
   RefreshCw,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { consoleApi, formatApiError } from '../../api/client';
 import type { DownloadedFileItem } from '../../types/console';
 import { formatBytes } from '../../utils/xQuery';
+import { SelectField } from '../SelectField';
 
 interface DownloadsModalProps {
   open: boolean;
@@ -20,15 +24,34 @@ interface DownloadsModalProps {
   onClose: () => void;
 }
 
+type KindFilter = 'all' | 'image' | 'video' | 'text' | 'json';
+type SortMode = 'mtime_desc' | 'mtime_asc' | 'size_desc' | 'name_asc';
+type ViewMode = 'list' | 'grid';
+
+function getTopFolder(relPath: string): string {
+  const parts = String(relPath || '').split('/').filter(Boolean);
+  return parts.length > 1 ? parts[0] : '(根目录)';
+}
+
 export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir, onClose }) => {
   const [files, setFiles] = useState<DownloadedFileItem[]>([]);
+  const [folders, setFolders] = useState<string[]>([]);
   const [resolvedDir, setResolvedDir] = useState('');
-  const [selectedIdx, setSelectedIdx] = useState<number>(-1);
+  const [selectedPath, setSelectedPath] = useState('');
+  const [checkedPaths, setCheckedPaths] = useState<string[]>([]);
+  const [query, setQuery] = useState('');
+  const [selectedFolder, setSelectedFolder] = useState('all');
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [sortBy, setSortBy] = useState<SortMode>('mtime_desc');
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [textPreview, setTextPreview] = useState('');
   const [textLoading, setTextLoading] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [armedDeletePath, setArmedDeletePath] = useState('');
+  const [armedBatchDelete, setArmedBatchDelete] = useState(false);
 
   const refreshList = useCallback(async () => {
     setLoading(true);
@@ -37,11 +60,17 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
       const res = await consoleApi.listDownloads(outputDir);
       const list = res.files || [];
       setFiles(list);
+      const folderSet = new Set<string>(Array.isArray(res.folders) ? res.folders : []);
+      if (folderSet.size === 0) {
+        list.forEach((f) => folderSet.add(getTopFolder(f.relPath)));
+      }
+      setFolders(Array.from(folderSet));
       setResolvedDir(res.dir || res.root || outputDir);
-      setSelectedIdx((prev) => {
-        if (list.length === 0) return -1;
-        if (prev >= 0 && prev < list.length) return prev;
-        return 0;
+      const validPaths = new Set(list.map((f) => f.relPath));
+      setCheckedPaths((prev) => prev.filter((p) => validPaths.has(p)));
+      setSelectedPath((prev) => {
+        if (prev && validPaths.has(prev)) return prev;
+        return list[0]?.relPath || '';
       });
     } catch (err) {
       setError(formatApiError(err, '加载已下载文件失败'));
@@ -53,10 +82,50 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
   useEffect(() => {
     if (!open) return;
     setArmedDeletePath('');
+    setArmedBatchDelete(false);
+    setNotice('');
     refreshList();
   }, [open, refreshList]);
 
-  const currentFile = selectedIdx >= 0 && selectedIdx < files.length ? files[selectedIdx] : null;
+  const visibleFiles = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const filtered = files.filter((f) => {
+      if (kindFilter !== 'all' && f.kind !== kindFilter) return false;
+      if (selectedFolder !== 'all' && getTopFolder(f.relPath) !== selectedFolder) return false;
+      if (q && !f.name.toLowerCase().includes(q) && !f.relPath.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      if (sortBy === 'mtime_asc') return (a.mtimeMs || 0) - (b.mtimeMs || 0);
+      if (sortBy === 'size_desc') return b.size - a.size;
+      if (sortBy === 'name_asc') return a.name.localeCompare(b.name, 'zh-CN');
+      return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+    });
+    return sorted;
+  }, [files, query, kindFilter, selectedFolder, sortBy]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (visibleFiles.length === 0) {
+      if (selectedPath) setSelectedPath('');
+      return;
+    }
+    if (!visibleFiles.some((f) => f.relPath === selectedPath)) {
+      setSelectedPath(visibleFiles[0].relPath);
+    }
+  }, [open, visibleFiles, selectedPath]);
+
+  const selectedIdx = useMemo(
+    () => visibleFiles.findIndex((f) => f.relPath === selectedPath),
+    [visibleFiles, selectedPath],
+  );
+  const currentFile = selectedIdx >= 0 ? visibleFiles[selectedIdx] : null;
+  const checkedSet = useMemo(() => new Set(checkedPaths), [checkedPaths]);
+  const allVisibleChecked =
+    visibleFiles.length > 0 && visibleFiles.every((f) => checkedSet.has(f.relPath));
 
   useEffect(() => {
     if (!open || !currentFile) {
@@ -78,26 +147,55 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (files.length === 0) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (visibleFiles.length === 0) return;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        setSelectedIdx((i) => (i > 0 ? i - 1 : files.length - 1));
+        const cur = visibleFiles.findIndex((f) => f.relPath === selectedPath);
+        const nextIdx = cur > 0 ? cur - 1 : visibleFiles.length - 1;
+        setSelectedPath(visibleFiles[nextIdx].relPath);
         setArmedDeletePath('');
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        setSelectedIdx((i) => (i + 1) % files.length);
+        const cur = visibleFiles.findIndex((f) => f.relPath === selectedPath);
+        const nextIdx = cur >= 0 ? (cur + 1) % visibleFiles.length : 0;
+        setSelectedPath(visibleFiles[nextIdx].relPath);
         setArmedDeletePath('');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, files.length]);
+  }, [open, visibleFiles, selectedPath]);
 
   if (!open) return null;
 
   const mediaUrl = currentFile
     ? `/api/downloads/file?path=${encodeURIComponent(currentFile.relPath)}&dir=${encodeURIComponent(outputDir)}`
     : '';
+
+  const toggleCheckedPath = (relPath: string) => {
+    setArmedBatchDelete(false);
+    setCheckedPaths((prev) =>
+      prev.includes(relPath) ? prev.filter((p) => p !== relPath) : [...prev, relPath],
+    );
+  };
+
+  const handleToggleSelectAllVisible = () => {
+    setArmedBatchDelete(false);
+    const visPaths = visibleFiles.map((f) => f.relPath);
+    if (allVisibleChecked) {
+      const visSet = new Set(visPaths);
+      setCheckedPaths((prev) => prev.filter((p) => !visSet.has(p)));
+    } else {
+      setCheckedPaths((prev) => Array.from(new Set([...prev, ...visPaths])));
+    }
+  };
 
   const handleReveal = async () => {
     if (!currentFile) return;
@@ -116,11 +214,58 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
     try {
       await consoleApi.deleteDownloadFile(relPath, outputDir);
       setArmedDeletePath('');
+      setNotice('已删除选中文件。');
       await refreshList();
     } catch (err) {
       setError(formatApiError(err, '删除文件失败'));
     }
   };
+
+  const handleBatchDelete = async () => {
+    if (checkedPaths.length === 0 || batchDeleting) return;
+    if (!armedBatchDelete) {
+      setArmedBatchDelete(true);
+      return;
+    }
+    setBatchDeleting(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await consoleApi.batchDeleteDownloads(checkedPaths, outputDir);
+      setArmedBatchDelete(false);
+      setCheckedPaths([]);
+      if (res.failed && res.failed.length > 0) {
+        setError(`已删除 ${res.deletedCount} 个文件，另有 ${res.failed.length} 个删除失败。`);
+      } else {
+        setNotice(`已批量删除 ${res.deletedCount} 个文件。`);
+      }
+      await refreshList();
+    } catch (err) {
+      setError(formatApiError(err, '批量删除文件失败'));
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
+  const folderOptions = [
+    { value: 'all', label: `全部目录 (${files.length})` },
+    ...folders.map((dir) => ({ value: dir, label: dir })),
+  ];
+
+  const kindOptions = [
+    { value: 'all', label: '全部类型' },
+    { value: 'image', label: '图片' },
+    { value: 'video', label: '视频' },
+    { value: 'text', label: '文本' },
+    { value: 'json', label: 'JSON' },
+  ];
+
+  const sortOptions = [
+    { value: 'mtime_desc', label: '最新下载优先' },
+    { value: 'mtime_asc', label: '最早下载优先' },
+    { value: 'size_desc', label: '文件由大到小' },
+    { value: 'name_asc', label: '文件名 A-Z' },
+  ];
 
   return (
     <div
@@ -130,12 +275,15 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-5xl h-[85vh] rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-6xl h-[88vh] rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl flex flex-col overflow-hidden">
         <div className="px-5 py-3.5 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h3 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100 flex items-center gap-2">
               <ImageIcon className="w-4 h-4 text-[#C96442] dark:text-[#D97757]" />
-              <span>已下载媒体浏览器 ({files.length})</span>
+              <span>
+                已下载媒体浏览器 ({visibleFiles.length}
+                {visibleFiles.length !== files.length ? ` / ${files.length}` : ''})
+              </span>
             </h3>
             <p className="text-[11px] font-mono text-stone-400 dark:text-stone-500 truncate mt-0.5">
               {resolvedDir}
@@ -160,61 +308,266 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
           </div>
         </div>
 
+        {/* Filter, Sort, View & Batch Actions Toolbar */}
+        <div className="px-5 py-2.5 border-b border-stone-200/80 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513]/80 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+            <div className="relative flex-1 min-w-[160px] max-w-xs">
+              <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="downloads-search-input"
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="筛选文件名或路径..."
+                className="w-full h-7 pl-8 pr-7 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs text-stone-800 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            <SelectField
+              ariaLabel="目录筛选"
+              value={selectedFolder}
+              options={folderOptions}
+              onChange={setSelectedFolder}
+              size="sm"
+              tone="card"
+            />
+            <SelectField
+              ariaLabel="文件类型筛选"
+              value={kindFilter}
+              options={kindOptions}
+              onChange={(val) => setKindFilter(val as KindFilter)}
+              size="sm"
+              tone="card"
+            />
+            <SelectField
+              ariaLabel="文件排序"
+              value={sortBy}
+              options={sortOptions}
+              onChange={(val) => setSortBy(val as SortMode)}
+              size="sm"
+              tone="card"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleSelectAllVisible}
+              disabled={visibleFiles.length === 0}
+              className="h-7 px-2.5 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-40 cursor-pointer transition-colors"
+            >
+              {allVisibleChecked ? '取消全选' : '全选当前'}
+            </button>
+
+            {checkedPaths.length > 0 && (
+              <button
+                id="btn-batch-delete-downloads"
+                type="button"
+                disabled={batchDeleting}
+                onClick={handleBatchDelete}
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                  armedBatchDelete
+                    ? 'bg-rose-600 text-white'
+                    : 'border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-[#1C1B19] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {batchDeleting
+                    ? '删除中...'
+                    : armedBatchDelete
+                      ? `确认批量删除 (${checkedPaths.length})`
+                      : `批量删除 (${checkedPaths.length})`}
+                </span>
+              </button>
+            )}
+
+            <div className="inline-flex items-center p-0.5 rounded-md bg-stone-200/70 dark:bg-stone-800 border border-stone-200 dark:border-stone-700">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                title="列表视图"
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  viewMode === 'list'
+                    ? 'bg-white dark:bg-[#1C1B19] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                    : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-200'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('grid')}
+                title="缩略图网格视图"
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  viewMode === 'grid'
+                    ? 'bg-white dark:bg-[#1C1B19] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                    : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-200'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+
         {error && (
-          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 border-b border-rose-200 dark:border-rose-900">
+          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 border-b border-rose-200 dark:border-rose-900 shrink-0">
             {error}
+          </div>
+        )}
+        {!error && notice && (
+          <div className="px-5 py-2 bg-emerald-50 dark:bg-emerald-950/30 text-xs text-emerald-700 dark:text-emerald-300 border-b border-emerald-200 dark:border-emerald-900 shrink-0">
+            {notice}
           </div>
         )}
 
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12">
-          {/* File list */}
-          <div className="ui-scroll md:col-span-4 border-b md:border-b-0 md:border-r border-stone-200 dark:border-stone-800 overflow-y-auto p-2 space-y-1">
+          {/* File list / grid */}
+          <div
+            className={`ui-scroll ${viewMode === 'grid' ? 'md:col-span-5' : 'md:col-span-4'} border-b md:border-b-0 md:border-r border-stone-200 dark:border-stone-800 overflow-y-auto p-2.5`}
+          >
             {loading && files.length === 0 ? (
               <div className="p-6 text-center text-xs text-stone-400">正在扫描目录...</div>
-            ) : files.length === 0 ? (
-              <div className="p-6 text-center text-xs text-stone-400">当前目录暂无已下载文件。</div>
-            ) : (
-              files.map((f, idx) => {
-                const active = idx === selectedIdx;
-                return (
-                  <button
-                    key={f.relPath}
-                    type="button"
-                    onClick={() => {
-                      setSelectedIdx(idx);
-                      setArmedDeletePath('');
-                    }}
-                    className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center gap-2.5 transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#C96442] dark:bg-[#D97757] text-white'
-                        : 'hover:bg-stone-100 dark:hover:bg-stone-800/70 text-stone-700 dark:text-stone-200'
-                    }`}
-                  >
-                    {f.kind === 'video' ? (
-                      <Film className="w-4 h-4 shrink-0" />
-                    ) : f.kind === 'image' ? (
-                      <ImageIcon className="w-4 h-4 shrink-0" />
-                    ) : (
-                      <FileText className="w-4 h-4 shrink-0" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium">{f.name}</div>
-                      <div
-                        className={`text-[11px] font-mono truncate ${
-                          active ? 'text-white/80' : 'text-stone-400 dark:text-stone-500'
-                        }`}
+            ) : visibleFiles.length === 0 ? (
+              <div className="p-6 text-center text-xs text-stone-400">
+                {files.length === 0 ? '当前目录暂无已下载文件。' : '没有符合当前筛选条件的文件。'}
+              </div>
+            ) : viewMode === 'list' ? (
+              <div className="space-y-1">
+                {visibleFiles.map((f) => {
+                  const active = f.relPath === selectedPath;
+                  const checked = checkedSet.has(f.relPath);
+                  return (
+                    <div
+                      key={f.relPath}
+                      className={`w-full px-2.5 py-2 rounded-lg text-xs flex items-center gap-2 transition-colors ${
+                        active
+                          ? 'bg-[#C96442] dark:bg-[#D97757] text-white'
+                          : 'hover:bg-stone-100 dark:hover:bg-stone-800/70 text-stone-700 dark:text-stone-200'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        aria-label={`选择 ${f.name}`}
+                        onChange={() => toggleCheckedPath(f.relPath)}
+                        className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] shrink-0 cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPath(f.relPath);
+                          setArmedDeletePath('');
+                        }}
+                        className="min-w-0 flex-1 text-left flex items-center gap-2 cursor-pointer"
                       >
-                        {formatBytes(f.size)} · {f.relPath}
-                      </div>
+                        {f.kind === 'video' ? (
+                          <Film className="w-4 h-4 shrink-0" />
+                        ) : f.kind === 'image' ? (
+                          <ImageIcon className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <FileText className="w-4 h-4 shrink-0" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">{f.name}</div>
+                          <div
+                            className={`text-[11px] font-mono truncate ${
+                              active ? 'text-white/80' : 'text-stone-400 dark:text-stone-500'
+                            }`}
+                          >
+                            {formatBytes(f.size)} · {f.relPath}
+                          </div>
+                        </div>
+                      </button>
                     </div>
-                  </button>
-                );
-              })
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                {visibleFiles.map((f) => {
+                  const active = f.relPath === selectedPath;
+                  const checked = checkedSet.has(f.relPath);
+                  const thumbUrl = `/api/downloads/file?path=${encodeURIComponent(f.relPath)}&dir=${encodeURIComponent(outputDir)}`;
+                  return (
+                    <div
+                      key={f.relPath}
+                      className={`relative rounded-lg border overflow-hidden transition-all ${
+                        active
+                          ? 'border-[#C96442] dark:border-[#D97757] ring-2 ring-[#C96442]/30'
+                          : 'border-stone-200 dark:border-stone-800 hover:border-stone-300 dark:hover:border-stone-700'
+                      }`}
+                    >
+                      <label
+                        className="absolute top-1.5 left-1.5 z-10 p-1 rounded bg-white/85 dark:bg-stone-900/85 backdrop-blur-xs cursor-pointer flex items-center"
+                        title={`勾选 ${f.name}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleCheckedPath(f.relPath)}
+                          className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] cursor-pointer"
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPath(f.relPath);
+                          setArmedDeletePath('');
+                        }}
+                        className="w-full text-left cursor-pointer block"
+                      >
+                        <div className="aspect-square bg-stone-100 dark:bg-stone-900 flex items-center justify-center overflow-hidden">
+                          {f.kind === 'image' ? (
+                            <img
+                              src={thumbUrl}
+                              alt={f.name}
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : f.kind === 'video' ? (
+                            <div className="flex flex-col items-center gap-1 text-stone-400">
+                              <Film className="w-7 h-7" />
+                              <span className="text-[10px] font-mono uppercase">VIDEO</span>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-center gap-1 text-stone-400">
+                              <FileText className="w-7 h-7" />
+                              <span className="text-[10px] font-mono uppercase">{f.kind}</span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="px-2 py-1.5 bg-white dark:bg-[#1C1B19]">
+                          <div className="truncate text-[11px] font-medium text-stone-800 dark:text-stone-200">
+                            {f.name}
+                          </div>
+                          <div className="text-[10px] font-mono text-stone-400 truncate">
+                            {formatBytes(f.size)}
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
 
           {/* Preview pane */}
-          <div className="md:col-span-8 flex flex-col min-h-0 bg-stone-50/70 dark:bg-[#161513]">
+          <div
+            className={`${viewMode === 'grid' ? 'md:col-span-7' : 'md:col-span-8'} flex flex-col min-h-0 bg-stone-50/70 dark:bg-[#161513]`}
+          >
             {currentFile ? (
               <>
                 <div className="ui-scroll flex-1 min-h-0 flex items-center justify-center p-4 overflow-auto">
@@ -242,9 +595,10 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={files.length <= 1}
+                      disabled={visibleFiles.length <= 1}
                       onClick={() => {
-                        setSelectedIdx((i) => (i > 0 ? i - 1 : files.length - 1));
+                        const prevIdx = selectedIdx > 0 ? selectedIdx - 1 : visibleFiles.length - 1;
+                        setSelectedPath(visibleFiles[prevIdx].relPath);
                         setArmedDeletePath('');
                       }}
                       className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-700/80 hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-40 cursor-pointer transition-colors"
@@ -253,13 +607,14 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                       <ChevronLeft className="w-4 h-4" />
                     </button>
                     <span className="font-mono text-xs px-2 text-stone-600 dark:text-stone-400 tabular-nums">
-                      {selectedIdx + 1} / {files.length}
+                      {selectedIdx + 1} / {visibleFiles.length}
                     </span>
                     <button
                       type="button"
-                      disabled={files.length <= 1}
+                      disabled={visibleFiles.length <= 1}
                       onClick={() => {
-                        setSelectedIdx((i) => (i + 1) % files.length);
+                        const nextIdx = (selectedIdx + 1) % visibleFiles.length;
+                        setSelectedPath(visibleFiles[nextIdx].relPath);
                         setArmedDeletePath('');
                       }}
                       className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-700/80 hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-40 cursor-pointer transition-colors"

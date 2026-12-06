@@ -263,13 +263,17 @@ def build_cli_args(exe_path: str, payload: Dict[str, Any], settings: Dict[str, s
         args.extend(["-d", out_dir])
     if settings.get("proxy", "").strip():
         args.extend(["--proxy", config.normalize_proxy_url(settings["proxy"])])
-    abort_after = int(payload.get("abort_after") or 0)
+    abort_after = int(payload.get("abort_after") or payload.get("abort_after_skips") or 0)
     if 0 < abort_after <= 100000:
         args.extend(["-A", str(abort_after)])
     if payload.get("no_skip"):
         args.append("--no-skip")
     if payload.get("windows_filenames", True):
         args.append("--windows-filenames")
+
+    normalized_payload = dict(payload)
+    if not normalized_payload.get("range_limit") and normalized_payload.get("range"):
+        normalized_payload["range_limit"] = normalized_payload.get("range")
 
     for flag, key, pat in [
         ("--filesize-min", "filesize_min", r"^[0-9]+(?:\.[0-9]+)?[kKmMgGtT]?$"),
@@ -279,7 +283,7 @@ def build_cli_args(exe_path: str, payload: Dict[str, Any], settings: Dict[str, s
         ("--sleep", "sleep", r"^[0-9]+(?:\.[0-9]+)?(?:-[0-9]+(?:\.[0-9]+)?)?$"),
         ("-r", "rate_limit", r"^[0-9]+(?:\.[0-9]+)?[kKmMgG]?$"),
     ]:
-        val = config.safe_simple_token(payload.get(key), pat)
+        val = config.safe_simple_token(normalized_payload.get(key), pat)
         if val:
             args.extend([flag, val])
 
@@ -331,6 +335,112 @@ def probe_http_endpoint_sync(url: str, proxy_url: str = "", timeout_sec: float =
         return {"reachable": False, "status": 0, "latency_ms": int((time.time() - started) * 1000), "error": str(exc)}
 
 
+X_PUBLIC_WEB_BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
+
+
+def _http_get_with_headers_sync(url: str, headers: Dict[str, str], proxy_url: str = "", timeout_sec: float = 6.5) -> Tuple[int, str, str]:
+    if proxy_url and proxy_url.lower().startswith("socks"):
+        curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+        if not curl_bin:
+            raise RuntimeError("缺少 curl 以通过 SOCKS 代理校验")
+        cmd = [curl_bin, "-sS", "-i", "-m", str(int(timeout_sec)), "--proxy", proxy_url]
+        for k, v in headers.items():
+            cmd.extend(["-H", f"{k}: {v}"])
+        cmd.append(url)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec + 2,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+        )
+        raw = proc.stdout or ""
+        if not raw and proc.stderr:
+            raise RuntimeError(proc.stderr.strip())
+        sep = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
+        head_blk, body = raw.split(sep, 1) if sep in raw else (raw, "")
+        while head_blk.startswith("HTTP/") and " 200 Connection established" in head_blk and sep in body:
+            head_blk, body = body.split(sep, 1)
+        m_status = re.search(r"HTTP/\S+\s+(\d{3})", head_blk)
+        code = int(m_status.group(1)) if m_status else 0
+        return code, head_blk, body
+
+    req = urllib.request.Request(url, method="GET", headers=headers)
+    if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    else:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        resp = opener.open(req, timeout=timeout_sec)
+        with resp:
+            code = int(getattr(resp, "status", 200) or 200)
+            hdrs = "\n".join(f"{k}: {v}" for k, v in resp.headers.items())
+            body = resp.read().decode("utf-8", errors="replace")
+            return code, hdrs, body
+    except urllib.error.HTTPError as he:
+        hdrs = "\n".join(f"{k}: {v}" for k, v in (he.headers.items() if he.headers else []))
+        try:
+            body = he.read().decode("utf-8", errors="replace")
+        except Exception:
+            body = ""
+        return int(he.code), hdrs, body
+
+
+def verify_x_auth_token_sync(auth_token: str, proxy_url: str = "", timeout_sec: float = 6.5) -> Dict[str, Any]:
+    token_clean = (auth_token or "").strip()
+    if not token_clean:
+        return {"valid": None, "screen_name": "", "status": "未填写 auth_token"}
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    verify_url = "https://x.com/i/api/1.1/account/settings.json"
+    base_headers = {
+        "User-Agent": ua,
+        "Authorization": f"Bearer {X_PUBLIC_WEB_BEARER}",
+        "x-twitter-auth-type": "OAuth2Session",
+        "x-twitter-active-user": "yes",
+        "Cookie": f"auth_token={token_clean}",
+    }
+    try:
+        code, hdrs, body = _http_get_with_headers_sync(verify_url, base_headers, proxy_url, timeout_sec)
+        ct0_matches = re.findall(r"(?:^|\n)set-cookie:\s*[^;\n]*\bct0=([^;\s]+)", hdrs, flags=re.I)
+        ct0 = ct0_matches[-1].strip() if ct0_matches else ""
+        if ct0 and code != 200:
+            retry_headers = {
+                **base_headers,
+                "x-csrf-token": ct0,
+                "Cookie": f"auth_token={token_clean}; ct0={ct0}",
+            }
+            code, hdrs, body = _http_get_with_headers_sync(verify_url, retry_headers, proxy_url, timeout_sec)
+
+        parsed_json: Dict[str, Any] = {}
+        try:
+            obj = json.loads(body or "{}")
+            if isinstance(obj, dict):
+                parsed_json = obj
+        except Exception:
+            pass
+
+        if code == 200 and parsed_json.get("screen_name"):
+            sname = str(parsed_json["screen_name"]).strip()
+            return {"valid": True, "screen_name": sname, "status": f"auth_token 有效 (@{sname})"}
+
+        err_codes = {
+            int(e.get("code"))
+            for e in (parsed_json.get("errors") or [])
+            if isinstance(e, dict) and str(e.get("code") or "").isdigit()
+        }
+        if code == 401 or 32 in err_codes:
+            return {"valid": False, "screen_name": "", "status": "auth_token 已过期或无效，请重新从浏览器复制"}
+        if code == 403 or 326 in err_codes or 64 in err_codes:
+            return {"valid": False, "screen_name": "", "status": "账号受限或需安全验证 (HTTP 403)"}
+        if code == 0:
+            return {"valid": None, "screen_name": "", "status": "未能连接 X 验证 auth_token"}
+        return {"valid": None, "screen_name": "", "status": f"auth_token 格式正常 (校验返回 HTTP {code})"}
+    except Exception:
+        return {"valid": None, "screen_name": "", "status": "未能连接 X 验证 auth_token（请检查网络/代理）"}
+
+
 async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
     try:
         raw_proxy = body.get("proxy") if "proxy" in body else config.user_settings.get("proxy", "")
@@ -350,23 +460,30 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
     api_probe_proxy = proxy_url if grok_use_proxy else ""
+    coros: List[Any] = [asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5)]
     if grok_base:
-        x_probe, api_probe = await asyncio.gather(
-            asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5),
-            asyncio.to_thread(probe_http_endpoint_sync, f"{grok_base}/models", api_probe_proxy, 5.5),
-        )
+        coros.append(asyncio.to_thread(probe_http_endpoint_sync, f"{grok_base}/models", api_probe_proxy, 5.5))
+    if token_val:
+        coros.append(asyncio.to_thread(verify_x_auth_token_sync, token_val, proxy_url, 6.5))
+
+    results = await asyncio.gather(*coros)
+    x_probe = results[0]
+    idx = 1
+    if grok_base:
+        api_probe = results[idx]
+        idx += 1
     else:
-        x_probe = await asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5)
         api_probe = {"reachable": False, "status": 0, "latency_ms": 0, "error": "未配置 API 地址"}
 
-    if not token_val:
-        token_status = "未填写 auth_token"
-    elif re.fullmatch(r"[a-fA-F0-9]{32,64}", token_val):
-        token_status = "auth_token 格式正常"
-    elif len(token_val) >= 20:
-        token_status = "auth_token 已填写"
+    if token_val:
+        token_res = results[idx]
+        token_valid: Optional[bool] = token_res.get("valid")
+        token_screen_name = str(token_res.get("screen_name") or "")
+        token_status = str(token_res.get("status") or "auth_token 已填写")
     else:
-        token_status = "auth_token 长度偏短，请确认复制完整"
+        token_valid = None
+        token_screen_name = ""
+        token_status = "未填写 auth_token"
 
     ok = bool(x_probe["reachable"] or api_probe["reachable"])
     api_mode_label = "代理" if api_probe_proxy else "直连"
@@ -391,6 +508,8 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
         "translate_reachable": api_probe["reachable"],
         "latency_ms": x_probe["latency_ms"] if x_probe["reachable"] else api_probe["latency_ms"],
         "token_status": token_status,
+        "token_valid": token_valid,
+        "token_screen_name": token_screen_name,
         "detail": " · ".join(parts),
     }
 

@@ -253,8 +253,9 @@ export interface TgFormState {
   sourceMode: 'dialog' | 'link';
   dialogSearch: string;
   typeFilter: 'all' | 'group' | 'channel';
-  dialogScope: 'all_chats' | 'folder' | 'single';
+  dialogScope: 'all_chats' | 'folder' | 'single' | 'multi';
   selectedDialogId: string;
+  selectedDialogIds: string[];
   selectedDialogTitle: string;
   selectedFolderId: string;
   selectedFolderDialogIds: string[];
@@ -263,6 +264,10 @@ export interface TgFormState {
   tagOr: boolean;
   mediaType: 'all' | 'photos' | 'videos';
   messageLimit: string;
+  sinceDate: string;
+  untilDate: string;
+  minSizeMb: string;
+  maxSizeMb: string;
 }
 
 export interface SaveOptionsState {
@@ -356,7 +361,53 @@ export interface DownloadedFileItem {
   name: string;
   relPath: string;
   size: number;
+  mtimeMs?: number;
   kind: 'image' | 'video' | 'text' | 'json' | 'other';
+}
+
+export interface QueuedTaskItem {
+  id: string;
+  platform: Platform;
+  label: string;
+  simulate: boolean;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface TgRetryTarget {
+  chat_id: string;
+  message_id: number;
+}
+
+export interface FailedRetryInfo {
+  platform: Platform;
+  count: number;
+  xUrls: string[];
+  tgTargets: TgRetryTarget[];
+  basePayload: Record<string, unknown>;
+}
+
+export interface BackupExportBundle {
+  ok?: boolean;
+  version: number;
+  exported_at: string;
+  include_secrets: boolean;
+  settings: Record<string, unknown>;
+  builtin_lexicon: {
+    categories: string[];
+    entries: BuiltinLexiconEntry[];
+  };
+  custom_lexicon: Array<Record<string, unknown>>;
+}
+
+export interface BackupImportResult {
+  ok: boolean;
+  imported: {
+    mode: 'merge' | 'overwrite';
+    settings?: { proxy_updated?: boolean; models_count?: number; groups_count?: number };
+    builtin_lexicon?: { categoriesCount?: number; entriesCount?: number; importedCount?: number };
+    custom_lexicon?: { importedCount?: number; totalCount?: number };
+  };
 }
 
 export interface RecentSearchEntry {

@@ -760,3 +760,121 @@ export function listCustomLexiconEntries(query = ''): { total: number; entries: 
   };
 }
 
+export function exportAllCustomLexiconEntries(): Array<{
+  source_key: string;
+  source_display: string;
+  source_lang: string;
+  target_lang: string;
+  terms: string[];
+  updated_at: string;
+}> {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      'SELECT source_key, source_display, source_lang, target_lang, terms_json, updated_at FROM custom_lexicon ORDER BY id ASC',
+    )
+    .all() as Array<{
+    source_key: string;
+    source_display: string;
+    source_lang: string;
+    target_lang: string;
+    terms_json: string;
+    updated_at: string;
+  }>;
+
+  const out: Array<{
+    source_key: string;
+    source_display: string;
+    source_lang: string;
+    target_lang: string;
+    terms: string[];
+    updated_at: string;
+  }> = [];
+
+  for (const r of rows) {
+    let terms: string[] = [];
+    try {
+      const parsed = JSON.parse(r.terms_json);
+      if (Array.isArray(parsed)) terms = cleanCustomLexiconTerms(parsed.map((x) => String(x || '')));
+    } catch {
+      terms = [];
+    }
+    if (terms.length === 0) continue;
+    out.push({
+      source_key: r.source_key,
+      source_display: r.source_display || r.source_key,
+      source_lang: r.source_lang || '',
+      target_lang: r.target_lang,
+      terms,
+      updated_at: r.updated_at,
+    });
+  }
+  return out;
+}
+
+export function replaceCustomLexiconEntries(
+  entries: Array<{
+    source_key?: string;
+    source_display?: string;
+    source_text?: string;
+    source_lang?: string;
+    target_lang?: string;
+    terms?: unknown[];
+    updated_at?: string;
+  }>,
+  mode: 'merge' | 'overwrite' = 'merge',
+): { imported: number; total: number } {
+  const db = getDb();
+  const now = formatNowTimestamp();
+  let imported = 0;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (mode === 'overwrite') {
+      db.prepare('DELETE FROM custom_lexicon').run();
+    }
+    const upsertStmt = db.prepare(
+      `INSERT INTO custom_lexicon (source_key, source_display, source_lang, target_lang, terms_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source_key, target_lang) DO UPDATE SET
+         source_display = excluded.source_display,
+         source_lang = CASE WHEN excluded.source_lang != '' THEN excluded.source_lang ELSE custom_lexicon.source_lang END,
+         terms_json = excluded.terms_json,
+         updated_at = excluded.updated_at`,
+    );
+    for (const item of entries || []) {
+      if (!item || typeof item !== 'object') continue;
+      const sourceDisplay = String(item.source_display || item.source_text || item.source_key || '').trim();
+      const sourceKey = normalizeLexiconSourceKey(String(item.source_key || sourceDisplay));
+      const tl = String(item.target_lang || '').trim().toLowerCase();
+      const sl = String(item.source_lang || '').trim().toLowerCase();
+      const rawTerms = Array.isArray(item.terms) ? item.terms : [];
+      const cleanedTerms = cleanCustomLexiconTerms(rawTerms.map((x) => String(x || '')));
+      if (!sourceKey || !['zh', 'en', 'ja', 'ko'].includes(tl) || cleanedTerms.length === 0) {
+        continue;
+      }
+      upsertStmt.run(
+        sourceKey,
+        sourceDisplay || sourceKey,
+        sl,
+        tl,
+        JSON.stringify(cleanedTerms),
+        String(item.updated_at || now),
+      );
+      imported += 1;
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+
+  const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM custom_lexicon').get() as { cnt: number } | undefined;
+  return { imported, total: Number(cntRow?.cnt || 0) };
+}
+
+

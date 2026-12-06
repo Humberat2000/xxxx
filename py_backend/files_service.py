@@ -100,16 +100,19 @@ def list_downloaded_files(custom_dir: str) -> Dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not root.exists():
-        return {"ok": True, "root": str(root), "files": []}
+        return {"ok": True, "root": str(root), "files": [], "folders": [], "totalCount": 0}
     items: List[Tuple[float, Dict[str, Any]]] = []
+    folder_set: set = set()
     for p in root.rglob("*"):
-        if not p.is_file() or p.name in ("tg_archive.json", "archive.sqlite3", "console_data.sqlite3"):
+        if not p.is_file() or p.name in ("tg_archive.json", "archive.sqlite3", "console_data.sqlite3") or p.name.endswith(".part"):
             continue
         try:
             st = p.stat()
         except Exception:
             continue
         rel = p.relative_to(root).as_posix()
+        if "/" in rel:
+            folder_set.add(rel.rsplit("/", 1)[0])
         ext = p.suffix.lower()
         kind = "other"
         if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
@@ -120,9 +123,45 @@ def list_downloaded_files(custom_dir: str) -> Dict[str, Any]:
             kind = "text"
         elif ext == ".json":
             kind = "json"
-        items.append((st.st_mtime, {"name": p.name, "relPath": rel, "size": st.st_size, "kind": kind}))
+        items.append((st.st_mtime, {
+            "name": p.name,
+            "relPath": rel,
+            "size": st.st_size,
+            "kind": kind,
+            "mtimeMs": int(st.st_mtime * 1000),
+        }))
     items.sort(key=lambda pair: pair[0], reverse=True)
-    return {"ok": True, "root": str(root), "files": [pair[1] for pair in items[:300]]}
+    return {
+        "ok": True,
+        "root": str(root),
+        "files": [pair[1] for pair in items[:2000]],
+        "folders": sorted(folder_set),
+        "totalCount": len(items),
+    }
+
+
+def batch_delete_downloaded_files(paths: List[str], custom_dir: str) -> Dict[str, Any]:
+    deleted: List[str] = []
+    failed: List[Dict[str, str]] = []
+    seen: set = set()
+    for raw_p in (paths or [])[:500]:
+        rel = str(raw_p or "").strip()
+        if not rel or rel in seen:
+            continue
+        seen.add(rel)
+        try:
+            target = resolve_safe_download_target(rel, custom_dir)
+            target.unlink()
+            deleted.append(rel)
+        except Exception as exc:
+            msg = str(getattr(exc, "detail", "") or exc)
+            failed.append({"path": rel, "error": msg})
+    return {
+        "ok": True,
+        "deleted": deleted,
+        "failed": failed,
+        "deletedCount": len(deleted),
+    }
 
 
 def open_folder_native(raw_path: str) -> Dict[str, Any]:

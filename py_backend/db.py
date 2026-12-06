@@ -577,3 +577,74 @@ def list_custom_lexicon_entries(query: str = "") -> Dict[str, Any]:
     )
     return {"total": len(all_entries), "entries": filtered[:500]}
 
+
+def export_all_custom_lexicon_entries() -> List[Dict[str, Any]]:
+    init_db()
+    import json
+
+    with _db_lock:
+        conn = _get_conn()
+        rows = conn.execute(
+            "SELECT source_key, source_display, source_lang, target_lang, terms_json, updated_at FROM custom_lexicon ORDER BY id ASC"
+        ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        terms: List[str] = []
+        try:
+            parsed = json.loads(r["terms_json"])
+            if isinstance(parsed, list):
+                terms = _clean_custom_lexicon_terms([str(x or "") for x in parsed])
+        except Exception:
+            terms = []
+        if not terms:
+            continue
+        out.append({
+            "source_key": r["source_key"],
+            "source_display": r["source_display"] or r["source_key"],
+            "source_lang": r["source_lang"] or "",
+            "target_lang": r["target_lang"],
+            "terms": terms,
+            "updated_at": r["updated_at"],
+        })
+    return out
+
+
+def replace_custom_lexicon_entries(entries: List[Dict[str, Any]], mode: str = "merge") -> Dict[str, int]:
+    init_db()
+    import json
+
+    imported = 0
+    with _db_lock:
+        conn = _get_conn()
+        if mode == "overwrite":
+            conn.execute("DELETE FROM custom_lexicon")
+        now = now_timestamp()
+        for item in entries or []:
+            if not isinstance(item, dict):
+                continue
+            source_display = str(item.get("source_display") or item.get("source_text") or item.get("source_key") or "").strip()
+            source_key = normalize_lexicon_source_key(str(item.get("source_key") or source_display))
+            tl = str(item.get("target_lang") or "").strip().lower()
+            sl = str(item.get("source_lang") or "").strip().lower()
+            raw_terms = item.get("terms") if isinstance(item.get("terms"), list) else []
+            cleaned_terms = _clean_custom_lexicon_terms([str(x or "") for x in raw_terms])
+            if not source_key or tl not in ("zh", "en", "ja", "ko") or not cleaned_terms:
+                continue
+            terms_json = json.dumps(cleaned_terms, ensure_ascii=False)
+            conn.execute(
+                """
+                INSERT INTO custom_lexicon (source_key, source_display, source_lang, target_lang, terms_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(source_key, target_lang) DO UPDATE SET
+                    source_display = excluded.source_display,
+                    source_lang = CASE WHEN excluded.source_lang != '' THEN excluded.source_lang ELSE custom_lexicon.source_lang END,
+                    terms_json = excluded.terms_json,
+                    updated_at = excluded.updated_at
+                """,
+                (source_key, source_display or source_key, sl, tl, terms_json, str(item.get("updated_at") or now)),
+            )
+            imported += 1
+        conn.commit()
+        cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM custom_lexicon").fetchone()
+        return {"imported": imported, "total": int(cnt_row["cnt"]) if cnt_row else 0}
+

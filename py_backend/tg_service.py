@@ -389,12 +389,55 @@ def classify_tg_media(msg: Any) -> Tuple[Optional[str], str]:
     return None, ""
 
 
-def build_tg_filename(tpl: str, msg_id: int, num: int, ext: str, chat_title: str, sender: str, ts: int) -> str:
+def _extract_orig_filename(msg: Any) -> str:
+    doc = getattr(msg, "document", None)
+    if doc:
+        for attr in getattr(doc, "attributes", []) or []:
+            if isinstance(attr, tl_types.DocumentAttributeFilename):
+                return str(getattr(attr, "file_name", "") or "").strip()
+    return ""
+
+
+def _get_tg_media_size(msg: Any) -> int:
+    doc = getattr(msg, "document", None)
+    if doc:
+        try:
+            return int(getattr(doc, "size", 0) or 0)
+        except Exception:
+            return 0
+    photo = getattr(msg, "photo", None)
+    if photo:
+        best = 0
+        for sz in getattr(photo, "sizes", []) or []:
+            val = getattr(sz, "size", None)
+            if val is None and getattr(sz, "bytes", None) is not None:
+                val = len(getattr(sz, "bytes", b"") or b"")
+            try:
+                best = max(best, int(val or 0))
+            except Exception:
+                pass
+        return best
+    return 0
+
+
+def build_tg_filename(
+    tpl: str,
+    msg_id: int,
+    num: int,
+    ext: str,
+    chat_title: str,
+    sender: str,
+    ts: int,
+    orig_filename: str = "",
+    media_kind: str = "media",
+) -> str:
     dt = datetime.fromtimestamp(ts, tz=timezone.utc) if ts else datetime.now(tz=timezone.utc)
     date_str = dt.strftime("%Y%m%d")
     base = (tpl or "{msg_id}_{num}.{extension}").strip()
     safe_chat = config.sanitize_filename_part(chat_title)
     safe_sender = config.sanitize_filename_part(sender)
+    orig_stem = Path(orig_filename).stem if orig_filename else ""
+    safe_orig = config.sanitize_filename_part(orig_stem) if orig_stem else f"{'photo' if media_kind == 'photo' else 'media'}_{num}"
     out = (
         base.replace("{msg_id}", str(msg_id))
         .replace("{tweet_id}", str(msg_id))
@@ -404,10 +447,12 @@ def build_tg_filename(tpl: str, msg_id: int, num: int, ext: str, chat_title: str
         .replace("{chat}", safe_chat)
         .replace("{sender}", safe_sender)
         .replace("{author[name]}", safe_sender)
+        .replace("{file_name}", safe_orig)
+        .replace("{filename}", safe_orig)
     )
-    out = re.sub(r"\{date:[^}]+\}", date_str, out)
+    out = re.sub(r"\{date(?::[^}]*)?\}", date_str, out)
     out = config.sanitize_filename_part(out)
-    if "." not in out and ext:
+    if ext and not out.lower().endswith(f".{ext.lower()}") and "." not in out:
         out = f"{out}.{ext}"
     return out
 
@@ -419,24 +464,55 @@ def build_tg_msg_link(username: str, chat_id_str: str, msg_id: int) -> str:
     return f"https://t.me/c/{clean_id}/{msg_id}" if clean_id else ""
 
 
-def parse_tg_chat_target(raw: str) -> Tuple[str, Any, str]:
+def parse_tg_chat_target(raw: str) -> Tuple[str, Any, str, Optional[int], bool]:
     cleaned = (raw or "").strip()
     if not cleaned:
         raise ValueError("请填写 Telegram 群组/频道链接、@用户名或数字 ID")
     if "/+" in cleaned or "joinchat/" in cleaned:
-        return "invite", cleaned, cleaned
-    m_c = re.search(r"t\.me/c/(\d+)(?:/\d+)?", cleaned, re.I)
+        return "invite", cleaned, cleaned, None, False
+    single_only = bool(re.search(r"[?&]single\b", cleaned, re.I))
+    cleaned_no_query = re.split(r"[?#]", cleaned)[0].rstrip("/")
+    m_c = re.search(r"t\.me/c/(\d+)(?:/(\d+))?", cleaned_no_query, re.I)
     if m_c:
         num_id = int(f"-100{m_c.group(1)}")
-        return "numeric", num_id, str(num_id)
-    m_u = re.search(r"(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{3,})(?:/\d+)?", cleaned, re.I)
+        msg_id = int(m_c.group(2)) if m_c.group(2) else None
+        return "numeric", num_id, str(num_id), msg_id, single_only
+    m_s = re.search(r"(?:https?://)?(?:t\.me|telegram\.me)/s/([A-Za-z0-9_]{3,})(?:/(\d+))?", cleaned_no_query, re.I)
+    if m_s:
+        uname = m_s.group(1)
+        msg_id = int(m_s.group(2)) if m_s.group(2) else None
+        return "username", f"@{uname}", f"@{uname}", msg_id, single_only
+    m_u = re.search(r"(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{3,})(?:/(\d+))?", cleaned_no_query, re.I)
     if m_u:
         uname = m_u.group(1)
-        return "username", f"@{uname}", f"@{uname}"
-    if re.match(r"^-?\d+$", cleaned):
-        return "numeric", int(cleaned), cleaned
-    uname = cleaned if cleaned.startswith("@") else f"@{cleaned}"
-    return "username", uname, uname
+        msg_id = int(m_u.group(2)) if m_u.group(2) else None
+        return "username", f"@{uname}", f"@{uname}", msg_id, single_only
+    if re.match(r"^-?\d+$", cleaned_no_query):
+        return "numeric", int(cleaned_no_query), cleaned_no_query, None, False
+    uname = cleaned_no_query if cleaned_no_query.startswith("@") else f"@{cleaned_no_query}"
+    return "username", uname, uname, None, False
+
+
+def _parse_date_ts_utc(raw_date: Any, end_of_day: bool = False) -> Optional[int]:
+    val = str(raw_date or "").strip()
+    if not val or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+        return None
+    try:
+        dt = datetime.strptime(val, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        ts = int(dt.timestamp())
+        return ts + 86399 if end_of_day else ts
+    except Exception:
+        return None
+
+
+def _parse_mb_to_bytes(raw_val: Any) -> int:
+    if raw_val is None or raw_val == "":
+        return 0
+    try:
+        num = float(raw_val)
+        return int(num * 1024 * 1024) if num > 0 else 0
+    except Exception:
+        return 0
 
 
 async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -447,24 +523,58 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     source_mode = payload.get("source_mode") or "dialog"
     raw_dialog_id = str(payload.get("dialog_id") or "").strip()
+    raw_scope = str(payload.get("dialog_scope") or "").strip()
+    raw_multi_ids = [str(x).strip() for x in (payload.get("dialog_ids") or []) if str(x).strip()]
+
+    raw_retry_targets = payload.get("retry_targets")
+    retry_targets: List[Tuple[str, int]] = []
+    if isinstance(raw_retry_targets, list):
+        for rt in raw_retry_targets:
+            if isinstance(rt, dict):
+                rt_cid = str(rt.get("chat_id") or "").strip()
+                try:
+                    rt_mid = int(rt.get("message_id") or 0)
+                except Exception:
+                    rt_mid = 0
+                if rt_cid and rt_mid > 0:
+                    retry_targets.append((rt_cid, rt_mid))
+
+    raw_message_ids = payload.get("message_ids")
+    explicit_message_ids: List[int] = []
+    if isinstance(raw_message_ids, list):
+        for rm in raw_message_ids:
+            try:
+                mv = int(rm)
+                if mv > 0:
+                    explicit_message_ids.append(mv)
+            except Exception:
+                pass
+
     dialog_scope = (
         "single"
         if source_mode == "link"
+        else "multi"
+        if (raw_scope == "multi" or (raw_multi_ids and not raw_dialog_id and raw_scope != "all_chats" and raw_scope != "folder"))
         else "all_chats"
-        if (payload.get("dialog_scope") == "all_chats" or raw_dialog_id == "__ALL__")
+        if (raw_scope == "all_chats" or raw_dialog_id == "__ALL__")
         else "folder"
-        if (payload.get("dialog_scope") == "folder" or raw_dialog_id.startswith("__FOLDER__:"))
+        if (raw_scope == "folder" or raw_dialog_id.startswith("__FOLDER__:"))
         else "single"
     )
-    type_filter = payload.get("type_filter") if payload.get("type_filter") in ("group", "channel") else "all"
-    raw_tags_input = str(payload.get("tags_input") or "").strip()
+    raw_type_filter = payload.get("type_filter") or payload.get("dialog_type_filter")
+    type_filter = raw_type_filter if raw_type_filter in ("group", "channel") else "all"
+
+    raw_tags_input = str(
+        payload.get("tags_input") if payload.get("tags_input") is not None else (payload.get("tags") or "")
+    ).strip()
     tags = parse_tg_tags(raw_tags_input)
-    tag_logic = "or" if payload.get("tag_logic") == "or" else "and"
+    raw_tag_logic = payload.get("tag_logic") or payload.get("tag_mode")
+    tag_logic = "or" if raw_tag_logic == "or" else "and"
     tag_ast = parse_boolean_query_ast(raw_tags_input, tag_logic)
     tg_search_queries = extract_tg_search_queries(tag_ast) if tag_ast else []
     media_type = payload.get("media_type") if payload.get("media_type") in ("photos", "videos") else "all"
 
-    limit_raw = payload.get("message_limit", 200)
+    limit_raw = payload.get("message_limit") if payload.get("message_limit") is not None else payload.get("limit", 200)
     try:
         limit_num = int(limit_raw)
     except Exception:
@@ -472,12 +582,18 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     message_limit = 0 if limit_num == 0 else min(max(limit_num, 1), 50000) if limit_num > 0 else 200
     iter_limit = None if message_limit == 0 else message_limit
 
+    since_ts = _parse_date_ts_utc(payload.get("since_date"), end_of_day=False)
+    until_ts = _parse_date_ts_utc(payload.get("until_date"), end_of_day=True)
+    min_size_bytes = _parse_mb_to_bytes(payload.get("min_size_mb"))
+    max_size_bytes = _parse_mb_to_bytes(payload.get("max_size_mb"))
+
     simulate = bool(payload.get("simulate"))
-    folder_mode = "chat" if payload.get("folder_mode") == "chat" else "flat"
+    raw_folder_mode = payload.get("folder_mode")
+    folder_mode = "chat" if raw_folder_mode in ("chat", "author") else "flat"
     caption_mode = payload.get("caption_mode") if payload.get("caption_mode") in ("none", "json") else "txt"
     use_archive = bool(payload.get("use_archive", True))
     skip_by_name = bool(payload.get("skip_existing_by_name", True))
-    filename_tpl = str(payload.get("filename_template") or "").strip() or "{msg_id}_{num}.{extension}"
+    filename_tpl = str(payload.get("filename_template") or payload.get("tg_filename_template") or "").strip() or "{msg_id}_{num}.{extension}"
 
     resolved_dir, display_dir = config.resolve_local_output_dir(payload.get("output_dir"))
     config.last_output_dir = resolved_dir
@@ -488,8 +604,12 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     target_label = ""
     target_query: Any = ""
     target_dialog_ids: List[str] = []
+    link_msg_id: Optional[int] = None
+    link_single_only = False
 
-    if source_mode == "dialog":
+    if retry_targets:
+        target_label = f"失败项重试（{len(retry_targets)} 条消息）"
+    elif source_mode == "dialog":
         if dialog_scope == "all_chats":
             if not tg_mgr.dialogs and not simulate and not tags:
                 try:
@@ -506,6 +626,19 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             ]
             if not simulate and not tags and not target_dialog_ids:
                 raise HTTPException(status_code=400, detail="群组列表尚未加载或暂无符合条件的群组，请先点击「刷新群组列表」后再试")
+        elif dialog_scope == "multi":
+            dlg_map = {d["id"]: d for d in tg_mgr.dialogs}
+            target_dialog_ids = [
+                did
+                for did in raw_multi_ids
+                if did not in dlg_map
+                or type_filter == "all"
+                or (type_filter == "group" and dlg_map[did]["type"] in ("group", "supergroup"))
+                or (type_filter == "channel" and dlg_map[did]["type"] == "channel")
+            ]
+            if not target_dialog_ids:
+                raise HTTPException(status_code=400, detail="请至少勾选一个符合条件的群组或频道")
+            target_label = f"多选群组/频道（{len(target_dialog_ids)} 个）"
         elif dialog_scope == "folder":
             folder_id = str(payload.get("folder_id") or raw_dialog_id.replace("__FOLDER__:", "")).strip()
             matched_f = next((f for f in tg_mgr.folders if f["id"] == folder_id), None)
@@ -524,16 +657,18 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                 raise HTTPException(status_code=400, detail="该文件夹内暂无符合条件的已加群组或频道")
         else:
             if not raw_dialog_id:
-                raise HTTPException(status_code=400, detail="请先选择「全部已加群组」或文件夹中的具体群组/频道")
+                raise HTTPException(status_code=400, detail="请先选择「全部已加群组」、多选群组或文件夹中的具体群组/频道")
             matched_d = next((d for d in tg_mgr.dialogs if d["id"] == raw_dialog_id), None)
             target_query = int(raw_dialog_id) if re.match(r"^-?\d+$", raw_dialog_id) else raw_dialog_id
             target_label = f"@{matched_d['username']}" if matched_d and matched_d.get("username") else (matched_d["title"] if matched_d else raw_dialog_id)
     else:
-        kind, target_val, disp = parse_tg_chat_target(str(payload.get("chat_link") or ""))
+        kind, target_val, disp, parsed_msg_id, single_flag = parse_tg_chat_target(str(payload.get("chat_link") or ""))
         if kind == "invite":
             raise HTTPException(status_code=400, detail="私有邀请链接请先在 Telegram 客户端加入该群组，再从「已加群组列表」中选择")
         target_query = target_val
-        target_label = disp
+        link_msg_id = parsed_msg_id
+        link_single_only = single_flag
+        target_label = f"{disp}/{parsed_msg_id}" if parsed_msg_id else disp
 
     header_cmd = f'telegram-dl --target "{target_label}" --media {media_type} --tags "{raw_tags_input or "ALL"}" --limit {"all" if message_limit == 0 else message_limit}{" --simulate" if simulate else ""}'
 
@@ -561,6 +696,76 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
         collected: Dict[str, Dict[str, Any]] = {}
         album_captions: Dict[str, str] = {}
 
+        def _msg_in_date_range(m: Any) -> bool:
+            if not since_ts and not until_ts:
+                return True
+            dt_obj = getattr(m, "date", None)
+            if not dt_obj:
+                return True
+            mts = int(dt_obj.timestamp())
+            if since_ts and mts < since_ts:
+                return False
+            if until_ts and mts > until_ts:
+                return False
+            return True
+
+        async def fetch_exact_messages(entity: Any, chat_id_str: str, chat_title: str, chat_username: str, msg_ids: List[int], include_album: bool = True):
+            clean_ids = sorted({int(x) for x in msg_ids if int(x) > 0}, reverse=True)
+            anchors: List[Tuple[int, str]] = []
+            for i in range(0, len(clean_ids), 100):
+                if stop_ev.is_set():
+                    break
+                batch = await client.get_messages(entity, ids=clean_ids[i : i + 100])
+                msg_list = batch if isinstance(batch, list) else ([batch] if batch else [])
+                for m in msg_list:
+                    if not m:
+                        continue
+                    mid = int(m.id)
+                    ukey = f"{chat_id_str}_{mid}"
+                    if ukey not in collected:
+                        collected[ukey] = {
+                            "msg": m,
+                            "chatIdStr": chat_id_str,
+                            "chatTitle": chat_title,
+                            "chatUsername": chat_username,
+                        }
+                    gid = getattr(m, "grouped_id", None)
+                    if gid is not None:
+                        gkey = f"{chat_id_str}_{gid}"
+                        mtxt = str(m.message or "").strip()
+                        if mtxt and gkey not in album_captions:
+                            album_captions[gkey] = mtxt
+                        if include_album:
+                            anchors.append((mid, gkey))
+            if include_album and anchors and not stop_ev.is_set():
+                matched_gids = {g for _, g in anchors}
+                cand_ids = sorted({mid + d for mid, _ in anchors for d in range(-9, 10) if d != 0 and mid + d > 0 and f"{chat_id_str}_{mid + d}" not in collected})
+                for i in range(0, len(cand_ids), 100):
+                    if stop_ev.is_set():
+                        break
+                    try:
+                        sibs = await client.get_messages(entity, ids=cand_ids[i : i + 100])
+                        sib_list = sibs if isinstance(sibs, list) else ([sibs] if sibs else [])
+                        for sib in sib_list:
+                            if not sib or getattr(sib, "grouped_id", None) is None:
+                                continue
+                            sgid_key = f"{chat_id_str}_{sib.grouped_id}"
+                            if sgid_key not in matched_gids:
+                                continue
+                            skey = f"{chat_id_str}_{sib.id}"
+                            if skey not in collected:
+                                collected[skey] = {
+                                    "msg": sib,
+                                    "chatIdStr": chat_id_str,
+                                    "chatTitle": chat_title,
+                                    "chatUsername": chat_username,
+                                }
+                            stxt = str(sib.message or "").strip()
+                            if stxt and sgid_key not in album_captions:
+                                album_captions[sgid_key] = stxt
+                    except Exception:
+                        pass
+
         async def scan_entity(entity: Any, chat_id_str: str, chat_title: str, chat_username: str, per_limit: Optional[int]):
             local_by_id: Dict[int, Any] = {}
             anchors: List[Tuple[int, str]] = []
@@ -586,6 +791,11 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     q_count = 0
                     async for m in client.iter_messages(entity, limit=per_limit, search=q, filter=tl_filter):
                         if stop_ev.is_set():
+                            break
+                        mts = int(m.date.timestamp()) if getattr(m, "date", None) else 0
+                        if until_ts and mts and mts > until_ts:
+                            continue
+                        if since_ts and mts and mts < since_ts:
                             break
                         rec(m)
                         q_count += 1
@@ -617,6 +827,11 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                 async for m in client.iter_messages(entity, limit=per_limit, filter=tl_filter):
                     if stop_ev.is_set():
                         break
+                    mts = int(m.date.timestamp()) if getattr(m, "date", None) else 0
+                    if until_ts and mts and mts > until_ts:
+                        continue
+                    if since_ts and mts and mts < since_ts:
+                        break
                     rec(m)
 
             for mid in sorted(local_by_id.keys(), reverse=True):
@@ -629,7 +844,23 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                         "chatUsername": chat_username,
                     }
 
-        if source_mode == "dialog" and dialog_scope == "all_chats":
+        if retry_targets:
+            by_chat_retry: Dict[str, List[int]] = {}
+            for rt_cid, rt_mid in retry_targets:
+                by_chat_retry.setdefault(rt_cid, []).append(rt_mid)
+            task_manager.append_log(f"正在精确拉取 {len(retry_targets)} 条待重试消息...")
+            for cid, mids in by_chat_retry.items():
+                if stop_ev.is_set():
+                    break
+                dlg = next((d for d in tg_mgr.dialogs if d["id"] == cid), None)
+                try:
+                    ent = tg_mgr.entity_map.get(cid) or await client.get_entity(int(cid) if re.match(r"^-?\d+$", cid) else cid)
+                    ctitle = str(getattr(ent, "title", None) or (dlg["title"] if dlg else "") or getattr(ent, "username", None) or cid)
+                    cuser = str(getattr(ent, "username", None) or (dlg.get("username", "") if dlg else "") or "")
+                    await fetch_exact_messages(ent, cid, ctitle, cuser, mids, include_album=False)
+                except Exception as exc:
+                    task_manager.append_log(f"[警告] 读取重试消息失败 [chat:{cid}]: {exc}", "warn")
+        elif source_mode == "dialog" and dialog_scope == "all_chats":
             if tags:
                 queries = tg_search_queries or (tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)])
                 task_manager.append_log(f"正在通过 Telegram「我的聊天」全局检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
@@ -640,6 +871,11 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     q_count = 0
                     async for m in client.iter_messages(None, limit=iter_limit, search=q, filter=tl_filter):
                         if stop_ev.is_set():
+                            break
+                        mts = int(m.date.timestamp()) if getattr(m, "date", None) else 0
+                        if until_ts and mts and mts > until_ts:
+                            continue
+                        if since_ts and mts and mts < since_ts:
                             break
                         if not m.is_group and not m.is_channel:
                             continue
@@ -709,7 +945,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     dlg = next((d for d in tg_mgr.dialogs if d["id"] == did), None)
                     ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
                     await scan_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem)
-        elif source_mode == "dialog" and dialog_scope == "folder":
+        elif source_mode == "dialog" and dialog_scope in ("folder", "multi"):
             task_manager.append_log(f"正在检索{target_label}内的 {len(target_dialog_ids)} 个群组/频道（{limit_desc}）...")
             for did in target_dialog_ids:
                 if stop_ev.is_set() or (message_limit > 0 and len(collected) >= message_limit):
@@ -729,14 +965,21 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             cid = str(getattr(ent, "id", target_query))
             ctitle = str(getattr(ent, "title", None) or getattr(ent, "username", None) or target_label)
             cuser = str(getattr(ent, "username", None) or "")
-            if tags:
-                task_manager.append_log(f"正在通过 Telegram「看此聊天」服务端检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
+            if explicit_message_ids:
+                task_manager.append_log(f"正在精确拉取 {len(explicit_message_ids)} 条指定消息...")
+                await fetch_exact_messages(ent, cid, ctitle, cuser, explicit_message_ids, include_album=False)
+            elif source_mode == "link" and link_msg_id is not None:
+                task_manager.append_log(f"检测到单条消息链接，正在精准获取消息 #{link_msg_id}{'（仅单条）' if link_single_only else '（含同组相册）'}...")
+                await fetch_exact_messages(ent, cid, ctitle, cuser, [link_msg_id], include_album=not link_single_only)
             else:
-                task_manager.append_log(f"开始拉取群组「{ctitle}」最新媒体消息（{limit_desc}）...")
-            await scan_entity(ent, cid, ctitle, cuser, iter_limit)
+                if tags:
+                    task_manager.append_log(f"正在通过 Telegram「看此聊天」服务端检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
+                else:
+                    task_manager.append_log(f"开始拉取群组「{ctitle}」最新媒体消息（{limit_desc}）...")
+                await scan_entity(ent, cid, ctitle, cuser, iter_limit)
 
         sorted_items = sorted(collected.values(), key=lambda it: (int(getattr(it["msg"], "date", None).timestamp() if getattr(it["msg"], "date", None) else 0), int(it["msg"].id)), reverse=True)
-        if not stop_ev.is_set() and tags:
+        if not stop_ev.is_set() and tags and link_msg_id is None and not retry_targets:
             task_manager.append_log(f"服务端直搜完成，共命中 {len(sorted_items)} 条候选媒体消息。", "info")
 
         archive_cache: Dict[Path, Tuple[Path, set]] = {}
@@ -751,11 +994,14 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             ctitle = item["chatTitle"]
             cuser = item["chatUsername"]
 
+            if not retry_targets and link_msg_id is None and not _msg_in_date_range(msg):
+                continue
+
             own_text = str(msg.message or "")
             gid = getattr(msg, "grouped_id", None)
             gkey = f"{cid}_{gid}" if gid is not None else ""
             text = own_text if own_text.strip() else (album_captions.get(gkey, "") if gkey else "")
-            if not (eval_boolean_query_ast(text, tag_ast) if tag_ast else matches_tg_tags(text, tags, tag_logic)):
+            if not retry_targets and link_msg_id is None and not (eval_boolean_query_ast(text, tag_ast) if tag_ast else matches_tg_tags(text, tags, tag_logic)):
                 continue
 
             kind, ext = classify_tg_media(msg)
@@ -765,6 +1011,13 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                 continue
             if media_type == "videos" and kind != "video":
                 continue
+
+            media_bytes_size = _get_tg_media_size(msg)
+            if not retry_targets and link_msg_id is None:
+                if min_size_bytes > 0 and media_bytes_size < min_size_bytes:
+                    continue
+                if max_size_bytes > 0 and media_bytes_size > max_size_bytes:
+                    continue
 
             target_save_dir = (resolved_dir / "telegram" / config.sanitize_filename_part(ctitle)) if folder_mode == "chat" else resolved_dir
             if not simulate:
@@ -790,7 +1043,8 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
 
             sender_label = str(getattr(msg, "sender_id", None) or cuser or ctitle)
             ts = int(msg.date.timestamp()) if getattr(msg, "date", None) else 0
-            fname = build_tg_filename(filename_tpl, mid, 1, ext, ctitle, sender_label, ts)
+            orig_fn = _extract_orig_filename(msg)
+            fname = build_tg_filename(filename_tpl, mid, 1, ext, ctitle, sender_label, ts, orig_filename=orig_fn, media_kind=kind)
             fstem = Path(fname).stem.lower()
 
             if check_global_hist and fstem in global_hist["stems"]:
@@ -807,24 +1061,50 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                 task_manager.append_log(f"# [命中{klabel}] [{ctitle}] {murl or f'#{mid}'} -> {disp_out}", "simulate", "downloaded")
                 continue
 
+            dest = (target_save_dir / fname).resolve()
+            try:
+                dest.relative_to(resolved_dir)
+            except ValueError:
+                dest = (target_save_dir / f"{mid}.{ext}").resolve()
+            part_dest = dest.with_name(f".{dest.name}.part")
+            last_logged_milestone = {"pct": 0}
+
+            def progress_cb(received: int, total: int):
+                if stop_ev.is_set():
+                    raise RuntimeError("__USER_ABORT__")
+                total_sz = int(total or media_bytes_size or 0)
+                if total_sz <= 5 * 1024 * 1024:
+                    return
+                pct = int((received / total_sz) * 100)
+                for milestone in (25, 50, 75):
+                    if pct >= milestone and last_logged_milestone["pct"] < milestone:
+                        last_logged_milestone["pct"] = milestone
+                        mb_done = received / (1024 * 1024)
+                        mb_tot = total_sz / (1024 * 1024)
+                        task_manager.append_log(
+                            f"正在流式下载 #{mid} {fname}: {milestone}% ({mb_done:.1f} / {mb_tot:.1f} MB)",
+                            "info",
+                        )
+
             try:
                 try:
-                    data_bytes = await client.download_media(msg, file=bytes)
+                    await client.download_media(msg, file=str(part_dest), progress_callback=progress_cb)
                 except FloodWaitError as fw:
                     wait_sec = int(getattr(fw, "seconds", 0) or 0)
-                    if wait_sec > 0 and wait_sec <= 30 and not stop_ev.is_set():
+                    if 0 < wait_sec <= 60 and not stop_ev.is_set():
                         task_manager.append_log(f"[限流保护] Telegram 要求等待 {wait_sec} 秒后继续消息 #{mid}...", "warn")
                         await asyncio.sleep(wait_sec + 1)
-                        data_bytes = await client.download_media(msg, file=bytes)
+                        await client.download_media(msg, file=str(part_dest), progress_callback=progress_cb)
                     else:
                         raise
+
                 if stop_ev.is_set():
                     break
-                if not data_bytes:
+                if not part_dest.exists() or part_dest.stat().st_size == 0:
                     task_manager.append_log(f"[警告] 消息 #{mid} 未返回有效媒体数据，跳过", "warn")
                     continue
-                dest = (target_save_dir / fname).resolve()
-                dest.write_bytes(data_bytes)
+                part_dest.replace(dest)
+                saved_size = dest.stat().st_size
                 existing_stems.add(fstem)
 
                 rel_p = dest.relative_to(resolved_dir).as_posix()
@@ -832,7 +1112,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     {
                         "name": fname,
                         "relPath": rel_p,
-                        "size": len(data_bytes),
+                        "size": saved_size,
                         "kind": "image" if kind == "photo" else "video",
                     }
                 )
@@ -884,8 +1164,18 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
 
                 saved_count += 1
                 task_manager.append_log(f"{disp_out}{f' (来源: {murl})' if murl else ''}", "success", "downloaded")
+            except RuntimeError as rt_err:
+                if str(rt_err) == "__USER_ABORT__":
+                    break
+                task_manager.append_log(f"[错误] 下载消息 #{mid} 失败{f' ({murl})' if murl else ''} [chat:{cid}]: {rt_err}", "error", "errors")
             except Exception as dl_err:
-                task_manager.append_log(f"[错误] 下载消息 #{mid} 失败: {dl_err}", "error", "errors")
+                task_manager.append_log(f"[错误] 下载消息 #{mid} 失败{f' ({murl})' if murl else ''} [chat:{cid}]: {dl_err}", "error", "errors")
+            finally:
+                if part_dest.exists():
+                    try:
+                        part_dest.unlink()
+                    except Exception:
+                        pass
 
         if not stop_ev.is_set():
             task_manager.append_log(

@@ -10,6 +10,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import type { Platform, SaveOptionsState } from '../types/console';
+import { SelectField } from './SelectField';
 
 interface SaveOptionsStepProps {
   activePlatform: Platform;
@@ -113,17 +114,21 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
           >
             目录归类方式
           </label>
-          <select
+          <SelectField
             id="folder-mode"
             value={saveOpts.folderMode}
-            onChange={(e) => onUpdateSaveOpts({ folderMode: e.target.value as SaveOptionsState['folderMode'] })}
-            className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] transition-colors"
-          >
-            <option value="flat">全部保存至同一目录</option>
-            <option value="author">
-              {activePlatform === 'telegram' ? '按群组 / 频道分目录保存' : '按推文作者分目录保存'}
-            </option>
-          </select>
+            fullWidth
+            tone="soft"
+            textSize="xs"
+            onChange={(val) => onUpdateSaveOpts({ folderMode: val as SaveOptionsState['folderMode'] })}
+            options={[
+              { value: 'flat', label: '全部保存至同一目录' },
+              {
+                value: 'author',
+                label: activePlatform === 'telegram' ? '按群组 / 频道分目录保存' : '按推文作者分目录保存',
+              },
+            ]}
+          />
         </div>
 
         <div>
@@ -133,16 +138,19 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
           >
             配文与元数据保存
           </label>
-          <select
+          <SelectField
             id="caption-mode"
             value={saveOpts.captionMode}
-            onChange={(e) => onUpdateSaveOpts({ captionMode: e.target.value as SaveOptionsState['captionMode'] })}
-            className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] transition-colors"
-          >
-            <option value="none">仅保存图片和视频文件</option>
-            <option value="txt">媒体 + 说明文本 (.txt)</option>
-            <option value="json">媒体 + 完整元数据 (.json)</option>
-          </select>
+            fullWidth
+            tone="soft"
+            textSize="xs"
+            onChange={(val) => onUpdateSaveOpts({ captionMode: val as SaveOptionsState['captionMode'] })}
+            options={[
+              { value: 'none', label: '仅保存图片和视频文件' },
+              { value: 'txt', label: '媒体 + 说明文本 (.txt)' },
+              { value: 'json', label: '媒体 + 完整元数据 (.json)' },
+            ]}
+          />
         </div>
       </div>
 
@@ -156,17 +164,20 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
             >
               Telegram 文件命名格式
             </label>
-            <select
+            <SelectField
               id="tg-filename-select"
               value={saveOpts.tgFilenameSelect}
-              onChange={(e) => onUpdateSaveOpts({ tgFilenameSelect: e.target.value })}
-              className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] transition-colors"
-            >
-              <option value="{msg_id}_{file_name}">消息 ID + 原文件名</option>
-              <option value="{date}_{msg_id}_{file_name}">日期 + 消息 ID + 原文件名</option>
-              <option value="{chat}_{msg_id}_{file_name}">群名 + 消息 ID + 原文件名</option>
-              <option value="custom">自定义命名模板</option>
-            </select>
+              fullWidth
+              tone="soft"
+              textSize="xs"
+              onChange={(val) => onUpdateSaveOpts({ tgFilenameSelect: val })}
+              options={[
+                { value: '{msg_id}_{file_name}', label: '消息 ID + 原文件名' },
+                { value: '{date}_{msg_id}_{file_name}', label: '日期 + 消息 ID + 原文件名' },
+                { value: '{chat}_{msg_id}_{file_name}', label: '群名 + 消息 ID + 原文件名' },
+                { value: 'custom', label: '自定义命名模板' },
+              ]}
+            />
           </div>
           {saveOpts.tgFilenameSelect === 'custom' && (
             <div>
@@ -297,35 +308,43 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    <label htmlFor="adv-include-select" className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
                       下载内容范围
                     </label>
-                    <select
+                    <SelectField
+                      id="adv-include-select"
                       value={saveOpts.advInclude}
-                      onChange={(e) => onUpdateSaveOpts({ advInclude: e.target.value })}
-                      className="w-full h-9 px-2.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-                    >
-                      <option value="default">按链接页面默认抓取</option>
-                      <option value="timeline">全部时间线</option>
-                      <option value="tweets">仅推文</option>
-                      <option value="media">仅媒体标签页</option>
-                      <option value="all">全部栏目</option>
-                    </select>
+                      fullWidth
+                      tone="soft"
+                      textSize="xs"
+                      onChange={(val) => onUpdateSaveOpts({ advInclude: val })}
+                      options={[
+                        { value: 'default', label: '按链接页面默认抓取' },
+                        { value: 'timeline', label: '全部时间线' },
+                        { value: 'tweets', label: '仅推文' },
+                        { value: 'media', label: '仅媒体标签页' },
+                        { value: 'all', label: '全部栏目' },
+                      ]}
+                    />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    <label htmlFor="adv-size-select" className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
                       画质优先级
                     </label>
-                    <select
+                    <SelectField
+                      id="adv-size-select"
                       value={saveOpts.advSize}
-                      onChange={(e) => onUpdateSaveOpts({ advSize: e.target.value })}
-                      className="w-full h-9 px-2.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-                    >
-                      <option value="orig,4096x4096,large,medium,small">原图优先 (orig)</option>
-                      <option value="large,medium,small">高清大图 (large)</option>
-                      <option value="medium,small">中等尺寸 (medium)</option>
-                    </select>
+                      fullWidth
+                      tone="soft"
+                      textSize="xs"
+                      onChange={(val) => onUpdateSaveOpts({ advSize: val })}
+                      options={[
+                        { value: 'orig,4096x4096,large,medium,small', label: '原图优先 (orig)' },
+                        { value: 'large,medium,small', label: '高清大图 (large)' },
+                        { value: 'medium,small', label: '中等尺寸 (medium)' },
+                      ]}
+                    />
                   </div>
 
                   <div>
@@ -415,19 +434,23 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    <label htmlFor="adv-filename-select" className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
                       X 文件命名模板
                     </label>
-                    <select
+                    <SelectField
+                      id="adv-filename-select"
                       value={saveOpts.advFilenameSelect}
-                      onChange={(e) => onUpdateSaveOpts({ advFilenameSelect: e.target.value })}
-                      className="w-full h-9 px-2.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-                    >
-                      <option value="{tweet_id}_{num}.{extension}">推文 ID + 序号</option>
-                      <option value="{author[name]}_{tweet_id}_{num}.{extension}">作者 + 推文 ID + 序号</option>
-                      <option value="{date:%Y-%m-%d}_{tweet_id}_{num}.{extension}">日期 + 推文 ID + 序号</option>
-                      <option value="custom">自定义模板</option>
-                    </select>
+                      fullWidth
+                      tone="soft"
+                      textSize="xs"
+                      onChange={(val) => onUpdateSaveOpts({ advFilenameSelect: val })}
+                      options={[
+                        { value: '{tweet_id}_{num}.{extension}', label: '推文 ID + 序号' },
+                        { value: '{author[name]}_{tweet_id}_{num}.{extension}', label: '作者 + 推文 ID + 序号' },
+                        { value: '{date:%Y-%m-%d}_{tweet_id}_{num}.{extension}', label: '日期 + 推文 ID + 序号' },
+                        { value: 'custom', label: '自定义模板' },
+                      ]}
+                    />
                   </div>
 
                   {saveOpts.advFilenameSelect === 'custom' && (
@@ -512,21 +535,25 @@ export const SaveOptionsStep: React.FC<SaveOptionsStepProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    <label htmlFor="adv-ratelimit-select" className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
                       遇到 X 限流时处理策略
                     </label>
-                    <select
+                    <SelectField
+                      id="adv-ratelimit-select"
                       value={saveOpts.advRatelimitStrategy}
-                      onChange={(e) =>
+                      fullWidth
+                      tone="soft"
+                      textSize="xs"
+                      onChange={(val) =>
                         onUpdateSaveOpts({
-                          advRatelimitStrategy: e.target.value as SaveOptionsState['advRatelimitStrategy'],
+                          advRatelimitStrategy: val as SaveOptionsState['advRatelimitStrategy'],
                         })
                       }
-                      className="w-full h-9 px-2.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-                    >
-                      <option value="wait">自动等待恢复后继续</option>
-                      <option value="abort">立即停止当前任务</option>
-                    </select>
+                      options={[
+                        { value: 'wait', label: '自动等待恢复后继续' },
+                        { value: 'abort', label: '立即停止当前任务' },
+                      ]}
+                    />
                   </div>
                 </div>
 

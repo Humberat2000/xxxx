@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   ClipboardCopy,
@@ -7,16 +9,23 @@ import {
   ExternalLink,
   FlaskConical,
   Link2,
+  ListOrdered,
+  ListPlus,
+  Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   CapturedLinkItem,
+  FailedRetryInfo,
   LogEntry,
   LogFilterMode,
   Platform,
+  QueuedTaskItem,
   TaskLogDbRow,
   TaskRunRecord,
   TaskStatusResponse,
@@ -33,6 +42,15 @@ interface ExecutionMonitorStepProps {
   onChangeAutoScroll: (autoScroll: boolean) => void;
   onRunSimulate: () => void;
   onRunOrStopPrimary: () => void;
+  taskQueue: QueuedTaskItem[];
+  queuePaused: boolean;
+  onEnqueueCurrentTask: () => void;
+  onMoveQueueItem: (id: string, delta: -1 | 1) => void;
+  onRemoveQueueItem: (id: string) => void;
+  onClearQueue: () => void;
+  onToggleQueuePaused: () => void;
+  failedRetryInfo: FailedRetryInfo | null;
+  onRetryFailedItems: () => void;
   onCopyLogs: () => void;
   onClearLogs: () => void;
   capturedLinks: CapturedLinkItem[];
@@ -85,6 +103,15 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
   onChangeAutoScroll,
   onRunSimulate,
   onRunOrStopPrimary,
+  taskQueue,
+  queuePaused,
+  onEnqueueCurrentTask,
+  onMoveQueueItem,
+  onRemoveQueueItem,
+  onClearQueue,
+  onToggleQueuePaused,
+  failedRetryInfo,
+  onRetryFailedItems,
   onCopyLogs,
   onClearLogs,
   capturedLinks,
@@ -168,6 +195,29 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
           </button>
 
           <button
+            id="btn-enqueue-task"
+            type="button"
+            onClick={onEnqueueCurrentTask}
+            title="将当前筛选条件加入待执行队列，当前任务结束后自动续跑"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-stone-700/80 bg-white dark:bg-[#1C1B19] text-stone-700 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          >
+            <ListPlus className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
+            <span>{taskQueue.length > 0 ? `加入队列 (${taskQueue.length})` : '加入队列'}</span>
+          </button>
+
+          {failedRetryInfo && failedRetryInfo.count > 0 && !isRunning && (
+            <button
+              id="btn-retry-failed"
+              type="button"
+              onClick={onRetryFailedItems}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-medium border border-amber-300 dark:border-amber-700/70 bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-950/50 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>仅重试失败项 ({failedRetryInfo.count})</span>
+            </button>
+          )}
+
+          <button
             id="btn-primary-action"
             type="button"
             onClick={onRunOrStopPrimary}
@@ -185,7 +235,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             ) : (
               <>
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span>{activePlatform === 'telegram' ? '开始下载 Telegram' : '开始下载 X 媒体'}</span>
+                <span>开始下载</span>
               </>
             )}
           </button>
@@ -231,6 +281,107 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Multi-task Queue Strip */}
+      {(taskQueue.length > 0 || queuePaused) && (
+        <div
+          id="task-queue-panel"
+          className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513]/70 p-3.5 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <ListOrdered className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
+              <span className="font-medium text-stone-800 dark:text-stone-200">
+                待执行任务队列 ({taskQueue.length})
+              </span>
+              {queuePaused && (
+                <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                  · 自动调度已暂停
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleQueuePaused}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer transition-colors"
+              >
+                {queuePaused ? (
+                  <>
+                    <Play className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                    <span>恢复队列</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                    <span>暂停调度</span>
+                  </>
+                )}
+              </button>
+              {taskQueue.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearQueue}
+                  className="px-2 py-1 text-stone-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors"
+                >
+                  清空队列
+                </button>
+              )}
+            </div>
+          </div>
+
+          {taskQueue.length > 0 && (
+            <div className="ui-scroll max-h-44 overflow-y-auto divide-y divide-stone-200/80 dark:divide-stone-800 rounded-md border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#1C1B19]">
+              {taskQueue.map((item, idx) => (
+                <div key={item.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="font-mono text-[11px] text-stone-400 tabular-nums shrink-0">
+                      #{idx + 1}
+                    </span>
+                    <span className="font-mono text-[11px] uppercase px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 shrink-0">
+                      {item.platform === 'telegram' ? 'TG' : 'X'}
+                    </span>
+                    <span className="truncate font-medium text-stone-800 dark:text-stone-200" title={item.label}>
+                      {item.label}
+                    </span>
+                    <span className="hidden sm:inline font-mono text-[11px] text-stone-400 tabular-nums shrink-0">
+                      {item.createdAt}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => onMoveQueueItem(item.id, -1)}
+                      title="上移"
+                      className="p-1 rounded text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === taskQueue.length - 1}
+                      onClick={() => onMoveQueueItem(item.id, 1)}
+                      title="下移"
+                      className="p-1 rounded text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveQueueItem(item.id)}
+                      title="移出队列"
+                      className="p-1 rounded text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Captured Links Strip */}
       {capturedLinks.length > 0 && (

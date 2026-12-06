@@ -34,27 +34,44 @@ export interface TgDialogFolder {
   dialogIds: string[];
 }
 
+export interface TgRetryTarget {
+  chat_id: string;
+  message_id: number;
+}
+
 export interface TgRunPayload {
   source_mode?: 'dialog' | 'link';
-  dialog_scope?: 'single' | 'all_chats' | 'folder';
+  dialog_scope?: 'single' | 'all_chats' | 'folder' | 'multi';
   dialog_id?: string;
+  dialog_ids?: string[];
   dialog_title?: string;
   folder_id?: string;
   folder_title?: string;
   folder_dialog_ids?: string[];
   type_filter?: 'all' | 'group' | 'channel';
+  dialog_type_filter?: 'all' | 'group' | 'channel';
   chat_link?: string;
   tags_input?: string;
+  tags?: string;
   tag_logic?: 'and' | 'or';
+  tag_mode?: 'and' | 'or';
   media_type?: 'all' | 'photos' | 'videos';
   message_limit?: number;
+  limit?: number;
+  since_date?: string;
+  until_date?: string;
+  min_size_mb?: number | string;
+  max_size_mb?: number | string;
   output_dir?: string;
-  folder_mode?: 'flat' | 'chat';
+  folder_mode?: 'flat' | 'chat' | 'author';
   caption_mode?: 'none' | 'txt' | 'json';
   use_archive?: boolean;
   skip_existing_by_name?: boolean;
   filename_template?: string;
+  tg_filename_template?: string;
   simulate?: boolean;
+  retry_targets?: TgRetryTarget[];
+  message_ids?: number[];
 }
 
 interface TgAuthState {
@@ -154,16 +171,21 @@ export function resolveConfinedFilePath(relPath: string, customDir?: string): st
   return target;
 }
 
-export function listDownloadedFiles(customDir?: string): DownloadedFileItem[] {
+export function listDownloadedFilesDetailed(customDir?: string): {
+  files: DownloadedFileItem[];
+  folders: string[];
+  totalCount: number;
+} {
   const root = customDir && customDir.trim()
     ? resolveConfinedOutputDir(customDir).resolvedDir
     : IS_CLOUD_SANDBOX
       ? SANDBOX_DOWNLOADS_ROOT
       : activeDownloadsRoot;
   if (!fs.existsSync(root)) {
-    return [];
+    return { files: [], folders: [], totalCount: 0 };
   }
   const collected: Array<DownloadedFileItem & { mtimeMs: number }> = [];
+  const folderSet = new Set<string>();
   const walk = (dir: string) => {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
@@ -171,22 +193,41 @@ export function listDownloadedFiles(customDir?: string): DownloadedFileItem[] {
       if (entry.isDirectory()) {
         walk(fullPath);
       } else if (entry.isFile()) {
-        if (entry.name === 'tg_archive.json' || entry.name === 'archive.sqlite3') continue;
+        if (
+          entry.name === 'tg_archive.json' ||
+          entry.name === 'archive.sqlite3' ||
+          entry.name === 'console_data.sqlite3' ||
+          entry.name.endsWith('.part')
+        ) {
+          continue;
+        }
         const stat = fs.statSync(fullPath);
         const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
+        const slashIdx = relPath.lastIndexOf('/');
+        if (slashIdx > 0) {
+          folderSet.add(relPath.slice(0, slashIdx));
+        }
         const ext = path.extname(entry.name).toLowerCase();
         let kind: DownloadedFileItem['kind'] = 'other';
         if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) kind = 'image';
         else if (['.mp4', '.mov', '.m4v', '.webm'].includes(ext)) kind = 'video';
         else if (ext === '.txt') kind = 'text';
         else if (ext === '.json') kind = 'json';
-        collected.push({ name: entry.name, relPath, size: stat.size, kind, mtimeMs: stat.mtimeMs });
+        collected.push({ name: entry.name, relPath, size: stat.size, kind, mtimeMs: Math.round(stat.mtimeMs) });
       }
     }
   };
   walk(root);
   collected.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return collected.slice(0, 300).map(({ mtimeMs: _m, ...rest }) => rest);
+  return {
+    files: collected.slice(0, 2000),
+    folders: [...folderSet].sort(),
+    totalCount: collected.length,
+  };
+}
+
+export function listDownloadedFiles(customDir?: string): DownloadedFileItem[] {
+  return listDownloadedFilesDetailed(customDir).files;
 }
 
 function sanitizeFilenamePart(raw: string): string {
@@ -434,17 +475,19 @@ export function parseTelegramChatTarget(rawLinkOrId: string): {
   kind: 'username' | 'numeric' | 'invite_unsupported';
   target: string;
   displayLabel: string;
+  messageId?: number;
+  singleOnly: boolean;
 } {
   const cleaned = (rawLinkOrId || '').trim();
   if (!cleaned) {
     throw new Error('请输入有效的 Telegram 群组/频道链接、@用户名或群组 ID');
   }
   if (/^-?\d+$/.test(cleaned)) {
-    return { kind: 'numeric', target: cleaned, displayLabel: `ID ${cleaned}` };
+    return { kind: 'numeric', target: cleaned, displayLabel: `ID ${cleaned}`, singleOnly: false };
   }
   if (cleaned.startsWith('@') && cleaned.length > 1) {
     const uname = cleaned.slice(1).split(/[/?#]/)[0];
-    return { kind: 'username', target: uname, displayLabel: `@${uname}` };
+    return { kind: 'username', target: uname, displayLabel: `@${uname}`, singleOnly: false };
   }
   let parsed: URL;
   try {
@@ -456,6 +499,7 @@ export function parseTelegramChatTarget(rawLinkOrId: string): {
   if (host !== 't.me' && host !== 'telegram.me' && host !== 'www.t.me') {
     throw new Error('仅支持 t.me 或 telegram.me 群组/频道链接');
   }
+  const singleOnly = parsed.searchParams.has('single');
   const parts = parsed.pathname.split('/').filter(Boolean);
   if (parts.length === 0) {
     throw new Error('链接中缺少群组或频道标识');
@@ -465,16 +509,37 @@ export function parseTelegramChatTarget(rawLinkOrId: string): {
       kind: 'invite_unsupported',
       target: cleaned,
       displayLabel: cleaned,
+      singleOnly: false,
     };
   }
   if (parts[0] === 'c' && parts[1] && /^\d+$/.test(parts[1])) {
     const channelNumeric = `-100${parts[1]}`;
-    return { kind: 'numeric', target: channelNumeric, displayLabel: `私密群/频道 ${channelNumeric}` };
+    const msgId = parts[2] && /^\d+$/.test(parts[2]) ? Number(parts[2]) : undefined;
+    return {
+      kind: 'numeric',
+      target: channelNumeric,
+      displayLabel: `私密群/频道 ${channelNumeric}`,
+      messageId: msgId,
+      singleOnly,
+    };
   }
+  if (parts[0] === 's' && parts[1]) {
+    const msgId = parts[2] && /^\d+$/.test(parts[2]) ? Number(parts[2]) : undefined;
+    return {
+      kind: 'username',
+      target: parts[1],
+      displayLabel: `@${parts[1]}`,
+      messageId: msgId,
+      singleOnly,
+    };
+  }
+  const msgId = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : undefined;
   return {
     kind: 'username',
     target: parts[0],
     displayLabel: `@${parts[0]}`,
+    messageId: msgId,
+    singleOnly,
   };
 }
 
@@ -507,6 +572,39 @@ function classifyMessageMedia(msg: Api.Message): {
   return { kind: null, ext: '' };
 }
 
+function extractOrigFilename(msg: Api.Message): string {
+  const media = msg.media;
+  if (media instanceof Api.MessageMediaDocument && media.document instanceof Api.Document) {
+    for (const attr of media.document.attributes || []) {
+      if (attr instanceof Api.DocumentAttributeFilename && attr.fileName) {
+        return String(attr.fileName).trim();
+      }
+    }
+  }
+  return '';
+}
+
+function getTgMediaSize(msg: Api.Message): number {
+  const media = msg.media;
+  if (media instanceof Api.MessageMediaDocument && media.document instanceof Api.Document) {
+    return Number(media.document.size || 0);
+  }
+  if (media instanceof Api.MessageMediaPhoto && media.photo instanceof Api.Photo) {
+    let best = 0;
+    for (const sz of media.photo.sizes || []) {
+      const candidate =
+        'size' in sz && typeof sz.size === 'number'
+          ? sz.size
+          : 'bytes' in sz && sz.bytes
+            ? sz.bytes.length
+            : 0;
+      if (candidate > best) best = candidate;
+    }
+    return best;
+  }
+  return 0;
+}
+
 function buildTgFilename(
   template: string,
   msgId: number,
@@ -515,10 +613,14 @@ function buildTgFilename(
   chatLabel: string,
   senderLabel: string,
   unixTs: number,
+  origFilename = '',
+  mediaKind: 'photo' | 'video' = 'photo',
 ): string {
   const tpl = (template || '{msg_id}_{num}.{extension}').trim() || '{msg_id}_{num}.{extension}';
   const d = unixTs ? new Date(unixTs * 1000) : new Date();
   const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const origStem = origFilename ? path.basename(origFilename, path.extname(origFilename)) : '';
+  const safeOrig = origStem ? sanitizeFilenamePart(origStem) : `${mediaKind === 'photo' ? 'photo' : 'media'}_${num}`;
   const replaced = tpl
     .replace(/\{msg_id\}/g, String(msgId))
     .replace(/\{tweet_id\}/g, String(msgId))
@@ -528,10 +630,12 @@ function buildTgFilename(
     .replace(/\{chat\}/g, sanitizeFilenamePart(chatLabel))
     .replace(/\{sender\}/g, sanitizeFilenamePart(senderLabel))
     .replace(/\{author\[name\]\}/g, sanitizeFilenamePart(senderLabel))
-    .replace(/\{date:[^}]+\}/g, ymd);
+    .replace(/\{file_name\}/g, safeOrig)
+    .replace(/\{filename\}/g, safeOrig)
+    .replace(/\{date(?::[^}]*)?\}/g, ymd);
 
   let safeName = sanitizeFilenamePart(replaced);
-  if (ext && !path.extname(safeName)) {
+  if (ext && !safeName.toLowerCase().endsWith(`.${ext.toLowerCase()}`) && !path.extname(safeName)) {
     safeName = `${safeName}.${ext}`;
   }
   return safeName;
@@ -980,18 +1084,19 @@ function runSandboxTgTask(
   mediaType: 'all' | 'photos' | 'videos',
   displayDir: string,
 ) {
-  const folderMode = payload.folder_mode || 'flat';
+  const folderMode = payload.folder_mode === 'chat' || payload.folder_mode === 'author' ? 'chat' : 'flat';
   const captionMode = payload.caption_mode || 'txt';
-  const tpl = payload.filename_template?.trim() || '{msg_id}_{num}.{extension}';
+  const tpl = (payload.filename_template || payload.tg_filename_template || '').trim() || '{msg_id}_{num}.{extension}';
   const tagText = tags.length ? tags.join(tagLogic === 'or' ? ' OR ' : ' ') : '全部内容';
   const mediaLabel = mediaType === 'photos' ? '仅照片' : mediaType === 'videos' ? '仅视频' : '照片 + 视频';
 
-  const limitArg = payload.message_limit === 0 ? 'all' : String(payload.message_limit || 200);
+  const rawLimit = payload.message_limit ?? payload.limit ?? 200;
+  const limitArg = rawLimit === 0 ? 'all' : String(rawLimit);
   const headerCmd = `telegram-dl --target "${targetLabel}" --media ${mediaType} --tags "${tagText}" --limit ${limitArg} --simulate`;
   const sampleMsgs = [
-    { id: 4821, ext: mediaType === 'videos' ? 'mp4' : 'jpg', type: mediaType === 'videos' ? '视频' : '照片' },
-    { id: 4819, ext: mediaType === 'photos' ? 'jpg' : 'mp4', type: mediaType === 'photos' ? '照片' : '视频' },
-    { id: 4812, ext: mediaType === 'videos' ? 'mp4' : 'jpg', type: mediaType === 'videos' ? '视频' : '照片' },
+    { id: 4821, ext: mediaType === 'videos' ? 'mp4' : 'jpg', type: mediaType === 'videos' ? '视频' : '照片', kind: (mediaType === 'videos' ? 'video' : 'photo') as 'photo' | 'video' },
+    { id: 4819, ext: mediaType === 'photos' ? 'jpg' : 'mp4', type: mediaType === 'photos' ? '照片' : '视频', kind: (mediaType === 'photos' ? 'photo' : 'video') as 'photo' | 'video' },
+    { id: 4812, ext: mediaType === 'videos' ? 'mp4' : 'jpg', type: mediaType === 'videos' ? '视频' : '照片', kind: (mediaType === 'videos' ? 'video' : 'photo') as 'photo' | 'video' },
   ];
 
   const steps: Array<{
@@ -1013,7 +1118,7 @@ function runSandboxTgTask(
   ];
 
   sampleMsgs.forEach((m, idx) => {
-    const fileName = buildTgFilename(tpl, m.id, 1, m.ext, targetLabel, 'group_member', 1764840000);
+    const fileName = buildTgFilename(tpl, m.id, 1, m.ext, targetLabel, 'group_member', 1764840000, '', m.kind);
     const outPath = folderMode === 'chat'
       ? `${displayDir}/telegram/${sanitizeFilenamePart(targetLabel)}/${fileName}`
       : `${displayDir}/${fileName}`;
@@ -1032,6 +1137,21 @@ function runSandboxTgTask(
   taskManager.startSimulatedTask('simulate', headerCmd, steps, 'telegram', targetLabel, displayDir);
 }
 
+function parseDateBoundSec(raw: unknown, endOfDay: boolean): number | null {
+  const s = String(raw || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const ms = Date.parse(`${s}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return null;
+  const sec = Math.floor(ms / 1000);
+  return endOfDay ? sec + 86399 : sec;
+}
+
+function parseMbToBytes(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n * 1024 * 1024) : 0;
+}
+
 export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayload): {
   ok: true;
   task_type: string;
@@ -1043,25 +1163,47 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
 
   const sourceMode = payload.source_mode || 'dialog';
   const rawDialogId = (payload.dialog_id || '').trim();
-  const dialogScope: 'single' | 'all_chats' | 'folder' =
+  const rawScope = String(payload.dialog_scope || '').trim();
+  const rawMultiIds = Array.isArray(payload.dialog_ids)
+    ? payload.dialog_ids.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+
+  const retryTargets: TgRetryTarget[] = Array.isArray(payload.retry_targets)
+    ? payload.retry_targets
+        .filter((rt) => rt && typeof rt === 'object' && String(rt.chat_id || '').trim() && Number(rt.message_id) > 0)
+        .map((rt) => ({ chat_id: String(rt.chat_id).trim(), message_id: Math.floor(Number(rt.message_id)) }))
+    : [];
+
+  const explicitMessageIds: number[] = Array.isArray(payload.message_ids)
+    ? payload.message_ids.map((x) => Math.floor(Number(x))).filter((n) => Number.isFinite(n) && n > 0)
+    : [];
+
+  const dialogScope: 'single' | 'all_chats' | 'folder' | 'multi' =
     sourceMode === 'link'
       ? 'single'
-      : payload.dialog_scope === 'all_chats' || rawDialogId === '__ALL__'
-        ? 'all_chats'
-        : payload.dialog_scope === 'folder' || rawDialogId.startsWith('__FOLDER__:')
-          ? 'folder'
-          : 'single';
-  const typeFilter: 'all' | 'group' | 'channel' =
-    payload.type_filter === 'group' || payload.type_filter === 'channel' ? payload.type_filter : 'all';
+      : rawScope === 'multi' || (rawMultiIds.length > 0 && !rawDialogId && rawScope !== 'all_chats' && rawScope !== 'folder')
+        ? 'multi'
+        : rawScope === 'all_chats' || rawDialogId === '__ALL__'
+          ? 'all_chats'
+          : rawScope === 'folder' || rawDialogId.startsWith('__FOLDER__:')
+            ? 'folder'
+            : 'single';
 
-  const rawTagsInput = (payload.tags_input || '').trim();
+  const rawTypeFilter = payload.type_filter || payload.dialog_type_filter;
+  const typeFilter: 'all' | 'group' | 'channel' =
+    rawTypeFilter === 'group' || rawTypeFilter === 'channel' ? rawTypeFilter : 'all';
+
+  const rawTagsInput = String(payload.tags_input ?? payload.tags ?? '').trim();
   const tags = parseTelegramTags(rawTagsInput);
-  const tagLogic: 'and' | 'or' = payload.tag_logic === 'or' ? 'or' : 'and';
+  const rawTagLogic = payload.tag_logic || payload.tag_mode;
+  const tagLogic: 'and' | 'or' = rawTagLogic === 'or' ? 'or' : 'and';
   const tagAst = parseTgBooleanAst(rawTagsInput, tagLogic);
   const tgSearchQueries = tagAst ? extractTgSearchQueries(tagAst) : [];
   const mediaType: 'all' | 'photos' | 'videos' =
     payload.media_type === 'photos' || payload.media_type === 'videos' ? payload.media_type : 'all';
-  const limitRaw = payload.message_limit !== undefined ? Number(payload.message_limit) : 200;
+
+  const rawLimitVal = payload.message_limit !== undefined ? payload.message_limit : payload.limit;
+  const limitRaw = rawLimitVal !== undefined ? Number(rawLimitVal) : 200;
   const messageLimit =
     Number.isFinite(limitRaw) && limitRaw === 0
       ? 0
@@ -1069,19 +1211,29 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         ? Math.min(Math.floor(limitRaw), 50000)
         : 200;
   const iterLimit = messageLimit === 0 ? undefined : messageLimit;
+
+  const sinceSec = parseDateBoundSec(payload.since_date, false);
+  const untilSec = parseDateBoundSec(payload.until_date, true);
+  const minSizeBytes = parseMbToBytes(payload.min_size_mb);
+  const maxSizeBytes = parseMbToBytes(payload.max_size_mb);
+
   const simulate = Boolean(payload.simulate);
-  const folderMode: 'flat' | 'chat' = payload.folder_mode === 'chat' ? 'chat' : 'flat';
+  const folderMode: 'flat' | 'chat' = payload.folder_mode === 'chat' || payload.folder_mode === 'author' ? 'chat' : 'flat';
   const captionMode: 'none' | 'txt' | 'json' =
     payload.caption_mode === 'none' || payload.caption_mode === 'json' ? payload.caption_mode : 'txt';
   const useArchive = payload.use_archive ?? true;
   const skipExistingByName = payload.skip_existing_by_name ?? true;
-  const filenameTemplate = payload.filename_template?.trim() || '{msg_id}_{num}.{extension}';
+  const filenameTemplate = (payload.filename_template || payload.tg_filename_template || '').trim() || '{msg_id}_{num}.{extension}';
 
   let targetQuery: string | number = '';
   let targetLabel = '';
   let targetDialogIds: string[] = [];
+  let linkMsgId: number | undefined;
+  let linkSingleOnly = false;
 
-  if (sourceMode === 'dialog') {
+  if (retryTargets.length > 0) {
+    targetLabel = `失败项重试（${retryTargets.length} 条消息）`;
+  } else if (sourceMode === 'dialog') {
     if (dialogScope === 'all_chats') {
       targetLabel = '全部已加群组与频道（我的聊天）';
       targetDialogIds = tgState.dialogs
@@ -1094,6 +1246,19 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
       if (tgState.stage === 'authorized' && !simulate && tags.length === 0 && targetDialogIds.length === 0) {
         throw new Error('群组列表尚未加载完成或暂无符合条件的群组，请先点击「刷新群组列表」后再试');
       }
+    } else if (dialogScope === 'multi') {
+      const dialogById = new Map(tgState.dialogs.map((d) => [d.id, d]));
+      targetDialogIds = rawMultiIds.filter((id) => {
+        const dlg = dialogById.get(id);
+        if (!dlg) return true;
+        if (typeFilter === 'group') return dlg.type === 'group' || dlg.type === 'supergroup';
+        if (typeFilter === 'channel') return dlg.type === 'channel';
+        return true;
+      });
+      if (!targetDialogIds.length && tgState.stage === 'authorized' && !simulate) {
+        throw new Error('请至少勾选一个符合条件的群组或频道');
+      }
+      targetLabel = `多选群组/频道（${targetDialogIds.length || rawMultiIds.length} 个）`;
     } else if (dialogScope === 'folder') {
       const folderId = (payload.folder_id || rawDialogId.replace(/^__FOLDER__:/, '')).trim();
       const matchedFolder = tgState.folders.find((f) => f.id === folderId);
@@ -1117,7 +1282,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
     } else {
       const dialogId = rawDialogId;
       if (!dialogId && !simulate) {
-        throw new Error('请先登录 Telegram 并选择「全部已加群组」或文件夹中的具体群组/频道');
+        throw new Error('请先登录 Telegram 并选择「全部已加群组」、多选群组或文件夹中的具体群组/频道');
       }
       const matched = tgState.dialogs.find((d) => d.id === dialogId);
       targetQuery = dialogId;
@@ -1131,12 +1296,13 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
       throw new Error('私有邀请链接请先在 Telegram 客户端加入该群组，再从「已加群组列表」中选择');
     }
     targetQuery = parsed.kind === 'numeric' ? Number(parsed.target) : parsed.target;
-    targetLabel = parsed.displayLabel;
+    linkMsgId = parsed.messageId;
+    linkSingleOnly = parsed.singleOnly;
+    targetLabel = parsed.messageId ? `${parsed.displayLabel}/${parsed.messageId}` : parsed.displayLabel;
   }
 
   const { resolvedDir, displayDir } = resolveConfinedOutputDir(payload.output_dir);
 
-  // If not authorized: allow sandbox dry-run preview when simulate=true, block real download with actionable guidance
   if (tgState.stage !== 'authorized' || !tgState.client) {
     if (!simulate) {
       throw new Error('尚未登录 Telegram 账号：请点击上方「手机号登录」授权后再下载，或先点「试运行预览」体验。');
@@ -1178,6 +1344,85 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
       const collectedMap = new Map<string, CollectedTgItem>();
       const albumCaptions = new Map<string, string>();
 
+      const msgInDateRange = (m: Api.Message): boolean => {
+        if (!sinceSec && !untilSec) return true;
+        const mts = Number(m.date || 0);
+        if (!mts) return true;
+        if (sinceSec && mts < sinceSec) return false;
+        if (untilSec && mts > untilSec) return false;
+        return true;
+      };
+
+      const fetchExactMessagesForEntity = async (
+        entity: Api.TypeEntityLike,
+        chatIdStr: string,
+        chatTitle: string,
+        chatUsername: string,
+        msgIds: number[],
+        includeAlbum = true,
+      ) => {
+        const cleanIds = [...new Set(msgIds.filter((n) => Number.isFinite(n) && n > 0))].sort((a, b) => b - a);
+        const anchors: Array<{ id: number; gid: string }> = [];
+        for (let offset = 0; offset < cleanIds.length; offset += 100) {
+          if (signal.aborted) break;
+          const batch = await client.getMessages(entity, { ids: cleanIds.slice(offset, offset + 100) });
+          for (const msg of batch) {
+            if (!msg) continue;
+            const idNum = Number(msg.id);
+            const ukey = `${chatIdStr}_${idNum}`;
+            if (!collectedMap.has(ukey)) {
+              collectedMap.set(ukey, { msg, chatIdStr, chatTitle, chatUsername });
+            }
+            const msgText = String(msg.message || '').trim();
+            if (msg.groupedId != null) {
+              const gidKey = `${chatIdStr}_${String(msg.groupedId)}`;
+              if (msgText && !albumCaptions.has(gidKey)) {
+                albumCaptions.set(gidKey, msgText);
+              }
+              if (includeAlbum) {
+                anchors.push({ id: idNum, gid: gidKey });
+              }
+            }
+          }
+        }
+        if (includeAlbum && anchors.length > 0 && !signal.aborted) {
+          const matchedGids = new Set(anchors.map((a) => a.gid));
+          const candSet = new Set<number>();
+          for (const a of anchors) {
+            for (let delta = -9; delta <= 9; delta++) {
+              if (delta === 0) continue;
+              const cid = a.id + delta;
+              if (cid > 0 && !collectedMap.has(`${chatIdStr}_${cid}`)) {
+                candSet.add(cid);
+              }
+            }
+          }
+          const candArr = [...candSet];
+          for (let offset = 0; offset < candArr.length; offset += 100) {
+            if (signal.aborted) break;
+            try {
+              const siblings = await client.getMessages(entity, { ids: candArr.slice(offset, offset + 100) });
+              for (const sib of siblings) {
+                if (!sib || sib.groupedId == null) continue;
+                const sibGidKey = `${chatIdStr}_${String(sib.groupedId)}`;
+                if (!matchedGids.has(sibGidKey)) continue;
+                const sibId = Number(sib.id);
+                const sibKey = `${chatIdStr}_${sibId}`;
+                if (!collectedMap.has(sibKey)) {
+                  collectedMap.set(sibKey, { msg: sib, chatIdStr, chatTitle, chatUsername });
+                }
+                const sibText = String(sib.message || '').trim();
+                if (sibText && !albumCaptions.has(sibGidKey)) {
+                  albumCaptions.set(sibGidKey, sibText);
+                }
+              }
+            } catch {
+              // Ignore sibling lookup errors
+            }
+          }
+        }
+      };
+
       const expandAndRecordForEntity = async (
         entity: Api.TypeEntityLike,
         chatIdStr: string,
@@ -1213,6 +1458,9 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
             let qCount = 0;
             for await (const msg of client.iterMessages(entity, { search: q, limit: perChatLimit, filter: tlFilter })) {
               if (signal.aborted) break;
+              const mts = Number(msg.date || 0);
+              if (untilSec && mts && mts > untilSec) continue;
+              if (sinceSec && mts && mts < sinceSec) break;
               recordLocal(msg);
               qCount += 1;
               if (perChatLimit && qCount >= perChatLimit) break;
@@ -1257,6 +1505,9 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         } else {
           for await (const msg of client.iterMessages(entity, { limit: perChatLimit, filter: tlFilter })) {
             if (signal.aborted) break;
+            const mts = Number(msg.date || 0);
+            if (untilSec && mts && mts > untilSec) continue;
+            if (sinceSec && mts && mts < sinceSec) break;
             recordLocal(msg);
           }
         }
@@ -1270,7 +1521,28 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         }
       };
 
-      if (sourceMode === 'dialog' && dialogScope === 'all_chats') {
+      if (retryTargets.length > 0) {
+        const byChat = new Map<string, number[]>();
+        for (const rt of retryTargets) {
+          const arr = byChat.get(rt.chat_id) || [];
+          arr.push(rt.message_id);
+          byChat.set(rt.chat_id, arr);
+        }
+        log(`正在精确拉取 ${retryTargets.length} 条待重试消息...`);
+        for (const [cid, mids] of byChat.entries()) {
+          if (signal.aborted) break;
+          const dlg = tgState.dialogs.find((d) => d.id === cid);
+          try {
+            const entity = tgEntityMap.get(cid) || (await client.getEntity(/^-?\d+$/.test(cid) ? Number(cid) : cid));
+            const entObj = entity as { title?: string; username?: string };
+            const chatTitle = String(entObj.title || dlg?.title || entObj.username || cid);
+            const chatUsername = String(entObj.username || dlg?.username || '');
+            await fetchExactMessagesForEntity(entity, cid, chatTitle, chatUsername, mids, false);
+          } catch (chatErr) {
+            log(`[警告] 读取重试消息失败 [chat:${cid}]: ${chatErr instanceof Error ? chatErr.message : String(chatErr)}`, 'warn');
+          }
+        }
+      } else if (sourceMode === 'dialog' && dialogScope === 'all_chats') {
         if (tags.length > 0) {
           const searchQueries = tgSearchQueries.length ? tgSearchQueries : (tagLogic === 'or' && tags.length > 1 ? tags : [tags.join(' ')]);
           log(`正在通过 Telegram「我的聊天」全局检索「${rawTagsInput || tags.join(tagLogic === 'or' ? ' OR ' : ' ')}」（${limitDesc}）...`);
@@ -1281,6 +1553,9 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
             let qCount = 0;
             for await (const msg of client.iterMessages(undefined, { search: q, limit: iterLimit, filter: tlFilter })) {
               if (signal.aborted) break;
+              const mts = Number(msg.date || 0);
+              if (untilSec && mts && mts > untilSec) continue;
+              if (sinceSec && mts && mts < sinceSec) break;
               if (!msg.isGroup && !msg.isChannel) continue;
               const isChannelBroadcast = Boolean(msg.isChannel && !msg.isGroup);
               if (typeFilter === 'group' && isChannelBroadcast) continue;
@@ -1313,7 +1588,6 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
             }
           }
 
-          // Expand albums grouped by chat
           if (!signal.aborted && globalAlbumAnchors.length > 0) {
             const byChat = new Map<string, typeof globalAlbumAnchors>();
             for (const a of globalAlbumAnchors) {
@@ -1379,7 +1653,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
             );
           }
         }
-      } else if (sourceMode === 'dialog' && dialogScope === 'folder') {
+      } else if (sourceMode === 'dialog' && (dialogScope === 'folder' || dialogScope === 'multi')) {
         log(`正在检索${targetLabel}内的 ${targetDialogIds.length} 个群组/频道（${limitDesc}）...`);
         for (const dId of targetDialogIds) {
           if (signal.aborted) break;
@@ -1409,17 +1683,25 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         const chatTitle = String(entityObj.title || entityObj.username || targetLabel);
         const chatUsername = String(entityObj.username || '');
 
-        if (tags.length > 0) {
-          log(`正在通过 Telegram「看此聊天」服务端检索「${rawTagsInput || tags.join(tagLogic === 'or' ? ' OR ' : ' ')}」（${limitDesc}）...`);
+        if (explicitMessageIds.length > 0) {
+          log(`正在精确拉取 ${explicitMessageIds.length} 条指定消息...`);
+          await fetchExactMessagesForEntity(entity, chatIdStr, chatTitle, chatUsername, explicitMessageIds, false);
+        } else if (sourceMode === 'link' && linkMsgId !== undefined) {
+          log(`检测到单条消息链接，正在精准获取消息 #${linkMsgId}${linkSingleOnly ? '（仅单条）' : '（含同组相册）'}...`);
+          await fetchExactMessagesForEntity(entity, chatIdStr, chatTitle, chatUsername, [linkMsgId], !linkSingleOnly);
         } else {
-          log(`开始拉取群组「${chatTitle}」最新媒体消息（${limitDesc}）...`);
+          if (tags.length > 0) {
+            log(`正在通过 Telegram「看此聊天」服务端检索「${rawTagsInput || tags.join(tagLogic === 'or' ? ' OR ' : ' ')}」（${limitDesc}）...`);
+          } else {
+            log(`开始拉取群组「${chatTitle}」最新媒体消息（${limitDesc}）...`);
+          }
+          await expandAndRecordForEntity(entity, chatIdStr, chatTitle, chatUsername, iterLimit);
         }
-        await expandAndRecordForEntity(entity, chatIdStr, chatTitle, chatUsername, iterLimit);
       }
 
       const scannedItems = [...collectedMap.values()].sort((a, b) => Number(b.msg.date || 0) - Number(a.msg.date || 0) || Number(b.msg.id) - Number(a.msg.id));
       const scannedCount = scannedItems.length;
-      if (!signal.aborted && tags.length > 0) {
+      if (!signal.aborted && tags.length > 0 && linkMsgId === undefined && retryTargets.length === 0) {
         log(`服务端直搜完成，共命中 ${scannedCount} 条候选媒体消息。`, 'info');
       }
 
@@ -1463,10 +1745,16 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         return { targetSaveDir, archiveCtx, existingStems };
       };
 
+      const isSingleTargeted = retryTargets.length > 0 || linkMsgId !== undefined;
       let savedCount = 0;
       for (const item of scannedItems) {
         if (signal.aborted) break;
         const { msg, chatIdStr, chatTitle, chatUsername } = item;
+
+        if (!isSingleTargeted && !msgInDateRange(msg)) {
+          continue;
+        }
+
         const ownText = String(msg.message || '');
         const gidKey = msg.groupedId != null ? `${chatIdStr}_${String(msg.groupedId)}` : '';
         const text = ownText.trim()
@@ -1474,7 +1762,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           : gidKey
             ? albumCaptions.get(gidKey) || ''
             : '';
-        if (!(tagAst ? evalTgBooleanAst(text, tagAst) : matchesTagFilter(text, tags, tagLogic))) {
+        if (!isSingleTargeted && !(tagAst ? evalTgBooleanAst(text, tagAst) : matchesTagFilter(text, tags, tagLogic))) {
           continue;
         }
 
@@ -1482,6 +1770,12 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         if (!classified.kind) continue;
         if (mediaType === 'photos' && classified.kind !== 'photo') continue;
         if (mediaType === 'videos' && classified.kind !== 'video') continue;
+
+        const mediaSizeBytes = getTgMediaSize(msg);
+        if (!isSingleTargeted) {
+          if (minSizeBytes > 0 && mediaSizeBytes < minSizeBytes) continue;
+          if (maxSizeBytes > 0 && mediaSizeBytes > maxSizeBytes) continue;
+        }
 
         const { targetSaveDir, archiveCtx, existingStems } = getChatSaveContext(chatTitle);
         const msgId = Number(msg.id);
@@ -1495,6 +1789,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         }
 
         const senderLabel = msg.senderId ? String(msg.senderId) : chatUsername || chatTitle;
+        const origFn = extractOrigFilename(msg);
         const fileName = buildTgFilename(
           filenameTemplate,
           msgId,
@@ -1503,6 +1798,8 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           chatTitle,
           senderLabel,
           Number(msg.date || 0),
+          origFn,
+          classified.kind,
         );
         const fileStem = path.basename(fileName, path.extname(fileName)).toLowerCase();
 
@@ -1527,19 +1824,63 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           continue;
         }
 
+        const destPath = path.resolve(targetSaveDir, fileName);
+        if (!destPath.startsWith(targetSaveDir + path.sep)) {
+          throw new Error('生成文件名超出安全目录边界');
+        }
+        const partPath = path.join(targetSaveDir, `.${fileName}.part`);
+        let lastMilestone = 0;
+
+        const runStreamDownload = async () => {
+          await client.downloadMedia(msg, {
+            outputFile: partPath,
+            progressCallback: (downloaded, total) => {
+              if (signal.aborted) {
+                throw new Error('__USER_ABORT__');
+              }
+              const totalBytes = Number(total) || mediaSizeBytes || 0;
+              if (totalBytes <= 5 * 1024 * 1024) return;
+              const dlNum = Number(downloaded);
+              const pct = Math.floor((dlNum / totalBytes) * 100);
+              for (const milestone of [25, 50, 75]) {
+                if (pct >= milestone && lastMilestone < milestone) {
+                  lastMilestone = milestone;
+                  log(
+                    `正在流式下载 #${msgId} ${fileName}: ${milestone}% (${(dlNum / (1024 * 1024)).toFixed(1)} / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB)`,
+                    'info',
+                  );
+                }
+              }
+            },
+          });
+        };
+
         try {
-          const buffer = await client.downloadMedia(msg, {});
+          try {
+            await runStreamDownload();
+          } catch (innerErr) {
+            const waitSec =
+              innerErr && typeof innerErr === 'object' && 'seconds' in innerErr
+                ? Number((innerErr as { seconds?: unknown }).seconds || 0)
+                : 0;
+            if (waitSec > 0 && waitSec <= 60 && !signal.aborted) {
+              log(`[限流保护] Telegram 要求等待 ${waitSec} 秒后继续消息 #${msgId}...`, 'warn');
+              await new Promise((resolve) => setTimeout(resolve, (waitSec + 1) * 1000));
+              if (!signal.aborted) {
+                await runStreamDownload();
+              }
+            } else {
+              throw innerErr;
+            }
+          }
+
           if (signal.aborted) break;
-          if (!buffer || !(buffer instanceof Buffer)) {
+          if (!fs.existsSync(partPath) || fs.statSync(partPath).size === 0) {
             log(`[警告] 消息 #${msgId} 未返回有效媒体数据，跳过`, 'warn');
             continue;
           }
-
-          const destPath = path.resolve(targetSaveDir, fileName);
-          if (!destPath.startsWith(targetSaveDir + path.sep)) {
-            throw new Error('生成文件名超出安全目录边界');
-          }
-          fs.writeFileSync(destPath, buffer);
+          fs.renameSync(partPath, destPath);
+          const savedSize = fs.statSync(destPath).size;
           existingStems.add(fileStem);
 
           const artifactRoot = IS_CLOUD_SANDBOX ? SANDBOX_DOWNLOADS_ROOT : activeDownloadsRoot;
@@ -1547,7 +1888,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           addArtifact({
             name: fileName,
             relPath,
-            size: buffer.length,
+            size: savedSize,
             kind: classified.kind === 'photo' ? 'image' : 'video',
           });
 
@@ -1611,7 +1952,16 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           log(`${displayOutPath}${msgUrl ? ` (来源: ${msgUrl})` : ''}`, 'success', 'downloaded');
         } catch (dlErr) {
           const msgErr = dlErr instanceof Error ? dlErr.message : String(dlErr);
-          log(`[错误] 下载消息 #${msgId} 失败: ${msgErr}`, 'error', 'errors');
+          if (msgErr === '__USER_ABORT__') break;
+          log(`[错误] 下载消息 #${msgId} 失败${msgUrl ? ` (${msgUrl})` : ''} [chat:${chatIdStr}]: ${msgErr}`, 'error', 'errors');
+        } finally {
+          if (fs.existsSync(partPath)) {
+            try {
+              fs.unlinkSync(partPath);
+            } catch {
+              // ignore cleanup failure
+            }
+          }
         }
       }
 

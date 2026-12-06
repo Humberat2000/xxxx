@@ -3,6 +3,8 @@ import type {
   AiApiGroupSavePayload,
   AiApiKeySavePayload,
   AiApiKeySlot,
+  BackupExportBundle,
+  BackupImportResult,
   BuiltinLexiconEntry,
   BuiltinLexiconMutationResult,
   BuiltinLexiconUpdatePayload,
@@ -143,7 +145,18 @@ export const consoleApi = {
       `/api/system-proxy${apply ? '?apply=1' : ''}`,
     ),
   testProxy: (payload: { proxy: string; auth_token: string; grok_api_base?: string; grok_use_proxy?: boolean }) =>
-    apiJson<{ ok: boolean; detail?: string; summary?: string }>('/api/test-proxy', {
+    apiJson<{
+      ok: boolean;
+      proxy?: string;
+      x_reachable?: boolean;
+      translate_reachable?: boolean;
+      latency_ms?: number;
+      token_status?: string;
+      token_valid?: boolean | null;
+      token_screen_name?: string;
+      detail?: string;
+      summary?: string;
+    }>('/api/test-proxy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -239,6 +252,16 @@ export const consoleApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ word, category }),
     }),
+  reorderBuiltinLexiconWords: (payload: {
+    sourceWord: string;
+    targetWord: string;
+    targetCategory?: string;
+  }) =>
+    apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   addBuiltinLexiconCategory: (name: string) =>
     apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/categories/add', {
       method: 'POST',
@@ -250,6 +273,12 @@ export const consoleApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }),
+    }),
+  reorderBuiltinLexiconCategories: (categories: string[]) =>
+    apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/categories/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ categories }),
     }),
   setXBrowserMode: (mode: 'split_windows' | 'dual_tabs') =>
     apiJson('/api/x-browser/mode', {
@@ -336,9 +365,14 @@ export const consoleApi = {
       body: JSON.stringify({ path: dirPath }),
     }),
   listDownloads: (dir: string) =>
-    apiJson<{ ok: boolean; root?: string; dir?: string; files: DownloadedFileItem[] }>(
-      `/api/downloads/list?dir=${encodeURIComponent(dir)}`,
-    ),
+    apiJson<{
+      ok: boolean;
+      root?: string;
+      dir?: string;
+      files: DownloadedFileItem[];
+      folders?: string[];
+      totalCount?: number;
+    }>(`/api/downloads/list?dir=${encodeURIComponent(dir)}`),
   previewDownloadFile: (relPath: string, dir: string) =>
     apiJson<{ ok: boolean; name: string; size: number; truncated: boolean; content: string }>(
       `/api/downloads/preview?path=${encodeURIComponent(relPath)}&dir=${encodeURIComponent(dir)}`,
@@ -354,6 +388,30 @@ export const consoleApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: relPath, dir }),
+    }),
+  batchDeleteDownloads: (paths: string[], dir: string) =>
+    apiJson<{
+      ok: boolean;
+      deleted: string[];
+      failed: Array<{ path: string; reason: string }>;
+      deletedCount: number;
+    }>('/api/downloads/batch-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths, dir }),
+    }),
+  exportBackup: (includeSecrets = false) =>
+    apiJson<BackupExportBundle>(`/api/backup/export?include_secrets=${includeSecrets ? '1' : '0'}`),
+  importBackup: (payload: {
+    bundle: Record<string, unknown>;
+    mode: 'merge' | 'overwrite';
+    import_settings?: boolean;
+    import_lexicon?: boolean;
+  }) =>
+    apiJson<BackupImportResult>('/api/backup/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     }),
   getHistory: (q = '') =>
     apiJson<{ ok: boolean; total: number; path: string; db_path?: string; entries: HistoryEntry[] }>(

@@ -36,6 +36,7 @@ import {
 import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
 import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
+import { SelectField } from './SelectField';
 
 interface XWorkspaceProps {
   mode: XMode;
@@ -77,8 +78,14 @@ interface XWorkspaceProps {
   onDeleteLexiconWord: (word: string) => Promise<BuiltinLexiconMutationResult>;
   onRecordLexiconClick: (word: string) => void;
   onMoveLexiconWord: (word: string, category: string) => Promise<BuiltinLexiconMutationResult>;
+  onReorderLexiconWord: (
+    sourceWord: string,
+    targetWord: string,
+    targetCategory?: string,
+  ) => Promise<BuiltinLexiconMutationResult | void>;
   onAddLexiconCategory: (name: string) => Promise<BuiltinLexiconMutationResult>;
   onDeleteLexiconCategory: (name: string) => Promise<BuiltinLexiconMutationResult>;
+  onReorderLexiconCategories: (categories: string[]) => Promise<BuiltinLexiconMutationResult>;
   recentSearches: RecentSearchEntry[];
   onApplyRecentSearch: (entry: RecentSearchEntry) => void;
   onOpenSearchInX: (url: string) => void;
@@ -118,8 +125,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   onDeleteLexiconWord,
   onRecordLexiconClick,
   onMoveLexiconWord,
+  onReorderLexiconWord,
   onAddLexiconCategory,
   onDeleteLexiconCategory,
+  onReorderLexiconCategories,
   recentSearches,
   onApplyRecentSearch,
   onOpenSearchInX,
@@ -247,10 +256,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
                 }`}
               >
-                <BookOpen className="w-3.5 h-3.5" />
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
                 <span>词库</span>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 transition-transform ${searchLexiconOpen ? 'rotate-180' : ''}`}
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${searchLexiconOpen ? 'rotate-180' : ''}`}
                 />
               </button>
               <button
@@ -293,8 +302,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               onDeleteWord={onDeleteLexiconWord}
               onRecordClick={onRecordLexiconClick}
               onMoveWord={onMoveLexiconWord}
+              onReorderWord={onReorderLexiconWord}
               onAddCategory={onAddLexiconCategory}
               onDeleteCategory={onDeleteLexiconCategory}
+              onReorderCategories={onReorderLexiconCategories}
             />
 
             <KeywordTranslator
@@ -340,22 +351,24 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               <label htmlFor="search-media" className="block text-[13px] font-medium text-stone-700 dark:text-stone-300 mb-1.5">
                 媒体筛选类型
               </label>
-              <select
+              <SelectField
                 id="search-media"
                 value={searchForm.mediaFilter}
-                onChange={(e) =>
+                fullWidth
+                textSize="13"
+                onChange={(nextVal) =>
                   onUpdateSearchForm({
-                    mediaFilter: e.target.value,
-                    excludeVideos: e.target.value === 'filter:images' ? searchForm.excludeVideos : false,
+                    mediaFilter: nextVal,
+                    excludeVideos: nextVal === 'filter:images' ? searchForm.excludeVideos : false,
                   })
                 }
-                className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-[13px] focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-              >
-                <option value="filter:media">包含图片或视频的推文</option>
-                <option value="filter:images">仅包含图片的推文</option>
-                <option value="filter:videos">仅包含视频的推文</option>
-                <option value="">不限制是否含媒体</option>
-              </select>
+                options={[
+                  { value: 'filter:media', label: '包含图片或视频的推文' },
+                  { value: 'filter:images', label: '仅包含图片的推文' },
+                  { value: 'filter:videos', label: '仅包含视频的推文' },
+                  { value: '', label: '不限制是否含媒体' },
+                ]}
+              />
             </div>
 
             <div>
@@ -413,36 +426,38 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 <label htmlFor="search-retweets-mode" className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
                   转发推文策略
                 </label>
-                <select
+                <SelectField
                   id="search-retweets-mode"
                   value={searchForm.retweetsMode}
-                  onChange={(e) =>
-                    onUpdateSearchForm({ retweetsMode: e.target.value as RetweetPolicy })
+                  textSize="13"
+                  onChange={(val) =>
+                    onUpdateSearchForm({ retweetsMode: val as RetweetPolicy })
                   }
-                  className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-[13px] focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-                >
-                  <option value="false">排除纯转发</option>
-                  <option value="true">包含转发推文</option>
-                  <option value="original">包含转发并提取原推文</option>
-                </select>
+                  options={[
+                    { value: 'false', label: '排除纯转发' },
+                    { value: 'true', label: '包含转发推文' },
+                    { value: 'original', label: '包含转发并提取原推文' },
+                  ]}
+                />
               </div>
 
               <div>
                 <label htmlFor="search-replies-mode" className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
                   回复推文策略
                 </label>
-                <select
+                <SelectField
                   id="search-replies-mode"
                   value={searchForm.repliesMode}
-                  onChange={(e) =>
-                    onUpdateSearchForm({ repliesMode: e.target.value as ReplyPolicy })
+                  textSize="13"
+                  onChange={(val) =>
+                    onUpdateSearchForm({ repliesMode: val as ReplyPolicy })
                   }
-                  className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-[13px] focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-                >
-                  <option value="false">排除评论区回复</option>
-                  <option value="true">包含回复推文</option>
-                  <option value="self">仅作者自回复</option>
-                </select>
+                  options={[
+                    { value: 'false', label: '排除评论区回复' },
+                    { value: 'true', label: '包含回复推文' },
+                    { value: 'self', label: '仅作者自回复' },
+                  ]}
+                />
               </div>
 
               {searchForm.mediaFilter === 'filter:images' && (
@@ -735,8 +750,11 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                       : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
                   }`}
                 >
-                  <BookOpen className="w-3.5 h-3.5" />
+                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
                   <span>词库</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform ${linksLexiconOpen ? 'rotate-180' : ''}`}
+                  />
                 </button>
                 <button
                   type="button"
@@ -787,8 +805,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 onDeleteWord={onDeleteLexiconWord}
                 onRecordClick={onRecordLexiconClick}
                 onMoveWord={onMoveLexiconWord}
+                onReorderWord={onReorderLexiconWord}
                 onAddCategory={onAddLexiconCategory}
                 onDeleteCategory={onDeleteLexiconCategory}
+                onReorderCategories={onReorderLexiconCategories}
               />
 
               <KeywordTranslator
@@ -818,16 +838,18 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   <label htmlFor="links-media" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
                     媒体格式过滤
                   </label>
-                  <select
+                  <SelectField
                     id="links-media"
                     value={linksForm.mediaFilter}
-                    onChange={(e) => onUpdateLinksForm({ mediaFilter: e.target.value })}
-                    className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs"
-                  >
-                    <option value="">默认不限制媒体格式</option>
-                    <option value="filter:images">仅下载图片</option>
-                    <option value="filter:videos">仅下载视频</option>
-                  </select>
+                    fullWidth
+                    textSize="xs"
+                    onChange={(val) => onUpdateLinksForm({ mediaFilter: val })}
+                    options={[
+                      { value: '', label: '默认不限制媒体格式' },
+                      { value: 'filter:images', label: '仅下载图片' },
+                      { value: 'filter:videos', label: '仅下载视频' },
+                    ]}
+                  />
                 </div>
 
                 <div>
@@ -859,36 +881,40 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   <label htmlFor="links-retweets-mode" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
                     转发推文策略
                   </label>
-                  <select
+                  <SelectField
                     id="links-retweets-mode"
                     value={linksForm.retweetsMode}
-                    onChange={(e) =>
-                      onUpdateLinksForm({ retweetsMode: e.target.value as RetweetPolicy })
+                    fullWidth
+                    textSize="xs"
+                    onChange={(val) =>
+                      onUpdateLinksForm({ retweetsMode: val as RetweetPolicy })
                     }
-                    className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs"
-                  >
-                    <option value="false">排除纯转发</option>
-                    <option value="true">包含转发推文</option>
-                    <option value="original">包含转发并提取原推文</option>
-                  </select>
+                    options={[
+                      { value: 'false', label: '排除纯转发' },
+                      { value: 'true', label: '包含转发推文' },
+                      { value: 'original', label: '包含转发并提取原推文' },
+                    ]}
+                  />
                 </div>
 
                 <div>
                   <label htmlFor="links-replies-mode" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
                     回复推文策略
                   </label>
-                  <select
+                  <SelectField
                     id="links-replies-mode"
                     value={linksForm.repliesMode}
-                    onChange={(e) =>
-                      onUpdateLinksForm({ repliesMode: e.target.value as ReplyPolicy })
+                    fullWidth
+                    textSize="xs"
+                    onChange={(val) =>
+                      onUpdateLinksForm({ repliesMode: val as ReplyPolicy })
                     }
-                    className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs"
-                  >
-                    <option value="false">排除评论区回复</option>
-                    <option value="true">包含回复推文</option>
-                    <option value="self">仅作者自回复</option>
-                  </select>
+                    options={[
+                      { value: 'false', label: '排除评论区回复' },
+                      { value: 'true', label: '包含回复推文' },
+                      { value: 'self', label: '仅作者自回复' },
+                    ]}
+                  />
                 </div>
               </div>
             </div>

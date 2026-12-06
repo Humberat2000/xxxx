@@ -20,6 +20,7 @@ export interface DownloadedFileItem {
   relPath: string;
   size: number;
   kind: 'image' | 'video' | 'text' | 'json' | 'other';
+  mtimeMs?: number;
 }
 
 export function formatTimeNow(): string {

@@ -15,10 +15,12 @@ import type {
   BuiltinLexiconEntry,
   BuiltinLexiconUpdatePayload,
   CapturedLinkItem,
+  FailedRetryInfo,
   HealthData,
   LogEntry,
   LogFilterMode,
   Platform,
+  QueuedTaskItem,
   RecentSearchEntry,
   SaveOptionsState,
   TaskRunRecord,
@@ -26,6 +28,7 @@ import type {
   TgDialogFolder,
   TgDialogItem,
   TgFormState,
+  TgRetryTarget,
   TgStatus,
   TranslateLangCode,
   TranslateTermState,
@@ -177,6 +180,7 @@ const INITIAL_TG_FORM: TgFormState = {
   typeFilter: 'all',
   dialogScope: 'all_chats',
   selectedDialogId: '',
+  selectedDialogIds: [],
   selectedDialogTitle: getAllChatsScopeLabel('all'),
   selectedFolderId: '',
   selectedFolderDialogIds: [],
@@ -185,6 +189,10 @@ const INITIAL_TG_FORM: TgFormState = {
   tagOr: true,
   mediaType: 'all',
   messageLimit: '200',
+  sinceDate: '',
+  untilDate: '',
+  minSizeMb: '',
+  maxSizeMb: '',
 };
 
 const INITIAL_SAVE_OPTS: SaveOptionsState = {
@@ -248,6 +256,75 @@ function loadJsonStorage<T>(key: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function extractFailedRetryFromLogs(
+  entries: LogEntry[],
+  platform: Platform,
+  basePayload: Record<string, unknown>,
+): FailedRetryInfo | null {
+  if (!entries.length) return null;
+  if (platform === 'telegram') {
+    const tgTargets: TgRetryTarget[] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      if (entry.level !== 'error') continue;
+      const m = entry.text.match(/消息\s*#(\d+)[^\n]*?\[chat:([^\]]+)\]/);
+      if (m) {
+        const messageId = Number(m[1]);
+        const chatId = m[2].trim();
+        if (Number.isInteger(messageId) && messageId > 0 && chatId) {
+          const k = `${chatId}:${messageId}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            tgTargets.push({ chat_id: chatId, message_id: messageId });
+          }
+        }
+      }
+    }
+    if (tgTargets.length === 0) return null;
+    return {
+      platform: 'telegram',
+      count: tgTargets.length,
+      xUrls: [],
+      tgTargets,
+      basePayload,
+    };
+  }
+
+  const xUrls: string[] = [];
+  const seenUrls = new Set<string>();
+  let lastTargetUrl = '';
+  for (const entry of entries) {
+    const targetMatch = entry.text.match(/正在解析目标:\s*(https?:\/\/(?:x|twitter)\.com\/[^\s"'<>]+)/i);
+    if (targetMatch) {
+      lastTargetUrl = targetMatch[1].replace(/[),.;]+$/, '');
+    }
+    if (entry.level === 'error' || entry.level === 'warn') {
+      const urlMatches = entry.text.match(/https?:\/\/(?:x|twitter)\.com\/[^\s"'<>]+/gi) || [];
+      let matchedOnLine = false;
+      for (const rawU of urlMatches) {
+        const cleanU = rawU.replace(/[),.;]+$/, '');
+        if (cleanU && !seenUrls.has(cleanU)) {
+          seenUrls.add(cleanU);
+          xUrls.push(cleanU);
+          matchedOnLine = true;
+        }
+      }
+      if (!matchedOnLine && entry.level === 'error' && lastTargetUrl && !seenUrls.has(lastTargetUrl)) {
+        seenUrls.add(lastTargetUrl);
+        xUrls.push(lastTargetUrl);
+      }
+    }
+  }
+  if (xUrls.length === 0) return null;
+  return {
+    platform: 'x',
+    count: xUrls.length,
+    xUrls,
+    tgTargets: [],
+    basePayload,
+  };
 }
 
 export function App() {
@@ -364,8 +441,23 @@ export function App() {
   const [recentTasks, setRecentTasks] = useState<TaskRunRecord[]>([]);
   const [recentTasksLoading, setRecentTasksLoading] = useState(false);
 
+  // Multi-task Queue & Retry Failed Items
+  const [taskQueue, setTaskQueue] = useState<QueuedTaskItem[]>([]);
+  const [queuePaused, setQueuePaused] = useState(false);
+  const [failedRetryInfo, setFailedRetryInfo] = useState<FailedRetryInfo | null>(null);
+
+  const taskQueueRef = useRef<QueuedTaskItem[]>([]);
+  taskQueueRef.current = taskQueue;
+  const queuePausedRef = useRef(false);
+  queuePausedRef.current = queuePaused;
+  const manualStopRef = useRef(false);
+  const activeTaskMetaRef = useRef<{ platform: Platform; basePayload: Record<string, unknown> } | null>(null);
+  const allLogsRef = useRef<LogEntry[]>([]);
+  allLogsRef.current = logs;
+
   const pollOffsetRef = useRef(0);
   const statusTimerRef = useRef<number | null>(null);
+  const startStatusPollingRef = useRef<() => void>(() => {});
 
   // Modals
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -484,6 +576,40 @@ export function App() {
     }
   }, [tgDialogs.length, refreshTgDialogs]);
 
+  const dispatchTaskSpec = useCallback(
+    async (spec: {
+      platform: Platform;
+      simulate: boolean;
+      payload: Record<string, unknown>;
+      preserveLogs?: boolean;
+      bannerText?: string;
+    }) => {
+      manualStopRef.current = false;
+      setFailedRetryInfo(null);
+      activeTaskMetaRef.current = { platform: spec.platform, basePayload: spec.payload };
+      pollOffsetRef.current = 0;
+      if (!spec.preserveLogs) {
+        const initLogs: LogEntry[] = spec.bannerText
+          ? [{ ts: nowHms(), level: 'info', text: spec.bannerText }]
+          : [];
+        allLogsRef.current = initLogs;
+        setLogs(initLogs);
+      } else if (spec.bannerText) {
+        const nextEntry: LogEntry = { ts: nowHms(), level: 'info', text: spec.bannerText };
+        allLogsRef.current = [...allLogsRef.current, nextEntry];
+        setLogs((prev) => [...prev, nextEntry]);
+      }
+
+      if (spec.platform === 'x') {
+        await consoleApi.runXTask(spec.payload);
+      } else {
+        await consoleApi.runTgTask(spec.payload);
+      }
+      startStatusPollingRef.current();
+    },
+    [],
+  );
+
   // Poll Task Status
   const pollStatusOnce = useCallback(async () => {
     try {
@@ -491,6 +617,8 @@ export function App() {
       setBackendAvailable(true);
       setTaskStatus(st);
       if (Array.isArray(st.logs) && st.logs.length > 0) {
+        const combined = [...allLogsRef.current, ...st.logs];
+        allLogsRef.current = combined.length > 5000 ? combined.slice(-4000) : combined;
         setLogs((prev) => {
           const next = [...prev, ...st.logs];
           return next.length > 5000 ? next.slice(-4000) : next;
@@ -522,6 +650,32 @@ export function App() {
         }
         refreshHealth();
         refreshRecentTasks();
+
+        const meta = activeTaskMetaRef.current;
+        if (meta && (st.status === 'error' || (st.stats?.errors || 0) > 0)) {
+          setFailedRetryInfo(extractFailedRetryFromLogs(allLogsRef.current, meta.platform, meta.basePayload));
+        }
+
+        if (manualStopRef.current || st.status === 'stopped') {
+          if (taskQueueRef.current.length > 0) {
+            setQueuePaused(true);
+            appendUiLog('检测到任务被手动停止，已暂停后续排队任务。', 'warn');
+          }
+        } else if (!queuePausedRef.current && taskQueueRef.current.length > 0) {
+          const [nextItem, ...rest] = taskQueueRef.current;
+          setTaskQueue(rest);
+          window.setTimeout(() => {
+            dispatchTaskSpec({
+              platform: nextItem.platform,
+              simulate: nextItem.simulate,
+              payload: nextItem.payload,
+              preserveLogs: true,
+              bannerText: `[队列接续] 开始执行: ${nextItem.label} (剩余排队 ${rest.length} 项)`,
+            }).catch((err) => {
+              appendUiLog(formatApiError(err, '队列自动执行下一项失败'), 'error');
+            });
+          }, 350);
+        }
       }
     } catch {
       if (statusTimerRef.current !== null) {
@@ -529,7 +683,7 @@ export function App() {
         statusTimerRef.current = null;
       }
     }
-  }, [refreshHealth, refreshRecentTasks]);
+  }, [appendUiLog, dispatchTaskSpec, refreshHealth, refreshRecentTasks]);
 
   const startStatusPolling = useCallback(() => {
     if (statusTimerRef.current !== null) {
@@ -538,6 +692,7 @@ export function App() {
     pollStatusOnce();
     statusTimerRef.current = window.setInterval(pollStatusOnce, 500);
   }, [pollStatusOnce]);
+  startStatusPollingRef.current = startStatusPolling;
 
   const pushLexiconSnapshotToExtension = useCallback(
     (entries: BuiltinLexiconEntry[], zhWords: string[]) => {
@@ -665,6 +820,49 @@ export function App() {
     [applyLexiconState],
   );
 
+  const handleReorderLexiconWord = useCallback(
+    async (sourceWord: string, targetWord: string, targetCategory?: string) => {
+      const srcLower = sourceWord.trim().replace(/^#+/, '').trim().toLowerCase();
+      const dstLower = targetWord.trim().replace(/^#+/, '').trim().toLowerCase();
+      if (!srcLower || !dstLower || srcLower === dstLower) return;
+
+      const prevEntries = lexiconEntries;
+      const prevWords = lexiconWords;
+      const matchEntry = (entry: BuiltinLexiconEntry, target: string) =>
+        (entry.zh || []).some(
+          (w) => String(w || '').trim().replace(/^#+/, '').trim().toLowerCase() === target,
+        );
+
+      const fromIdx = prevEntries.findIndex((e) => matchEntry(e, srcLower));
+      const toIdx = prevEntries.findIndex((e) => matchEntry(e, dstLower));
+      if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+        const nextEntries = prevEntries.map((e) => ({ ...e }));
+        const [moved] = nextEntries.splice(fromIdx, 1);
+        const resolvedCat =
+          (targetCategory || '').trim() ||
+          String(prevEntries[toIdx]?.category || '').trim() ||
+          moved.category;
+        if (resolvedCat) moved.category = resolvedCat;
+        nextEntries.splice(toIdx, 0, moved);
+        applyLexiconState(nextEntries);
+      }
+
+      try {
+        const res = await consoleApi.reorderBuiltinLexiconWords({
+          sourceWord,
+          targetWord,
+          targetCategory,
+        });
+        applyLexiconState(res.entries || [], res.zhWords || [], res.categories);
+        return res;
+      } catch (err) {
+        applyLexiconState(prevEntries, prevWords);
+        throw err;
+      }
+    },
+    [applyLexiconState, lexiconEntries, lexiconWords],
+  );
+
   const handleAddLexiconCategory = useCallback(
     async (name: string) => {
       const res = await consoleApi.addBuiltinLexiconCategory(name);
@@ -681,6 +879,22 @@ export function App() {
       return res;
     },
     [applyLexiconState],
+  );
+
+  const handleReorderLexiconCategories = useCallback(
+    async (nextOrder: string[]) => {
+      const prevOrder = lexiconCategories;
+      setLexiconCategories(mergeLexiconCategories(lexiconEntries, nextOrder));
+      try {
+        const res = await consoleApi.reorderBuiltinLexiconCategories(nextOrder);
+        applyLexiconState(res.entries || [], res.zhWords || [], res.categories);
+        return res;
+      } catch (err) {
+        setLexiconCategories(prevOrder);
+        throw err;
+      }
+    },
+    [applyLexiconState, lexiconCategories, lexiconEntries],
   );
 
   // Initial mount: check health, tasks, built-in lexicon, running task, Chrome extension bridge
@@ -1694,10 +1908,11 @@ export function App() {
     });
   };
 
-  // Execute X or Telegram Task
-  const executeTask = async (simulate: boolean) => {
-    if (taskStatus.status === 'running') return;
-
+  const buildCurrentTaskSpec = (
+    simulate: boolean,
+  ):
+    | { ok: true; platform: Platform; label: string; simulate: boolean; payload: Record<string, unknown> }
+    | { ok: false; error: string } => {
     if (activePlatform === 'x') {
       const cleanKeyword = normalizeAdjacentHashtags(searchForm.keyword.trim());
       const linksList = linksForm.batchMode
@@ -1711,13 +1926,11 @@ export function App() {
       if (xMode === 'search') {
         const query = buildSearchQueryParts({ ...searchForm, keyword: cleanKeyword });
         if (!query) {
-          appendUiLog('请至少填写一个搜索关键词、#标签或指定作者用户名。', 'error');
-          return;
+          return { ok: false, error: '请至少填写一个搜索关键词、#标签或指定作者用户名。' };
         }
         recordRecentSearch({ ...searchForm, keyword: cleanKeyword });
       } else if (linksList.length === 0) {
-        appendUiLog('请至少粘贴一条有效的 X 链接。', 'error');
-        return;
+        return { ok: false, error: '请至少粘贴一条有效的 X 链接。' };
       }
 
       const filenameTpl =
@@ -1732,6 +1945,7 @@ export function App() {
           : activeTabMedia === 'filter:videos'
             ? 'videos'
             : 'all';
+      const abortVal = saveOpts.advAbortAfter ? Number(saveOpts.advAbortAfter) : 0;
 
       const payload: Record<string, unknown> = {
         mode: xMode,
@@ -1773,8 +1987,10 @@ export function App() {
         filesize_min: saveOpts.advFilesizeMin,
         filesize_max: saveOpts.advFilesizeMax,
         range: saveOpts.advRange,
+        range_limit: saveOpts.advRange,
         filename_template: filenameTpl,
-        abort_after_skips: saveOpts.advAbortAfter ? Number(saveOpts.advAbortAfter) : 0,
+        abort_after: abortVal,
+        abort_after_skips: abortVal,
         sleep_request: saveOpts.advSleepRequest,
         sleep: saveOpts.advSleep,
         rate_limit: saveOpts.advRateLimit,
@@ -1784,65 +2000,199 @@ export function App() {
         no_skip: saveOpts.advNoSkip,
       };
 
-      try {
-        pollOffsetRef.current = 0;
-        setLogs([]);
-        await consoleApi.runXTask(payload);
-        startStatusPolling();
-      } catch (err) {
-        appendUiLog(formatApiError(err, '启动 X 任务失败'), 'error');
-      }
-    } else {
-      // Telegram
-      if (tgForm.sourceMode === 'link' && !tgForm.chatLink.trim()) {
-        appendUiLog('请先输入 Telegram 频道、群组或单条消息链接。', 'error');
-        return;
-      }
-      if (tgForm.sourceMode === 'dialog' && !tgStatus.isAuthorized) {
-        appendUiLog('请先登录 Telegram 账号后再执行群组扫描与下载。', 'error');
-        setTgAuthOpen(true);
-        return;
-      }
-
-      const tgTpl =
-        saveOpts.tgFilenameSelect === 'custom'
-          ? saveOpts.tgFilenameCustom.trim() || '{msg_id}_{file_name}'
-          : saveOpts.tgFilenameSelect;
-
-      const payload: Record<string, unknown> = {
+      const labelBase =
+        xMode === 'search'
+          ? `X 搜索 · ${cleanKeyword || searchForm.author.trim() || '条件抓取'}`
+          : `X 链接 · ${linksList.length > 1 ? `${linksList.length} 条链接` : linksList[0]}`;
+      return {
+        ok: true,
+        platform: 'x',
         simulate,
-        source_mode: tgForm.sourceMode,
-        dialog_scope: tgForm.dialogScope,
-        dialog_type_filter: tgForm.typeFilter,
-        dialog_id: tgForm.selectedDialogId,
-        dialog_title: tgForm.selectedDialogTitle,
-        folder_id: tgForm.selectedFolderId,
-        folder_dialog_ids: tgForm.selectedFolderDialogIds,
-        chat_link: tgForm.chatLink.trim(),
-        tags: tgForm.tagsInput.trim(),
-        tag_mode: tgForm.tagOr ? 'or' : 'and',
-        media_type: tgForm.mediaType,
-        limit: tgForm.messageLimit ? Number(tgForm.messageLimit) : 0,
-        output_dir: saveOpts.outputDir.trim() || './downloads',
-        folder_mode: saveOpts.folderMode,
-        caption_mode: saveOpts.captionMode,
-        use_archive: saveOpts.useArchive,
-        skip_existing_by_name: saveOpts.skipExistingByName,
-        tg_filename_template: tgTpl,
+        label: simulate ? `${labelBase} [试跑]` : labelBase,
+        payload,
       };
+    }
 
-      try {
-        pollOffsetRef.current = 0;
-        setLogs([]);
-        await consoleApi.runTgTask(payload);
-        startStatusPolling();
-      } catch (err) {
-        appendUiLog(formatApiError(err, '启动 Telegram 任务失败'), 'error');
+    if (tgForm.sourceMode === 'link' && !tgForm.chatLink.trim()) {
+      return { ok: false, error: '请先输入 Telegram 频道、群组或单条消息链接。' };
+    }
+    if (tgForm.sourceMode === 'dialog' && !tgStatus.isAuthorized) {
+      setTgAuthOpen(true);
+      return { ok: false, error: '请先登录 Telegram 账号后再执行群组扫描与下载。' };
+    }
+    if (
+      tgForm.sourceMode === 'dialog' &&
+      tgForm.dialogScope === 'multi' &&
+      tgForm.selectedDialogIds.length === 0
+    ) {
+      return { ok: false, error: '多选模式下请至少勾选 1 个 Telegram 群组或频道。' };
+    }
+
+    const tgTpl =
+      saveOpts.tgFilenameSelect === 'custom'
+        ? saveOpts.tgFilenameCustom.trim() || '{msg_id}_{file_name}'
+        : saveOpts.tgFilenameSelect;
+    const limitVal = tgForm.messageLimit ? Number(tgForm.messageLimit) : 0;
+    const tagModeVal = tgForm.tagOr ? 'or' : 'and';
+
+    const payload: Record<string, unknown> = {
+      simulate,
+      source_mode: tgForm.sourceMode,
+      dialog_scope: tgForm.dialogScope,
+      dialog_type_filter: tgForm.typeFilter,
+      type_filter: tgForm.typeFilter,
+      dialog_id: tgForm.selectedDialogId,
+      dialog_ids: tgForm.dialogScope === 'multi' ? tgForm.selectedDialogIds : [],
+      dialog_title: tgForm.selectedDialogTitle,
+      folder_id: tgForm.selectedFolderId,
+      folder_dialog_ids: tgForm.selectedFolderDialogIds,
+      chat_link: tgForm.chatLink.trim(),
+      tags: tgForm.tagsInput.trim(),
+      tags_input: tgForm.tagsInput.trim(),
+      tag_mode: tagModeVal,
+      tag_logic: tagModeVal,
+      media_type: tgForm.mediaType,
+      limit: limitVal,
+      message_limit: limitVal,
+      since_date: tgForm.sinceDate.trim(),
+      until_date: tgForm.untilDate.trim(),
+      min_size_mb: tgForm.minSizeMb.trim(),
+      max_size_mb: tgForm.maxSizeMb.trim(),
+      output_dir: saveOpts.outputDir.trim() || './downloads',
+      folder_mode: saveOpts.folderMode === 'flat' ? 'flat' : 'chat',
+      caption_mode: saveOpts.captionMode,
+      use_archive: saveOpts.useArchive,
+      skip_existing_by_name: saveOpts.skipExistingByName,
+      filename_template: tgTpl,
+      tg_filename_template: tgTpl,
+    };
+
+    const tgLabelBase =
+      tgForm.sourceMode === 'link'
+        ? `TG 链接 · ${tgForm.chatLink.trim()}`
+        : tgForm.dialogScope === 'multi'
+          ? `TG 多选 · ${tgForm.selectedDialogIds.length} 个对话`
+          : `TG · ${tgForm.selectedDialogTitle || tgForm.selectedDialogId || '对话扫描'}`;
+    return {
+      ok: true,
+      platform: 'telegram',
+      simulate,
+      label: simulate ? `${tgLabelBase} [试跑]` : tgLabelBase,
+      payload,
+    };
+  };
+
+  // Execute X or Telegram Task
+  const executeTask = async (simulate: boolean) => {
+    if (taskStatus.status === 'running') return;
+    const spec = buildCurrentTaskSpec(simulate);
+    if (!spec.ok) {
+      appendUiLog(spec.error, 'error');
+      return;
+    }
+    try {
+      await dispatchTaskSpec(spec);
+    } catch (err) {
+      appendUiLog(formatApiError(err, `启动 ${spec.platform === 'x' ? 'X' : 'Telegram'} 任务失败`), 'error');
+    }
+  };
+
+  const handleEnqueueCurrentTask = (simulate = false) => {
+    const spec = buildCurrentTaskSpec(simulate);
+    if (!spec.ok) {
+      appendUiLog(spec.error, 'error');
+      return;
+    }
+    const item: QueuedTaskItem = {
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      platform: spec.platform,
+      label: spec.label,
+      simulate: spec.simulate,
+      payload: spec.payload,
+      createdAt: nowHms(),
+    };
+    setTaskQueue((prev) => [...prev, item]);
+    appendUiLog(`已加入执行队列: ${item.label}`, 'info');
+  };
+
+  const handleMoveQueueItem = (id: string, delta: -1 | 1) => {
+    setTaskQueue((prev) => {
+      const idx = prev.findIndex((item) => item.id === id);
+      const nextIdx = idx + delta;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const handleRemoveQueueItem = (id: string) => {
+    setTaskQueue((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleClearQueue = () => {
+    setTaskQueue([]);
+    setQueuePaused(false);
+  };
+
+  const handleToggleQueuePaused = () => {
+    setQueuePaused((prev) => {
+      const next = !prev;
+      if (!next && taskStatus.status !== 'running' && taskQueueRef.current.length > 0) {
+        const [first, ...rest] = taskQueueRef.current;
+        setTaskQueue(rest);
+        window.setTimeout(() => {
+          dispatchTaskSpec({
+            platform: first.platform,
+            simulate: first.simulate,
+            payload: first.payload,
+            preserveLogs: true,
+            bannerText: `[队列恢复] 开始执行: ${first.label}`,
+          }).catch((err) => {
+            appendUiLog(formatApiError(err, '恢复队列任务失败'), 'error');
+          });
+        }, 100);
       }
+      return next;
+    });
+  };
+
+  const handleRetryFailedItems = async () => {
+    if (!failedRetryInfo || taskStatus.status === 'running') return;
+    try {
+      if (failedRetryInfo.platform === 'telegram') {
+        await dispatchTaskSpec({
+          platform: 'telegram',
+          simulate: false,
+          payload: {
+            ...failedRetryInfo.basePayload,
+            simulate: false,
+            retry_targets: failedRetryInfo.tgTargets,
+          },
+          bannerText: `[仅重试失败项] 正在重试 ${failedRetryInfo.tgTargets.length} 条失败的 Telegram 消息...`,
+        });
+      } else {
+        await dispatchTaskSpec({
+          platform: 'x',
+          simulate: false,
+          payload: {
+            ...failedRetryInfo.basePayload,
+            simulate: false,
+            mode: 'links',
+            batch_mode: failedRetryInfo.xUrls.length > 1,
+            urls: failedRetryInfo.xUrls,
+          },
+          bannerText: `[仅重试失败项] 正在重试 ${failedRetryInfo.xUrls.length} 个失败的 X 链接...`,
+        });
+      }
+    } catch (err) {
+      appendUiLog(formatApiError(err, '重试失败项启动失败'), 'error');
     }
   };
 
   const handleStopTask = async () => {
+    manualStopRef.current = true;
     try {
       await consoleApi.stopTask();
     } catch (err) {
@@ -1953,8 +2303,10 @@ export function App() {
             onDeleteLexiconWord={handleDeleteLexiconWord}
             onRecordLexiconClick={handleRecordLexiconClick}
             onMoveLexiconWord={handleMoveLexiconWord}
+            onReorderLexiconWord={handleReorderLexiconWord}
             onAddLexiconCategory={handleAddLexiconCategory}
             onDeleteLexiconCategory={handleDeleteLexiconCategory}
+            onReorderLexiconCategories={handleReorderLexiconCategories}
             recentSearches={recentSearches}
             onApplyRecentSearch={(entry) => {
               const nextKw = entry.keyword || '';
@@ -2030,8 +2382,10 @@ export function App() {
             onDeleteLexiconWord={handleDeleteLexiconWord}
             onRecordLexiconClick={handleRecordLexiconClick}
             onMoveLexiconWord={handleMoveLexiconWord}
+            onReorderLexiconWord={handleReorderLexiconWord}
             onAddLexiconCategory={handleAddLexiconCategory}
             onDeleteLexiconCategory={handleDeleteLexiconCategory}
+            onReorderLexiconCategories={handleReorderLexiconCategories}
             onOpenTgLogin={() => setTgAuthOpen(true)}
           />
         )}
@@ -2060,6 +2414,15 @@ export function App() {
           onRunOrStopPrimary={() =>
             taskStatus.status === 'running' ? handleStopTask() : executeTask(false)
           }
+          taskQueue={taskQueue}
+          queuePaused={queuePaused}
+          onEnqueueCurrentTask={() => handleEnqueueCurrentTask(false)}
+          onMoveQueueItem={handleMoveQueueItem}
+          onRemoveQueueItem={handleRemoveQueueItem}
+          onClearQueue={handleClearQueue}
+          onToggleQueuePaused={handleToggleQueuePaused}
+          failedRetryInfo={failedRetryInfo}
+          onRetryFailedItems={handleRetryFailedItems}
           onCopyLogs={handleCopyLogs}
           onClearLogs={() => setLogs([])}
           capturedLinks={capturedLinks}
@@ -2091,6 +2454,11 @@ export function App() {
         onSaved={() => {
           refreshHealth();
           appendUiLog('Token 与代理设置已保存生效。', 'success');
+        }}
+        onBackupImported={() => {
+          refreshHealth();
+          refreshBuiltinLexicon();
+          appendUiLog('备份数据已导入，设置与词库已刷新。', 'success');
         }}
       />
       <TgAuthModal

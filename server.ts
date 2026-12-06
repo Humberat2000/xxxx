@@ -9,6 +9,7 @@ import { formatTimeNow, TaskManager, type LogEntry, type TaskStats } from './tas
 import {
   deleteCustomLexiconEntry,
   deleteHistoryEntry,
+  exportAllCustomLexiconEntries,
   getCustomLexiconForSource,
   getHistoryFilePath,
   getTaskLogsDb,
@@ -17,6 +18,7 @@ import {
   listTaskRuns,
   loadHistoryIndex,
   recordXDownloadLine,
+  replaceCustomLexiconEntries,
   scanFolderMediaIndex,
   upsertCustomLexiconEntry,
 } from './history_ledger.ts';
@@ -26,6 +28,7 @@ import {
   getTgStatus,
   IS_CLOUD_SANDBOX,
   listDownloadedFiles,
+  listDownloadedFilesDetailed,
   logoutTg,
   refreshTgDialogs,
   resolveConfinedFilePath,
@@ -192,9 +195,11 @@ interface RunTaskPayload {
   filesize_min?: string;
   filesize_max?: string;
   range_limit?: string;
+  range?: string;
   filename_template?: string;
   sync_mtime?: boolean;
   abort_after?: number;
+  abort_after_skips?: number;
   no_skip?: boolean;
   windows_filenames?: boolean;
   sleep_request?: string;
@@ -1455,7 +1460,7 @@ function buildCliPreview(
   if (settings.proxy.trim()) {
     args.push('--proxy', normalizeProxyUrl(settings.proxy));
   }
-  const abortAfter = Number(payload.abort_after || 0);
+  const abortAfter = Number(payload.abort_after || payload.abort_after_skips || 0);
   if (Number.isInteger(abortAfter) && abortAfter > 0 && abortAfter <= 100000) {
     args.push('-A', String(abortAfter));
   }
@@ -1463,7 +1468,7 @@ function buildCliPreview(
   if (payload.windows_filenames ?? true) args.push('--windows-filenames');
   const minSize = safeSimpleToken(payload.filesize_min, /^[0-9]+(?:\.[0-9]+)?[kKmMgGtT]?$/);
   const maxSize = safeSimpleToken(payload.filesize_max, /^[0-9]+(?:\.[0-9]+)?[kKmMgGtT]?$/);
-  const rangeLimit = safeSimpleToken(payload.range_limit, /^[0-9]+(?:-[0-9]+)?$/);
+  const rangeLimit = safeSimpleToken(payload.range_limit || payload.range, /^[0-9]+(?:-[0-9]+)?$/);
   const sleepReq = safeSimpleToken(payload.sleep_request, /^[0-9]+(?:\.[0-9]+)?(?:-[0-9]+(?:\.[0-9]+)?)?$/);
   const sleepDl = safeSimpleToken(payload.sleep, /^[0-9]+(?:\.[0-9]+)?(?:-[0-9]+(?:\.[0-9]+)?)?$/);
   const rateLimit = safeSimpleToken(payload.rate_limit, /^[0-9]+(?:\.[0-9]+)?[kKmMgG]?$/);
@@ -1597,7 +1602,7 @@ async function createServer() {
     }
     next();
   });
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     autoSyncSystemProxy();
@@ -1780,6 +1785,154 @@ async function createServer() {
     }
   }
 
+  const X_PUBLIC_WEB_BEARER =
+    'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
+
+  async function requestXAccountSettings(
+    headersObj: Record<string, string>,
+    proxyUrl: string,
+    timeoutMs = 6500,
+  ): Promise<{ status: number; setCookies: string[]; body: string }> {
+    const endpoint = 'https://x.com/i/api/1.1/account/settings.json';
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+    if (proxyUrl) {
+      const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+      const args = ['-sS', '-i', '-m', String(Math.ceil(timeoutMs / 1000)), '--proxy', proxyUrl, '-A', ua];
+      for (const [hk, hv] of Object.entries(headersObj)) {
+        if (!/[\r\n\x00]/.test(hk) && !/[\r\n\x00]/.test(hv)) {
+          args.push('-H', `${hk}: ${hv}`);
+        }
+      }
+      args.push(endpoint);
+      const { stdout } = await execFileAsync(curlBin, args, {
+        timeout: timeoutMs + 2000,
+        maxBuffer: 512 * 1024,
+      });
+      const raw = String(stdout || '');
+      let rest = raw;
+      let lastStatus = 0;
+      const setCookies: string[] = [];
+      while (/^HTTP\/[0-9.]+\s+\d{3}/i.test(rest)) {
+        const sepIdx = rest.search(/\r?\n\r?\n/);
+        if (sepIdx === -1) break;
+        const headerBlock = rest.slice(0, sepIdx);
+        const sepMatch = rest.slice(sepIdx).match(/^\r?\n\r?\n/);
+        rest = rest.slice(sepIdx + (sepMatch ? sepMatch[0].length : 2));
+        const lines = headerBlock.split(/\r?\n/);
+        const statusMatch = lines[0]?.match(/^HTTP\/[0-9.]+\s+(\d{3})/i);
+        if (statusMatch) lastStatus = parseInt(statusMatch[1], 10) || 0;
+        for (let i = 1; i < lines.length; i += 1) {
+          const line = lines[i];
+          if (/^set-cookie:/i.test(line)) {
+            setCookies.push(line.replace(/^set-cookie:\s*/i, '').trim());
+          }
+        }
+      }
+      return { status: lastStatus, setCookies, body: rest };
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'GET',
+        headers: { 'User-Agent': ua, ...headersObj },
+        signal: ctrl.signal,
+      });
+      const hdrs = resp.headers as Headers & { getSetCookie?: () => string[] };
+      const setCookies =
+        typeof hdrs.getSetCookie === 'function'
+          ? hdrs.getSetCookie()
+          : [resp.headers.get('set-cookie') || ''].filter(Boolean);
+      const body = await resp.text();
+      return { status: resp.status, setCookies, body };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function extractCt0FromCookies(setCookies: string[]): string {
+    for (const c of setCookies) {
+      const m = String(c || '').match(/(?:^|;\s*)ct0=([^;\s]+)/i);
+      if (m && m[1]) return m[1].trim();
+    }
+    return '';
+  }
+
+  async function verifyXAuthToken(
+    tokenVal: string,
+    proxyUrl: string,
+    timeoutMs = 6500,
+  ): Promise<{ valid: boolean | null; screenName: string; statusText: string }> {
+    if (!tokenVal) {
+      return { valid: null, screenName: '', statusText: '未填写 auth_token' };
+    }
+    if (/[\r\n\x00;\s]/.test(tokenVal)) {
+      return { valid: false, screenName: '', statusText: 'auth_token 包含非法空白或分隔字符，请重新复制' };
+    }
+    try {
+      const baseHeaders: Record<string, string> = {
+        Authorization: `Bearer ${X_PUBLIC_WEB_BEARER}`,
+        Cookie: `auth_token=${tokenVal}`,
+        'x-twitter-active-user': 'yes',
+        'x-twitter-auth-type': 'OAuth2Session',
+        Referer: 'https://x.com/',
+      };
+      const step1 = await requestXAccountSettings(baseHeaders, proxyUrl, timeoutMs);
+      let finalResp = step1;
+      const ct0 = extractCt0FromCookies(step1.setCookies);
+      if (ct0 && step1.status !== 200) {
+        finalResp = await requestXAccountSettings(
+          {
+            ...baseHeaders,
+            Cookie: `auth_token=${tokenVal}; ct0=${ct0}`,
+            'x-csrf-token': ct0,
+          },
+          proxyUrl,
+          timeoutMs,
+        );
+      }
+
+      if (finalResp.status === 200) {
+        let screenName = '';
+        try {
+          const parsed = JSON.parse(finalResp.body) as { screen_name?: string };
+          screenName = String(parsed?.screen_name || '').trim();
+        } catch {
+          screenName = '';
+        }
+        return {
+          valid: true,
+          screenName,
+          statusText: screenName ? `auth_token 有效 (@${screenName})` : 'auth_token 实测有效',
+        };
+      }
+      if (finalResp.status === 401 || finalResp.status === 403) {
+        return {
+          valid: false,
+          screenName: '',
+          statusText: `auth_token 已失效或被拒 (HTTP ${finalResp.status})，请重新登录 X 并同步`,
+        };
+      }
+      return {
+        valid: null,
+        screenName: '',
+        statusText:
+          finalResp.status > 0
+            ? `auth_token 暂未验证 (X 返回 HTTP ${finalResp.status})`
+            : 'auth_token 格式正常 (当前网络未能直连 X 验证)',
+      };
+    } catch {
+      return {
+        valid: null,
+        screenName: '',
+        statusText: /^[a-fA-F0-9]{32,64}$/.test(tokenVal)
+          ? 'auth_token 格式正常 (当前网络未连上 X 验证接口)'
+          : 'auth_token 已填写 (未连上 X 验证接口)',
+      };
+    }
+  }
+
   app.post('/api/test-proxy', async (req: Request, res: Response) => {
     try {
       const rawProxy = req.body?.proxy !== undefined ? String(req.body.proxy) : userSettings.proxy;
@@ -1799,16 +1952,10 @@ async function createServer() {
       const apiProbePromise = grokBase
         ? probeEndpointStatus(`${grokBase}/models`, apiProbeProxy, 5500)
         : Promise.resolve({ reachable: false, status: 0, latencyMs: 0, error: '未配置 API 地址' });
-      const [xProbe, apiProbe] = await Promise.all([xProbePromise, apiProbePromise]);
+      const tokenCheckPromise = verifyXAuthToken(tokenVal, proxyUrl, 6500);
+      const [xProbe, apiProbe, tokenCheck] = await Promise.all([xProbePromise, apiProbePromise, tokenCheckPromise]);
 
-      const tokenStatus = !tokenVal
-        ? '未填写 auth_token'
-        : /^[a-fA-F0-9]{32,64}$/.test(tokenVal)
-          ? 'auth_token 格式正常'
-          : tokenVal.length >= 20
-            ? 'auth_token 已填写'
-            : 'auth_token 长度偏短，请确认复制完整';
-
+      const tokenStatus = tokenCheck.statusText;
       const ok = xProbe.reachable || apiProbe.reachable;
       const apiModeLabel = apiProbeProxy ? '代理' : '直连';
       const parts: string[] = [];
@@ -1833,6 +1980,8 @@ async function createServer() {
         translate_reachable: apiProbe.reachable,
         latency_ms: xProbe.reachable ? xProbe.latencyMs : apiProbe.latencyMs,
         token_status: tokenStatus,
+        token_valid: tokenCheck.valid,
+        token_screen_name: tokenCheck.screenName,
         detail: parts.join(' · '),
       });
     } catch (err) {
@@ -3396,6 +3545,53 @@ async function createServer() {
     });
   });
 
+  app.post('/api/lexicon/builtin/reorder', (req: Request, res: Response) => {
+    const sourceWord = String(req.body?.sourceWord || '').trim().replace(/^#+/, '').trim();
+    const targetWord = String(req.body?.targetWord || '').trim().replace(/^#+/, '').trim();
+    const reqCategory = String(req.body?.targetCategory || '').trim();
+    if (!sourceWord || !targetWord) {
+      res.status(400).json({ detail: '请指定要排序的源标签和目标标签' });
+      return;
+    }
+
+    const srcLower = sourceWord.toLowerCase();
+    const dstLower = targetWord.toLowerCase();
+    const current = reloadTranslationLexicon();
+    const matchEntry = (entry: LexiconEntry, target: string) =>
+      (Array.isArray(entry.zh) ? entry.zh : []).some(
+        (w) => String(w || '').trim().replace(/^#+/, '').trim().toLowerCase() === target,
+      );
+
+    const fromIdx = current.entries.findIndex((e) => matchEntry(e, srcLower));
+    const toIdx = current.entries.findIndex((e) => matchEntry(e, dstLower));
+    if (fromIdx < 0 || toIdx < 0) {
+      res.status(404).json({ detail: '未找到要排序的词条，请刷新后重试' });
+      return;
+    }
+
+    const nextEntries = current.entries.map((e) => ({ ...e }));
+    const [moved] = nextEntries.splice(fromIdx, 1);
+    const resolvedCategory = reqCategory || String(current.entries[toIdx]?.category || '').trim() || moved.category;
+    if (resolvedCategory) {
+      moved.category = resolvedCategory;
+      if (!current.categories.includes(resolvedCategory)) {
+        saveLexiconCategories([...current.categories, resolvedCategory]);
+      }
+    }
+    nextEntries.splice(toIdx, 0, moved);
+
+    saveTranslationLexicon(nextEntries);
+    const zhWords = getBuiltinZhWords(LEXICON.entries);
+    res.json({
+      ok: true,
+      word: sourceWord,
+      category: moved.category,
+      entries: LEXICON.entries,
+      zhWords,
+      categories: LEXICON.categories,
+    });
+  });
+
   app.post('/api/lexicon/builtin/categories/add', (req: Request, res: Response) => {
     const name = String(req.body?.name || '').trim();
     if (!name) {
@@ -3459,6 +3655,49 @@ async function createServer() {
       ok: true,
       deleted: name,
       fallbackCategory,
+      categories: LEXICON.categories,
+      entries: LEXICON.entries,
+      zhWords,
+    });
+  });
+
+  app.post('/api/lexicon/builtin/categories/reorder', (req: Request, res: Response) => {
+    const rawList = req.body?.categories;
+    if (!Array.isArray(rawList)) {
+      res.status(400).json({ detail: '请提供有效的大类排序列表' });
+      return;
+    }
+
+    const current = reloadTranslationLexicon();
+    const existingSet = new Set(current.categories);
+    const seen = new Set<string>();
+    const nextOrder: string[] = [];
+
+    for (const raw of rawList) {
+      const name = String(raw || '').trim();
+      if (!name || name === '全部' || name.toLowerCase() === 'all') continue;
+      if (!existingSet.has(name) || seen.has(name)) continue;
+      seen.add(name);
+      nextOrder.push(name);
+    }
+
+    for (const existing of current.categories) {
+      if (!seen.has(existing)) {
+        seen.add(existing);
+        nextOrder.push(existing);
+      }
+    }
+
+    if (nextOrder.length === 0) {
+      res.status(400).json({ detail: '大类列表不能为空' });
+      return;
+    }
+
+    saveLexiconCategories(nextOrder);
+    reloadTranslationLexicon();
+    const zhWords = getBuiltinZhWords(LEXICON.entries);
+    res.json({
+      ok: true,
       categories: LEXICON.categories,
       entries: LEXICON.entries,
       zhWords,
@@ -3747,10 +3986,13 @@ async function createServer() {
     try {
       const customDir = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
       const rootInfo = customDir ? resolveConfinedOutputDir(customDir) : null;
+      const detailed = listDownloadedFilesDetailed(customDir || undefined);
       res.json({
         ok: true,
         root: rootInfo ? rootInfo.resolvedDir : undefined,
-        files: listDownloadedFiles(customDir || undefined),
+        files: detailed.files,
+        folders: detailed.folders,
+        totalCount: detailed.totalCount,
       });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
@@ -3821,6 +4063,299 @@ async function createServer() {
       res.json({ ok: true, deleted: relPath, message: '已删除文件' });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/downloads/batch-delete', (req: Request, res: Response) => {
+    const rawPaths = req.body?.paths;
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+      res.status(400).json({ detail: '请至少选择一个要删除的文件' });
+      return;
+    }
+    const customDir = typeof req.body?.dir === 'string' ? req.body.dir.trim() : '';
+    const deleted: string[] = [];
+    const failed: Array<{ path: string; reason: string }> = [];
+    for (const rawPath of rawPaths) {
+      const relPath = String(rawPath || '').trim();
+      if (!relPath) continue;
+      try {
+        const fullPath = resolveConfinedFilePath(relPath, customDir || undefined);
+        if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+          failed.push({ path: relPath, reason: '文件不存在' });
+          continue;
+        }
+        fs.unlinkSync(fullPath);
+        deleted.push(relPath);
+      } catch (err) {
+        failed.push({ path: relPath, reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    res.json({
+      ok: true,
+      deleted,
+      failed,
+      deletedCount: deleted.length,
+    });
+  });
+
+  app.get('/api/backup/export', (req: Request, res: Response) => {
+    const includeSecrets = String(req.query.include_secrets || '') === '1';
+    const groups = getRuntimeGroups().map((grp) => ({
+      id: grp.id,
+      name: grp.name,
+      api_base: grp.api_base,
+      keys: (grp.keys || []).map((k) => ({
+        id: k.id,
+        name: k.name,
+        api_key: includeSecrets ? String(k.api_key || '').trim() : '',
+        bound_models: Array.isArray(k.bound_models) ? [...k.bound_models] : [],
+      })),
+    }));
+    const currentLex = reloadTranslationLexicon();
+    const customEntries = exportAllCustomLexiconEntries();
+    res.json({
+      ok: true,
+      version: 1,
+      exported_at: formatTimeNow(),
+      include_secrets: includeSecrets,
+      settings: {
+        auth_token: includeSecrets ? String(userSettings.auth_token || '').trim() : '',
+        proxy: String(userSettings.proxy || '').trim(),
+        proxy_mode: userSettings.proxy_mode === 'manual' ? 'manual' : 'auto',
+        grok_api_base: String(userSettings.grok_api_base || '').trim(),
+        grok_api_key: includeSecrets ? String(userSettings.grok_api_key || '').trim() : '',
+        grok_model: String(userSettings.grok_model || '').trim(),
+        grok_use_proxy: Boolean(userSettings.grok_use_proxy),
+        grok_system_prompt: String(userSettings.grok_system_prompt || '').trim(),
+        ai_models: Array.isArray(userSettings.ai_models) ? [...userSettings.ai_models] : [...DEFAULT_AI_MODELS],
+        ai_api_groups: groups,
+      },
+      builtin_lexicon: {
+        categories: [...currentLex.categories],
+        entries: currentLex.entries.map((e) => ({
+          zh: [...e.zh],
+          en: [...e.en],
+          ja: [...e.ja],
+          ko: [...e.ko],
+          category: e.category || '未分类',
+          clicks: Number(e.clicks || 0),
+        })),
+      },
+      custom_lexicon: customEntries,
+    });
+  });
+
+  app.post('/api/backup/import', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const bundle = (
+        body.bundle && typeof body.bundle === 'object' && !Array.isArray(body.bundle)
+          ? body.bundle
+          : body
+      ) as Record<string, unknown>;
+      if (!bundle || typeof bundle !== 'object') {
+        res.status(400).json({ detail: '备份文件格式无效，请上传导出的 JSON 备份文件' });
+        return;
+      }
+
+      const mode = String(body.mode || 'merge').trim().toLowerCase() === 'overwrite' ? 'overwrite' : 'merge';
+      const importSettingsFlag = body.import_settings !== false;
+      const importLexiconFlag = body.import_lexicon !== false;
+      const summary: Record<string, unknown> = { mode };
+
+      if (importSettingsFlag && bundle.settings && typeof bundle.settings === 'object' && !Array.isArray(bundle.settings)) {
+        const rs = bundle.settings as Record<string, unknown>;
+        const proxy = 'proxy' in rs ? normalizeProxyUrl(String(rs.proxy || '')) : userSettings.proxy;
+        const rawMode = String('proxy_mode' in rs ? rs.proxy_mode : userSettings.proxy_mode).trim().toLowerCase();
+        const proxyMode: 'auto' | 'manual' = rawMode === 'manual' ? 'manual' : 'auto';
+        const importedAuth = String(rs.auth_token || '').trim();
+        const authToken = importedAuth || String(userSettings.auth_token || '').trim();
+        const grokApiBase = await assertSafeGrokApiBase(
+          String('grok_api_base' in rs ? rs.grok_api_base : userSettings.grok_api_base),
+        );
+        const grokModel = normalizeGrokModel(
+          String('grok_model' in rs ? rs.grok_model : userSettings.grok_model),
+        );
+        const grokUseProxy = 'grok_use_proxy' in rs ? Boolean(rs.grok_use_proxy) : userSettings.grok_use_proxy;
+        const grokSystemPrompt =
+          'grok_system_prompt' in rs
+            ? normalizeGrokSystemPrompt(rs.grok_system_prompt)
+            : String(userSettings.grok_system_prompt || '').trim();
+        const aiModels =
+          'ai_models' in rs && Array.isArray(rs.ai_models)
+            ? normalizeAiModels(rs.ai_models, false)
+            : [...userSettings.ai_models];
+        const importedLegacyKey = String(rs.grok_api_key || '').trim() || String(userSettings.grok_api_key || '').trim();
+
+        let aiApiGroups: AiApiGroupEntry[];
+        if (Array.isArray(rs.ai_api_groups) && rs.ai_api_groups.length > 0) {
+          for (const g of rs.ai_api_groups) {
+            if (g && typeof g === 'object' && typeof (g as { api_base?: unknown }).api_base === 'string') {
+              await assertSafeGrokApiBase(String((g as { api_base?: string }).api_base || ''));
+            }
+          }
+          aiApiGroups = normalizeAiApiGroups(rs.ai_api_groups, {
+            existingGroups: userSettings.ai_api_groups,
+            existingKeys: userSettings.ai_api_keys,
+            legacyBase: grokApiBase,
+            legacyKey: importedLegacyKey,
+            legacyModel: grokModel,
+            strict: true,
+          });
+        } else if (Array.isArray(rs.ai_api_keys) && rs.ai_api_keys.length > 0) {
+          aiApiGroups = normalizeAiApiGroups(undefined, {
+            existingGroups: userSettings.ai_api_groups,
+            existingKeys: userSettings.ai_api_keys,
+            legacyKeysList: rs.ai_api_keys,
+            legacyBase: grokApiBase,
+            legacyKey: importedLegacyKey,
+            legacyModel: grokModel,
+            strict: true,
+          });
+        } else {
+          aiApiGroups = normalizeAiApiGroups(userSettings.ai_api_groups, {
+            existingGroups: userSettings.ai_api_groups,
+            existingKeys: userSettings.ai_api_keys,
+            legacyBase: grokApiBase,
+            legacyKey: importedLegacyKey,
+            legacyModel: grokModel,
+          });
+        }
+        const aiApiKeys = flattenAiApiGroups(aiApiGroups);
+        const primary = pickPrimaryPair(aiApiGroups, grokModel);
+        userSettings = {
+          auth_token: authToken,
+          proxy,
+          proxy_mode: proxyMode,
+          grok_api_base: primary.apiBase || grokApiBase,
+          grok_api_key: primary.apiKey || importedLegacyKey,
+          grok_model: grokModel,
+          grok_use_proxy: grokUseProxy,
+          grok_system_prompt: grokSystemPrompt,
+          ai_models: aiModels,
+          ai_api_groups: aiApiGroups,
+          ai_api_keys: aiApiKeys,
+        };
+        saveLocalUserSettings(userSettings);
+        if (proxyMode === 'auto') {
+          autoSyncSystemProxy({ forceProbe: true });
+        }
+        summary.settings = {
+          proxy_updated: 'proxy' in rs,
+          models_count: aiModels.length,
+          groups_count: aiApiGroups.length,
+        };
+      }
+
+      if (importLexiconFlag) {
+        if (bundle.builtin_lexicon && typeof bundle.builtin_lexicon === 'object' && !Array.isArray(bundle.builtin_lexicon)) {
+          const bl = bundle.builtin_lexicon as { entries?: unknown; categories?: unknown };
+          const cleanCats: string[] = [];
+          const seenCats = new Set<string>();
+          if (Array.isArray(bl.categories)) {
+            for (const rawC of bl.categories) {
+              const cname = String(rawC || '').trim();
+              if (!cname || cname === '全部' || cname.toLowerCase() === 'all') continue;
+              if (seenCats.has(cname.toLowerCase())) continue;
+              seenCats.add(cname.toLowerCase());
+              cleanCats.push(cname);
+            }
+          }
+          const normalizedEntries: LexiconEntry[] = [];
+          if (Array.isArray(bl.entries)) {
+            for (const rawE of bl.entries) {
+              if (!rawE || typeof rawE !== 'object') continue;
+              const obj = rawE as Record<string, unknown>;
+              const zh = normalizeLexiconTermList(obj.zh);
+              if (zh.length === 0) continue;
+              const en = normalizeLexiconTermList(obj.en);
+              const ja = normalizeLexiconTermList(obj.ja);
+              const ko = normalizeLexiconTermList(obj.ko);
+              const cat = String(obj.category || '').trim() || cleanCats[0] || '未分类';
+              if (!seenCats.has(cat.toLowerCase())) {
+                seenCats.add(cat.toLowerCase());
+                cleanCats.push(cat);
+              }
+              const rawClicks = Number(obj.clicks || 0);
+              const clicks = Number.isFinite(rawClicks) && rawClicks > 0 ? Math.floor(rawClicks) : 0;
+              normalizedEntries.push({ zh, en, ja, ko, category: cat, clicks });
+            }
+          }
+          const current = reloadTranslationLexicon();
+          let finalCats: string[];
+          let finalEntries: LexiconEntry[];
+          if (mode === 'overwrite') {
+            finalCats = cleanCats.length > 0 ? cleanCats : ['未分类'];
+            finalEntries = normalizedEntries;
+          } else {
+            finalCats = [...current.categories];
+            const existingCatLowers = new Set(finalCats.map((c) => c.toLowerCase()));
+            for (const c of cleanCats) {
+              if (!existingCatLowers.has(c.toLowerCase())) {
+                existingCatLowers.add(c.toLowerCase());
+                finalCats.push(c);
+              }
+            }
+            if (finalCats.length === 0) finalCats = ['未分类'];
+
+            finalEntries = current.entries.map((e) => ({ ...e, zh: [...e.zh], en: [...e.en], ja: [...e.ja], ko: [...e.ko] }));
+            const keyToIdx = new Map<string, number>();
+            finalEntries.forEach((existing, idx) => {
+              for (const z of existing.zh) {
+                const zk = normalizeCompareCollapsed(z);
+                if (zk && !keyToIdx.has(zk)) keyToIdx.set(zk, idx);
+              }
+            });
+            for (const imp of normalizedEntries) {
+              let matchedIdx = -1;
+              for (const z of imp.zh) {
+                const zk = normalizeCompareCollapsed(z);
+                if (zk && keyToIdx.has(zk)) {
+                  matchedIdx = keyToIdx.get(zk) ?? -1;
+                  break;
+                }
+              }
+              if (matchedIdx >= 0) {
+                const prev = finalEntries[matchedIdx];
+                finalEntries[matchedIdx] = {
+                  zh: normalizeLexiconTermList([...prev.zh, ...imp.zh]),
+                  en: normalizeLexiconTermList([...prev.en, ...imp.en]),
+                  ja: normalizeLexiconTermList([...prev.ja, ...imp.ja]),
+                  ko: normalizeLexiconTermList([...prev.ko, ...imp.ko]),
+                  category: String(prev.category || '').trim() || imp.category,
+                  clicks: Math.max(Number(prev.clicks || 0), Number(imp.clicks || 0)),
+                };
+              } else {
+                const newIdx = finalEntries.length;
+                finalEntries.push(imp);
+                for (const z of imp.zh) {
+                  const zk = normalizeCompareCollapsed(z);
+                  if (zk && !keyToIdx.has(zk)) keyToIdx.set(zk, newIdx);
+                }
+              }
+            }
+          }
+          saveLexiconCategories(finalCats);
+          saveTranslationLexicon(finalEntries);
+          summary.builtin_lexicon = {
+            categoriesCount: LEXICON.categories.length,
+            entriesCount: LEXICON.entries.length,
+            importedCount: normalizedEntries.length,
+          };
+        }
+
+        if (Array.isArray(bundle.custom_lexicon)) {
+          summary.custom_lexicon = replaceCustomLexiconEntries(
+            bundle.custom_lexicon as Array<Record<string, unknown>>,
+            mode,
+          );
+        }
+      }
+
+      translateCache.clear();
+      res.json({ ok: true, imported: summary });
+    } catch (err) {
+      res.status(400).json({ detail: `导入备份失败: ${err instanceof Error ? err.message : String(err)}` });
     }
   });
 

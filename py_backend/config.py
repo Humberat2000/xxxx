@@ -852,3 +852,131 @@ def safe_simple_token(val: Optional[str], pattern: str) -> str:
     if not cleaned or cleaned.startswith("-") or not re.match(pattern, cleaned):
         return ""
     return cleaned
+
+
+def export_user_settings_bundle(include_secrets: bool = False) -> Dict[str, Any]:
+    groups = _get_runtime_groups()
+    exported_groups = []
+    for grp in groups:
+        exported_keys = []
+        for k in (grp.get("keys") or []):
+            exported_keys.append({
+                "id": str(k.get("id") or ""),
+                "name": str(k.get("name") or ""),
+                "api_key": str(k.get("api_key") or "").strip() if include_secrets else "",
+                "bound_models": list(k.get("bound_models") or []),
+            })
+        exported_groups.append({
+            "id": str(grp.get("id") or ""),
+            "name": str(grp.get("name") or ""),
+            "api_base": str(grp.get("api_base") or ""),
+            "keys": exported_keys,
+        })
+    return {
+        "auth_token": str(user_settings.get("auth_token") or "").strip() if include_secrets else "",
+        "proxy": str(user_settings.get("proxy") or "").strip(),
+        "proxy_mode": "manual" if str(user_settings.get("proxy_mode") or "").lower() == "manual" else "auto",
+        "grok_api_base": str(user_settings.get("grok_api_base") or "").strip(),
+        "grok_api_key": str(user_settings.get("grok_api_key") or "").strip() if include_secrets else "",
+        "grok_model": str(user_settings.get("grok_model") or "").strip(),
+        "grok_use_proxy": bool(user_settings.get("grok_use_proxy", False)),
+        "grok_system_prompt": str(user_settings.get("grok_system_prompt") or "").strip(),
+        "ai_models": list(user_settings.get("ai_models") if isinstance(user_settings.get("ai_models"), list) else DEFAULT_AI_MODELS),
+        "ai_api_groups": exported_groups,
+    }
+
+
+def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(raw_settings, dict):
+        raise ValueError("设置数据格式无效")
+
+    if "proxy" in raw_settings:
+        proxy = normalize_proxy_url(str(raw_settings.get("proxy") or ""))
+    else:
+        proxy = str(user_settings.get("proxy") or "")
+
+    raw_mode = str(raw_settings.get("proxy_mode") if "proxy_mode" in raw_settings else user_settings.get("proxy_mode", "auto")).strip().lower()
+    proxy_mode = "manual" if raw_mode == "manual" else "auto"
+
+    imported_auth = str(raw_settings.get("auth_token") or "").strip()
+    auth_token = imported_auth if imported_auth else str(user_settings.get("auth_token") or "").strip()
+
+    grok_api_base = normalize_grok_api_base(
+        str(raw_settings.get("grok_api_base") if "grok_api_base" in raw_settings else user_settings.get("grok_api_base", ""))
+    )
+    grok_model = normalize_grok_model(
+        str(raw_settings.get("grok_model") if "grok_model" in raw_settings else user_settings.get("grok_model", ""))
+    )
+    grok_use_proxy = (
+        bool(raw_settings.get("grok_use_proxy"))
+        if "grok_use_proxy" in raw_settings
+        else bool(user_settings.get("grok_use_proxy", False))
+    )
+    grok_system_prompt = (
+        normalize_grok_system_prompt(raw_settings.get("grok_system_prompt"))
+        if "grok_system_prompt" in raw_settings
+        else str(user_settings.get("grok_system_prompt") or "").strip()
+    )
+    if "ai_models" in raw_settings and isinstance(raw_settings.get("ai_models"), list):
+        ai_models = normalize_ai_models(raw_settings.get("ai_models"), fallback_to_default=False)
+    else:
+        existing_models = user_settings.get("ai_models")
+        ai_models = list(existing_models) if isinstance(existing_models, list) else list(DEFAULT_AI_MODELS)
+
+    existing_groups = user_settings.get("ai_api_groups")
+    existing_keys = user_settings.get("ai_api_keys")
+    imported_legacy_key = str(raw_settings.get("grok_api_key") or "").strip() or str(user_settings.get("grok_api_key") or "").strip()
+
+    if isinstance(raw_settings.get("ai_api_groups"), list) and raw_settings.get("ai_api_groups"):
+        ai_api_groups = normalize_ai_api_groups(
+            raw_settings.get("ai_api_groups"),
+            existing_groups=existing_groups if isinstance(existing_groups, list) else None,
+            existing_keys=existing_keys if isinstance(existing_keys, list) else None,
+            legacy_base=grok_api_base,
+            legacy_key=imported_legacy_key,
+            legacy_model=grok_model,
+            strict=True,
+        )
+    elif isinstance(raw_settings.get("ai_api_keys"), list) and raw_settings.get("ai_api_keys"):
+        ai_api_groups = normalize_ai_api_groups(
+            None,
+            existing_groups=existing_groups if isinstance(existing_groups, list) else None,
+            existing_keys=existing_keys if isinstance(existing_keys, list) else None,
+            legacy_keys_list=raw_settings.get("ai_api_keys"),
+            legacy_base=grok_api_base,
+            legacy_key=imported_legacy_key,
+            legacy_model=grok_model,
+            strict=True,
+        )
+    else:
+        ai_api_groups = normalize_ai_api_groups(
+            existing_groups if isinstance(existing_groups, list) else None,
+            existing_groups=existing_groups if isinstance(existing_groups, list) else None,
+            existing_keys=existing_keys if isinstance(existing_keys, list) else None,
+            legacy_base=grok_api_base,
+            legacy_key=imported_legacy_key,
+            legacy_model=grok_model,
+        )
+
+    ai_api_keys = flatten_ai_api_groups(ai_api_groups)
+    p_base, p_key = _pick_primary_pair(ai_api_groups, grok_model)
+    user_settings["auth_token"] = auth_token
+    user_settings["proxy"] = proxy
+    user_settings["proxy_mode"] = proxy_mode
+    user_settings["grok_api_base"] = p_base or grok_api_base
+    user_settings["grok_api_key"] = p_key or imported_legacy_key
+    user_settings["grok_model"] = grok_model
+    user_settings["grok_use_proxy"] = grok_use_proxy
+    user_settings["grok_system_prompt"] = grok_system_prompt
+    user_settings["ai_models"] = ai_models
+    user_settings["ai_api_groups"] = ai_api_groups
+    user_settings["ai_api_keys"] = ai_api_keys
+    save_user_settings(user_settings)
+    if proxy_mode == "auto":
+        auto_sync_system_proxy()
+    return {
+        "proxy_updated": "proxy" in raw_settings,
+        "models_count": len(ai_models),
+        "groups_count": len(ai_api_groups),
+    }
+

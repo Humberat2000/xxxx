@@ -1,15 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
   Eye,
   EyeOff,
+  Globe,
   Plus,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { consoleApi, formatApiError } from '../../api/client';
@@ -20,9 +23,10 @@ interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
+  onBackupImported?: () => void;
 }
 
-type SettingsTab = 'general' | 'models' | 'prompt';
+type SettingsTab = 'general' | 'models' | 'prompt' | 'backup';
 
 interface KeySlotDraft {
   id: string;
@@ -172,7 +176,12 @@ function collectBoundModels(groups: ApiGroupDraft[]): string[] {
   return out;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onSaved }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  onClose,
+  onSaved,
+  onBackupImported,
+}) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
 
   const [authToken, setAuthToken] = useState('');
@@ -208,16 +217,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
   const [grokSystemPrompt, setGrokSystemPrompt] = useState('');
   const [defaultSystemPrompt, setDefaultSystemPrompt] = useState('');
 
+  const [backupIncludeSecrets, setBackupIncludeSecrets] = useState(false);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [importingBackup, setImportingBackup] = useState(false);
+  const [importMode, setImportMode] = useState<'merge' | 'overwrite'>('merge');
+  const [importSettingsFlag, setImportSettingsFlag] = useState(true);
+  const [importLexiconFlag, setImportLexiconFlag] = useState(true);
+  const [importDraft, setImportDraft] = useState<{
+    fileName: string;
+    bundle: Record<string, unknown>;
+    exportedAt: string;
+    includeSecrets: boolean;
+    groupsCount: number;
+    modelsCount: number;
+    builtinCategoriesCount: number;
+    builtinEntriesCount: number;
+    customLexiconCount: number;
+  } | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement>(null);
+
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    setFeedback(null);
+  const loadSettingsIntoForm = useCallback(() => {
     setLoading(true);
-    consoleApi
+    return consoleApi
       .getSettings()
       .then((data) => {
         setAuthToken(data.auth_token || '');
@@ -260,7 +286,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
         setFeedback({ kind: 'error', text: formatApiError(err, '读取设置失败') });
       })
       .finally(() => setLoading(false));
-  }, [open]);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    setFeedback(null);
+    setImportDraft(null);
+    void loadSettingsIntoForm();
+  }, [open, loadSettingsIntoForm]);
 
   const allBoundModels = useMemo(() => collectBoundModels(apiGroups), [apiGroups]);
 
@@ -505,14 +538,131 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
         grok_api_base: activeApiBase,
         grok_use_proxy: grokUseProxy,
       });
+      const isOk = Boolean(res.ok) && res.token_valid !== false;
       setFeedback({
-        kind: res.ok ? 'success' : 'error',
-        text: res.detail || res.summary || (res.ok ? '代理与连通性检测通过' : '检测未通过'),
+        kind: isOk ? 'success' : 'error',
+        text: res.detail || res.summary || (isOk ? '代理与连通性检测通过' : '检测未通过'),
       });
     } catch (err) {
       setFeedback({ kind: 'error', text: formatApiError(err, '测试连接失败') });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setExportingBackup(true);
+    setFeedback(null);
+    try {
+      const bundle = await consoleApi.exportBackup(backupIncludeSecrets);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const fileName = `gdl-console-backup-${stamp}.json`;
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = fileName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setFeedback({
+        kind: 'success',
+        text: `已导出配置与词库备份 (${fileName})${backupIncludeSecrets ? '，包含敏感凭据，请妥善保管' : '（已脱敏）'}`,
+      });
+    } catch (err) {
+      setFeedback({ kind: 'error', text: formatApiError(err, '导出备份失败') });
+    } finally {
+      setExportingBackup(false);
+    }
+  };
+
+  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setFeedback(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setFeedback({ kind: 'error', text: '所选文件不是有效的 JSON 对象备份。' });
+        return;
+      }
+      const obj = parsed as Record<string, unknown>;
+      const settingsObj =
+        obj.settings && typeof obj.settings === 'object' && !Array.isArray(obj.settings)
+          ? (obj.settings as Record<string, unknown>)
+          : null;
+      const builtinObj =
+        obj.builtin_lexicon && typeof obj.builtin_lexicon === 'object' && !Array.isArray(obj.builtin_lexicon)
+          ? (obj.builtin_lexicon as Record<string, unknown>)
+          : null;
+      const customArr = Array.isArray(obj.custom_lexicon) ? obj.custom_lexicon : [];
+
+      if (!settingsObj && !builtinObj && customArr.length === 0) {
+        setFeedback({ kind: 'error', text: '备份文件中未检测到 settings、builtin_lexicon 或 custom_lexicon 字段。' });
+        return;
+      }
+
+      const groupsCount = Array.isArray(settingsObj?.ai_api_groups) ? settingsObj.ai_api_groups.length : 0;
+      const modelsCount = Array.isArray(settingsObj?.ai_models) ? settingsObj.ai_models.length : 0;
+      const builtinCategoriesCount = Array.isArray(builtinObj?.categories) ? builtinObj.categories.length : 0;
+      const builtinEntriesCount = Array.isArray(builtinObj?.entries) ? builtinObj.entries.length : 0;
+
+      setImportDraft({
+        fileName: file.name,
+        bundle: obj,
+        exportedAt: typeof obj.exported_at === 'string' ? obj.exported_at : '未知时间',
+        includeSecrets: Boolean(obj.include_secrets),
+        groupsCount,
+        modelsCount,
+        builtinCategoriesCount,
+        builtinEntriesCount,
+        customLexiconCount: customArr.length,
+      });
+    } catch {
+      setFeedback({ kind: 'error', text: '读取或解析备份 JSON 失败，请检查文件是否完整。' });
+    }
+  };
+
+  const handleConfirmImportBackup = async () => {
+    if (!importDraft || importingBackup) return;
+    if (!importSettingsFlag && !importLexiconFlag) {
+      setFeedback({ kind: 'error', text: '请至少勾选一项要恢复的数据（设置或词库）。' });
+      return;
+    }
+    setImportingBackup(true);
+    setFeedback(null);
+    try {
+      const res = await consoleApi.importBackup({
+        bundle: importDraft.bundle,
+        mode: importMode,
+        import_settings: importSettingsFlag,
+        import_lexicon: importLexiconFlag,
+      });
+      const imp = res.imported;
+      const summaryParts: string[] = [];
+      if (imp.settings) {
+        summaryParts.push(`设置 (${imp.settings.groups_count ?? 0} 个 API 组)`);
+      }
+      if (imp.builtin_lexicon) {
+        summaryParts.push(`内置词库 ${imp.builtin_lexicon.entriesCount ?? 0} 词`);
+      }
+      if (imp.custom_lexicon) {
+        summaryParts.push(`自定义词条 ${imp.custom_lexicon.importedCount ?? 0} 条`);
+      }
+      await loadSettingsIntoForm();
+      onBackupImported?.();
+      setImportDraft(null);
+      setFeedback({
+        kind: 'success',
+        text: `备份导入完成（${importMode === 'overwrite' ? '覆盖模式' : '合并模式'}）：${summaryParts.join(' · ') || '已更新'}`,
+      });
+    } catch (err) {
+      setFeedback({ kind: 'error', text: formatApiError(err, '导入备份失败') });
+    } finally {
+      setImportingBackup(false);
     }
   };
 
@@ -606,12 +756,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
             </button>
           </div>
 
-          <nav className="flex items-center gap-6" aria-label="设置分类">
+          <nav className="flex items-center gap-6 overflow-x-auto" aria-label="设置分类">
             {(
               [
                 { id: 'general', label: '通用与代理' },
                 { id: 'models', label: '模型与 API 密钥' },
                 { id: 'prompt', label: '翻译提示词' },
+                { id: 'backup', label: '备份与迁移' },
               ] as Array<{ id: SettingsTab; label: string }>
             ).map((tab) => {
               const active = activeTab === tab.id;
@@ -723,21 +874,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                     </button>
                   </div>
                 </div>
-
-                <div className="border-t border-stone-100 dark:border-stone-800 pt-5">
-                  <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
-                    <input
-                      id="cfg-grok-use-proxy"
-                      type="checkbox"
-                      checked={grokUseProxy}
-                      onChange={(e) => setGrokUseProxy(e.target.checked)}
-                      className="w-4 h-4 rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
-                    />
-                    <span className="text-[13px] font-medium text-stone-800 dark:text-stone-200">
-                      API 请求走代理
-                    </span>
-                  </label>
-                </div>
               </div>
             ) : activeTab === 'models' ? (
               <div className="space-y-6">
@@ -764,14 +900,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                     )}
                   </div>
 
-                  <ModelCombobox
-                    id="cfg-grok-model"
-                    value={grokModel}
-                    onChange={setGrokModel}
-                    boundModels={allBoundModels}
-                    bindingByModel={bindingByModel}
-                    placeholder={allBoundModels.length > 0 ? '请选择模型' : '请先在下方绑定模型'}
-                  />
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex-1 min-w-0">
+                      <ModelCombobox
+                        id="cfg-grok-model"
+                        value={grokModel}
+                        onChange={setGrokModel}
+                        boundModels={allBoundModels}
+                        bindingByModel={bindingByModel}
+                        placeholder={allBoundModels.length > 0 ? '请选择模型' : '请先在下方绑定模型'}
+                      />
+                    </div>
+
+                    <button
+                      id="cfg-grok-use-proxy"
+                      type="button"
+                      aria-pressed={grokUseProxy}
+                      onClick={() => setGrokUseProxy((v) => !v)}
+                      title={
+                        grokUseProxy
+                          ? '已开启：API 请求将通过网络代理发送（点击切换为直连）'
+                          : '已关闭：API 请求将直连发送（点击开启走代理）'
+                      }
+                      className={`inline-flex items-center gap-2 h-10 px-3.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        grokUseProxy
+                          ? 'border-[#C96442] dark:border-[#D97757] bg-[#C96442]/10 dark:bg-[#D97757]/15 text-[#B55535] dark:text-[#F0A88D]'
+                          : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-stone-600 dark:text-stone-300 hover:border-stone-300 dark:hover:border-stone-600 hover:bg-stone-50 dark:hover:bg-stone-800/60'
+                      }`}
+                    >
+                      <Globe
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          grokUseProxy ? 'text-[#C96442] dark:text-[#D97757]' : 'text-stone-400 dark:text-stone-500'
+                        }`}
+                      />
+                      <span>API 请求走代理</span>
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
+                          grokUseProxy
+                            ? 'bg-[#C96442] dark:bg-[#D97757]'
+                            : 'bg-stone-300 dark:bg-stone-600'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
                 </div>
 
                 {/* API Endpoint Groups */}
@@ -1091,7 +1263,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                   </div>
                 </div>
               </div>
-            ) : (
+            ) : activeTab === 'prompt' ? (
               /* Prompt Tab: Full spacious editor without cramped box */
               <div className="h-full flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-3">
@@ -1126,6 +1298,158 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                   placeholder="输入翻译系统提示词"
                   className="ui-scroll flex-1 min-h-[340px] w-full p-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50/50 dark:bg-[#161513] font-mono text-xs leading-relaxed text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15 resize-none"
                 />
+              </div>
+            ) : (
+              /* Backup & Migration Tab */
+              <div className="space-y-6">
+                <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50/60 dark:bg-[#161513]/70 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-[13px] font-semibold text-stone-900 dark:text-stone-100">
+                        导出配置与词库备份
+                      </h4>
+                      <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                        打包当前代理/模型设置、内置四语词库分组与词条、以及自定义翻译记忆，用于换机迁移或版本备份。
+                      </p>
+                    </div>
+                    <button
+                      id="btn-export-backup"
+                      type="button"
+                      disabled={exportingBackup}
+                      onClick={handleExportBackup}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{exportingBackup ? '正在导出...' : '导出 JSON 备份'}</span>
+                    </button>
+                  </div>
+
+                  <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs text-stone-700 dark:text-stone-300">
+                    <input
+                      type="checkbox"
+                      checked={backupIncludeSecrets}
+                      onChange={(e) => setBackupIncludeSecrets(e.target.checked)}
+                      className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
+                    />
+                    <span>包含 X auth_token 与各模型 API Key（明文凭据，仅用于可信设备迁移）</span>
+                  </label>
+                </div>
+
+                <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-[13px] font-semibold text-stone-900 dark:text-stone-100">
+                        从备份文件恢复
+                      </h4>
+                      <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                        导入脱敏备份时将自动保留本机已保存的 auth_token 与 API Key，不会被空值覆盖。
+                      </p>
+                    </div>
+                    <input
+                      ref={backupFileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={handleSelectBackupFile}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => backupFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer shrink-0 transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
+                      <span>选择备份文件 (.json)</span>
+                    </button>
+                  </div>
+
+                  {importDraft && (
+                    <div className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] p-3.5 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-medium text-stone-800 dark:text-stone-200 truncate">
+                          {importDraft.fileName}
+                        </span>
+                        <span className="text-stone-500 dark:text-stone-400">
+                          导出时间: {importDraft.exportedAt} ·{' '}
+                          {importDraft.includeSecrets ? '含敏感凭据' : '已脱敏'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-stone-600 dark:text-stone-300">
+                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#1C1B19] border border-stone-200/80 dark:border-stone-800">
+                          API 分组：{importDraft.groupsCount}
+                        </div>
+                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#1C1B19] border border-stone-200/80 dark:border-stone-800">
+                          模型列表：{importDraft.modelsCount}
+                        </div>
+                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#1C1B19] border border-stone-200/80 dark:border-stone-800">
+                          内置词库：{importDraft.builtinEntriesCount} 词 / {importDraft.builtinCategoriesCount} 类
+                        </div>
+                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#1C1B19] border border-stone-200/80 dark:border-stone-800">
+                          自定义记忆：{importDraft.customLexiconCount} 条
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <div className="flex flex-wrap items-center gap-4">
+                          <div className="inline-flex items-center p-0.5 rounded-md bg-stone-200/70 dark:bg-stone-800 border border-stone-200 dark:border-stone-700">
+                            <button
+                              type="button"
+                              onClick={() => setImportMode('merge')}
+                              className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition-colors ${
+                                importMode === 'merge'
+                                  ? 'bg-white dark:bg-[#1C1B19] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                                  : 'text-stone-500 dark:text-stone-400'
+                              }`}
+                            >
+                              增量合并
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setImportMode('overwrite')}
+                              className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition-colors ${
+                                importMode === 'overwrite'
+                                  ? 'bg-white dark:bg-[#1C1B19] text-rose-600 dark:text-rose-400 shadow-xs'
+                                  : 'text-stone-500 dark:text-stone-400'
+                              }`}
+                            >
+                              完全覆盖词库
+                            </button>
+                          </div>
+
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-stone-700 dark:text-stone-300">
+                            <input
+                              type="checkbox"
+                              checked={importSettingsFlag}
+                              onChange={(e) => setImportSettingsFlag(e.target.checked)}
+                              className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442]"
+                            />
+                            <span>恢复设置与密钥</span>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-stone-700 dark:text-stone-300">
+                            <input
+                              type="checkbox"
+                              checked={importLexiconFlag}
+                              onChange={(e) => setImportLexiconFlag(e.target.checked)}
+                              className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442]"
+                            />
+                            <span>恢复词库数据</span>
+                          </label>
+                        </div>
+
+                        <button
+                          id="btn-confirm-import-backup"
+                          type="button"
+                          disabled={importingBackup || (!importSettingsFlag && !importLexiconFlag)}
+                          onClick={handleConfirmImportBackup}
+                          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+                        >
+                          {importingBackup ? '导入中...' : '确认导入备份'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1167,16 +1491,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                 onClick={onClose}
                 className="px-4 py-2 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer transition-colors"
               >
-                取消
+                {activeTab === 'backup' ? '关闭' : '取消'}
               </button>
-              <button
-                id="btn-save-settings"
-                type="submit"
-                disabled={saving}
-                className="px-5 py-2 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
-              >
-                {saving ? '保存中...' : '保存设置'}
-              </button>
+              {activeTab !== 'backup' && (
+                <button
+                  id="btn-save-settings"
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  {saving ? '保存中...' : '保存设置'}
+                </button>
+              )}
             </div>
           </div>
         </form>

@@ -1253,6 +1253,48 @@ def move_builtin_lexicon_word(raw_word: str, raw_category: str) -> Dict[str, Any
         }
 
 
+def reorder_builtin_lexicon_words(
+    raw_source_word: str,
+    raw_target_word: str,
+    raw_target_category: str = "",
+) -> Dict[str, Any]:
+    src_word = str(raw_source_word or "").strip().lstrip("#").strip()
+    dst_word = str(raw_target_word or "").strip().lstrip("#").strip()
+    req_cat = str(raw_target_category or "").strip()
+    if not src_word or not dst_word:
+        raise HTTPException(status_code=400, detail="请指定要排序的源标签和目标标签")
+    src_lower = src_word.lower()
+    dst_lower = dst_word.lower()
+
+    def _matches(entry: Dict[str, Any], target: str) -> bool:
+        return any(str(w or "").strip().lstrip("#").strip().lower() == target for w in (entry.get("zh") or []))
+
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        entries = [dict(e) for e in current["entries"]]
+        from_idx = next((i for i, e in enumerate(entries) if _matches(e, src_lower)), -1)
+        to_idx = next((i for i, e in enumerate(entries) if _matches(e, dst_lower)), -1)
+        if from_idx < 0 or to_idx < 0:
+            raise HTTPException(status_code=404, detail="未找到要排序的词条，请刷新后重试")
+        moved = entries.pop(from_idx)
+        resolved_cat = req_cat or str(current["entries"][to_idx].get("category") or "").strip() or str(moved.get("category") or "")
+        if resolved_cat:
+            moved["category"] = resolved_cat
+            if resolved_cat not in current["categories"]:
+                _save_lexicon_categories_unlocked(list(current["categories"]) + [resolved_cat])
+        entries.insert(to_idx, moved)
+        updated = _save_translation_lexicon_unlocked(entries)
+        zh_words = _get_lexicon_zh_words(updated["entries"])
+        return {
+            "ok": True,
+            "word": src_word,
+            "category": moved.get("category") or "",
+            "entries": updated["entries"],
+            "zhWords": zh_words,
+            "categories": updated["categories"],
+        }
+
+
 def add_builtin_lexicon_category(raw_name: str) -> Dict[str, Any]:
     name = str(raw_name or "").strip()
     if not name:
@@ -1309,3 +1351,147 @@ def delete_builtin_lexicon_category(raw_name: str) -> Dict[str, Any]:
             "entries": updated["entries"],
             "zhWords": zh_words,
         }
+
+
+def reorder_builtin_lexicon_categories(raw_categories: Any) -> Dict[str, Any]:
+    if not isinstance(raw_categories, list):
+        raise HTTPException(status_code=400, detail="请提供有效的大类排序列表")
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        existing_set = set(current["categories"])
+        seen = set()
+        next_order: List[str] = []
+        for raw in raw_categories:
+            name = str(raw or "").strip()
+            if not name or name == "全部" or name.lower() == "all":
+                continue
+            if name not in existing_set or name in seen:
+                continue
+            seen.add(name)
+            next_order.append(name)
+        for existing in current["categories"]:
+            if existing not in seen:
+                seen.add(existing)
+                next_order.append(existing)
+        if not next_order:
+            raise HTTPException(status_code=400, detail="大类列表不能为空")
+        _save_lexicon_categories_unlocked(next_order)
+        updated = reload_translation_lexicon()
+        zh_words = _get_lexicon_zh_words(updated["entries"])
+        return {
+            "ok": True,
+            "categories": updated["categories"],
+            "entries": updated["entries"],
+            "zhWords": zh_words,
+        }
+
+
+def export_builtin_lexicon_bundle() -> Dict[str, Any]:
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        return {
+            "categories": list(current["categories"]),
+            "entries": list(current["entries"]),
+        }
+
+
+def import_builtin_lexicon_bundle(raw_entries: Any, raw_categories: Any, mode: str = "merge") -> Dict[str, Any]:
+    clean_cats: List[str] = []
+    seen_cats: set = set()
+    if isinstance(raw_categories, list):
+        for raw_c in raw_categories:
+            cname = str(raw_c or "").strip()
+            if not cname or cname == "全部" or cname.lower() == "all":
+                continue
+            if cname.lower() in seen_cats:
+                continue
+            seen_cats.add(cname.lower())
+            clean_cats.append(cname)
+
+    normalized_entries: List[Dict[str, Any]] = []
+    if isinstance(raw_entries, list):
+        for raw_e in raw_entries:
+            if not isinstance(raw_e, dict):
+                continue
+            zh = _normalize_lexicon_term_list(raw_e.get("zh"))
+            if not zh:
+                continue
+            en = _normalize_lexicon_term_list(raw_e.get("en"))
+            ja = _normalize_lexicon_term_list(raw_e.get("ja"))
+            ko = _normalize_lexicon_term_list(raw_e.get("ko"))
+            cat = str(raw_e.get("category") or "").strip() or (clean_cats[0] if clean_cats else "未分类")
+            if cat not in clean_cats and cat.lower() not in seen_cats:
+                seen_cats.add(cat.lower())
+                clean_cats.append(cat)
+            try:
+                clicks = max(0, int(raw_e.get("clicks") or 0))
+            except Exception:
+                clicks = 0
+            normalized_entries.append({
+                "zh": zh,
+                "en": en,
+                "ja": ja,
+                "ko": ko,
+                "category": cat,
+                "clicks": clicks,
+            })
+
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        if mode == "overwrite":
+            final_cats = clean_cats or ["未分类"]
+            final_entries = normalized_entries
+        else:
+            final_cats = list(current["categories"])
+            existing_cat_lowers = {c.lower() for c in final_cats}
+            for c in clean_cats:
+                if c.lower() not in existing_cat_lowers:
+                    existing_cat_lowers.add(c.lower())
+                    final_cats.append(c)
+            if not final_cats:
+                final_cats = ["未分类"]
+
+            final_entries = [dict(e) for e in current["entries"]]
+            key_to_idx: Dict[str, int] = {}
+            for idx, existing in enumerate(final_entries):
+                for z in (existing.get("zh") or []):
+                    zk = str(z or "").strip().lstrip("#").strip().lower()
+                    if zk and zk not in key_to_idx:
+                        key_to_idx[zk] = idx
+
+            for imp in normalized_entries:
+                matched_idx = -1
+                for z in imp["zh"]:
+                    zk = z.lower()
+                    if zk in key_to_idx:
+                        matched_idx = key_to_idx[zk]
+                        break
+                if matched_idx >= 0:
+                    prev = final_entries[matched_idx]
+                    merged = {
+                        "zh": _normalize_lexicon_term_list(list(prev.get("zh") or []) + imp["zh"]),
+                        "en": _normalize_lexicon_term_list(list(prev.get("en") or []) + imp["en"]),
+                        "ja": _normalize_lexicon_term_list(list(prev.get("ja") or []) + imp["ja"]),
+                        "ko": _normalize_lexicon_term_list(list(prev.get("ko") or []) + imp["ko"]),
+                        "category": str(prev.get("category") or "").strip() or imp["category"],
+                        "clicks": max(int(prev.get("clicks") or 0), imp["clicks"]),
+                    }
+                    final_entries[matched_idx] = merged
+                else:
+                    new_idx = len(final_entries)
+                    final_entries.append(imp)
+                    for z in imp["zh"]:
+                        zk = z.lower()
+                        if zk and zk not in key_to_idx:
+                            key_to_idx[zk] = new_idx
+
+        _save_lexicon_categories_unlocked(final_cats)
+        updated = _save_translation_lexicon_unlocked(final_entries)
+        with _translate_cache_lock:
+            _translate_cache.clear()
+        return {
+            "categoriesCount": len(updated["categories"]),
+            "entriesCount": len(updated["entries"]),
+            "importedCount": len(normalized_entries),
+        }
+

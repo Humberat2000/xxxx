@@ -18,14 +18,17 @@ from py_backend import config
 from py_backend.db import (
     delete_custom_lexicon_entry,
     delete_history_entry,
+    export_all_custom_lexicon_entries,
     get_task_logs_db,
     init_db,
     list_custom_lexicon_entries,
     list_task_runs,
     load_history_index,
+    replace_custom_lexicon_entries,
     upsert_custom_lexicon_entry,
 )
 from py_backend.files_service import (
+    batch_delete_downloaded_files,
     list_downloaded_files,
     open_folder_native,
     pick_folder_native,
@@ -39,9 +42,13 @@ from py_backend.translate_service import (
     clear_translate_cache,
     delete_builtin_lexicon_category,
     delete_builtin_lexicon_word,
+    export_builtin_lexicon_bundle,
+    import_builtin_lexicon_bundle,
     list_builtin_lexicon,
     move_builtin_lexicon_word,
     record_builtin_lexicon_click,
+    reorder_builtin_lexicon_categories,
+    reorder_builtin_lexicon_words,
     translate_terms,
     update_builtin_lexicon_entry,
 )
@@ -449,7 +456,7 @@ async def api_lexicon_custom_save(req: Request):
     body = await req.json()
     source_text = str(body.get("source_text") or "").strip()
     source_lang = str(body.get("source_lang") or "").strip().lower()
-    target_lang = str(body.get("target_lang") or "").strip().toLowerCase()
+    target_lang = str(body.get("target_lang") or "").strip().lower()
     raw_terms = body.get("terms")
     if isinstance(raw_terms, list):
         terms_list = [str(x or "") for x in raw_terms]
@@ -523,6 +530,16 @@ async def api_lexicon_builtin_move(req: Request):
     return move_builtin_lexicon_word(str(body.get("word") or ""), str(body.get("category") or ""))
 
 
+@app.post("/api/lexicon/builtin/reorder")
+async def api_lexicon_builtin_reorder(req: Request):
+    body = await req.json()
+    return reorder_builtin_lexicon_words(
+        str(body.get("sourceWord") or ""),
+        str(body.get("targetWord") or ""),
+        str(body.get("targetCategory") or ""),
+    )
+
+
 @app.post("/api/lexicon/builtin/categories/add")
 async def api_lexicon_builtin_category_add(req: Request):
     body = await req.json()
@@ -533,6 +550,12 @@ async def api_lexicon_builtin_category_add(req: Request):
 async def api_lexicon_builtin_category_delete(req: Request):
     body = await req.json()
     return delete_builtin_lexicon_category(str(body.get("name") or ""))
+
+
+@app.post("/api/lexicon/builtin/categories/reorder")
+async def api_lexicon_builtin_category_reorder(req: Request):
+    body = await req.json()
+    return reorder_builtin_lexicon_categories(body.get("categories"))
 
 
 @app.post("/api/open-folder")
@@ -619,6 +642,64 @@ async def api_downloads_delete(req: Request):
         return {"ok": True, "deleted": rel_path, "message": "已删除文件"}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"删除文件失败: {exc}")
+
+
+@app.post("/api/downloads/batch-delete")
+async def api_downloads_batch_delete(req: Request):
+    body = await req.json()
+    raw_paths = body.get("paths")
+    if not isinstance(raw_paths, list) or not raw_paths:
+        raise HTTPException(status_code=400, detail="请至少选择一个要删除的文件")
+    custom_dir = str(body.get("dir") or "")
+    return batch_delete_downloaded_files([str(p or "") for p in raw_paths], custom_dir)
+
+
+@app.get("/api/backup/export")
+async def api_backup_export(include_secrets: str = Query("0")):
+    include_sec = include_secrets == "1"
+    builtin_bundle = export_builtin_lexicon_bundle()
+    custom_entries = export_all_custom_lexicon_entries()
+    settings_bundle = config.export_user_settings_bundle(include_secrets=include_sec)
+    return {
+        "ok": True,
+        "version": 1,
+        "exported_at": config.now_timestamp(),
+        "include_secrets": include_sec,
+        "settings": settings_bundle,
+        "builtin_lexicon": builtin_bundle,
+        "custom_lexicon": custom_entries,
+    }
+
+
+@app.post("/api/backup/import")
+async def api_backup_import(req: Request):
+    body = await req.json()
+    bundle = body.get("bundle") if isinstance(body.get("bundle"), dict) else body
+    if not isinstance(bundle, dict):
+        raise HTTPException(status_code=400, detail="备份文件格式无效，请上传导出的 JSON 备份文件")
+    mode = "overwrite" if str(body.get("mode") or "merge").strip().lower() == "overwrite" else "merge"
+    import_settings_flag = body.get("import_settings", True)
+    import_lexicon_flag = body.get("import_lexicon", True)
+
+    summary: dict = {"mode": mode}
+    try:
+        if import_settings_flag and isinstance(bundle.get("settings"), dict):
+            summary["settings"] = config.import_user_settings_bundle(bundle["settings"])
+        if import_lexicon_flag:
+            bl = bundle.get("builtin_lexicon")
+            if isinstance(bl, dict):
+                summary["builtin_lexicon"] = import_builtin_lexicon_bundle(
+                    bl.get("entries"),
+                    bl.get("categories"),
+                    mode=mode,
+                )
+            cl = bundle.get("custom_lexicon")
+            if isinstance(cl, list):
+                summary["custom_lexicon"] = replace_custom_lexicon_entries(cl, mode=mode)
+        clear_translate_cache()
+        return {"ok": True, "imported": summary}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"导入备份失败: {exc}")
 
 
 @app.get("/api/downloads/file")

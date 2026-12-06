@@ -5,13 +5,13 @@ import {
   ArrowUpDown,
   Check,
   FolderPlus,
+  GripVertical,
   LayoutGrid,
   List,
   Loader2,
   Pencil,
   Plus,
   Save,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +22,7 @@ import type {
   TranslateLangCode,
 } from '../types/console';
 import { isWordInQuery, toggleKeywordInQuery } from '../utils/xQuery';
+import { SelectField } from './SelectField';
 
 type LexiconSortBy = 'default' | 'name' | 'clicks';
 type LexiconSortDir = 'asc' | 'desc';
@@ -45,8 +46,14 @@ interface BuiltinLexiconPanelProps {
   onDeleteWord: (word: string) => Promise<BuiltinLexiconMutationResult>;
   onRecordClick?: (word: string) => void;
   onMoveWord?: (word: string, category: string) => Promise<BuiltinLexiconMutationResult>;
+  onReorderWord?: (
+    sourceWord: string,
+    targetWord: string,
+    targetCategory?: string,
+  ) => Promise<BuiltinLexiconMutationResult | void>;
   onAddCategory?: (name: string) => Promise<BuiltinLexiconMutationResult>;
   onDeleteCategory?: (name: string) => Promise<BuiltinLexiconMutationResult>;
+  onReorderCategories?: (categories: string[]) => Promise<BuiltinLexiconMutationResult>;
   accent?: 'indigo' | 'sky';
 }
 
@@ -109,11 +116,12 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
   onDeleteWord,
   onRecordClick,
   onMoveWord,
+  onReorderWord,
   onAddCategory,
   onDeleteCategory,
+  onReorderCategories,
 }) => {
   const initialPrefs = useMemo(() => loadLexiconPrefs(), []);
-  const [filterText, setFilterText] = useState('');
   const [withHash, setWithHash] = useState(true);
   const [sortBy, setSortBy] = useState<LexiconSortBy>(initialPrefs.sortBy);
   const [sortDir, setSortDir] = useState<LexiconSortDir>(initialPrefs.sortDir);
@@ -136,7 +144,10 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
   const [deletingWord, setDeletingWord] = useState('');
 
   const [draggingWord, setDraggingWord] = useState<string | null>(null);
+  const [dragOverWord, setDragOverWord] = useState<string | null>(null);
   const [dragOverCategory, setDragOverCategory] = useState<string | null>(null);
+  const [draggingCategory, setDraggingCategory] = useState<string | null>(null);
+  const [dragOverCatTarget, setDragOverCatTarget] = useState<string | null>(null);
 
   const [editingTarget, setEditingTarget] = useState<{ index: number; originalWord: string } | null>(null);
   const [editZh, setEditZh] = useState('');
@@ -154,6 +165,17 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
 
   const lastTagDeleteEventRef = useRef<Event | null>(null);
   const newCatInputRef = useRef<HTMLInputElement>(null);
+  const draggingWordRef = useRef<string | null>(null);
+  const draggingCategoryRef = useRef<string | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+      }
+    };
+  }, []);
 
   // Persist sorting/grouping prefs
   useEffect(() => {
@@ -264,23 +286,8 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
     });
   }, [words, entryInfoByZh]);
 
-  const filteredItems = useMemo(() => {
-    const q = filterText.trim().replace(/^#+/, '').toLowerCase();
-    const list = q
-      ? allItems.filter((item) => {
-          if (item.word.toLowerCase().includes(q)) return true;
-          if (item.category.toLowerCase().includes(q)) return true;
-          if (!item.entry) return false;
-          return [
-            ...(item.entry.zh || []),
-            ...(item.entry.en || []),
-            ...(item.entry.ja || []),
-            ...(item.entry.ko || []),
-          ].some((t) => String(t || '').toLowerCase().includes(q));
-        })
-      : allItems;
-
-    const sorted = [...list];
+  const sortedItems = useMemo(() => {
+    const sorted = [...allItems];
     if (sortBy === 'name') {
       sorted.sort((a, b) => {
         const cmp = a.word.localeCompare(b.word, 'zh-Hans-CN', {
@@ -298,40 +305,33 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
       });
     }
     return sorted;
-  }, [allItems, filterText, sortBy, sortDir]);
+  }, [allItems, sortBy, sortDir]);
 
   const categoryCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const c of categories) map.set(c, 0);
-    for (const item of filteredItems) {
+    for (const item of sortedItems) {
       map.set(item.category, (map.get(item.category) || 0) + 1);
     }
     return map;
-  }, [categories, filteredItems]);
+  }, [categories, sortedItems]);
 
   const groupedSections = useMemo(() => {
-    const isFiltering = filterText.trim().length > 0;
     const targetCats =
       activeCategory === 'all'
         ? categories
         : categories.filter((c) => c === activeCategory);
 
-    return targetCats
-      .map((cat) => ({
-        category: cat,
-        items: filteredItems.filter((item) => item.category === cat),
-      }))
-      .filter((sec) => {
-        if (activeCategory !== 'all') return true;
-        if (isFiltering) return sec.items.length > 0;
-        return true;
-      });
-  }, [activeCategory, categories, filteredItems, filterText]);
+    return targetCats.map((cat) => ({
+      category: cat,
+      items: sortedItems.filter((item) => item.category === cat),
+    }));
+  }, [activeCategory, categories, sortedItems]);
 
   const flatVisibleItems = useMemo(() => {
-    if (activeCategory === 'all') return filteredItems;
-    return filteredItems.filter((item) => item.category === activeCategory);
-  }, [activeCategory, filteredItems]);
+    if (activeCategory === 'all') return sortedItems;
+    return sortedItems.filter((item) => item.category === activeCategory);
+  }, [activeCategory, sortedItems]);
 
   if (!open) return null;
 
@@ -468,7 +468,6 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
       if (editingTarget && editingTarget.originalWord.toLowerCase() === word.toLowerCase()) {
         setEditingTarget(null);
       }
-      setFeedback({ kind: 'info', text: `已删除「${word}」。` });
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -536,7 +535,17 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
   const handleDropToCategory = async (e: React.DragEvent, targetCategory: string) => {
     e.preventDefault();
     e.stopPropagation();
-    const word = draggingWord || e.dataTransfer.getData('text/plain');
+    const word =
+      draggingWordRef.current ||
+      draggingWord ||
+      e.dataTransfer.getData('application/x-lexicon-word') ||
+      e.dataTransfer.getData('text/plain');
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    draggingWordRef.current = null;
+    setDragOverWord(null);
     setDragOverCategory(null);
     setDraggingWord(null);
     if (!word || !onMoveWord) return;
@@ -555,6 +564,62 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
       });
     }
   };
+
+  const handleReorderWordDrop = async (
+    sourceWord: string,
+    targetWord: string,
+    targetCategory?: string,
+  ) => {
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    draggingWordRef.current = null;
+    setDraggingWord(null);
+    setDragOverWord(null);
+    setDragOverCategory(null);
+    if (!onReorderWord || !sourceWord || sourceWord.toLowerCase() === targetWord.toLowerCase()) {
+      return;
+    }
+    if (sortBy !== 'default') {
+      setSortBy('default');
+    }
+    try {
+      await onReorderWord(sourceWord, targetWord, targetCategory);
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : '标签排序保存失败',
+      });
+    }
+  };
+
+  const handleReorderCategoryDrop = async (sourceCategory: string, targetCategory: string) => {
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    draggingCategoryRef.current = null;
+    setDraggingCategory(null);
+    setDragOverCatTarget(null);
+    if (!onReorderCategories || !sourceCategory || sourceCategory === targetCategory) return;
+    const fromIdx = categories.indexOf(sourceCategory);
+    const toIdx = categories.indexOf(targetCategory);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const nextOrder = [...categories];
+    const [moved] = nextOrder.splice(fromIdx, 1);
+    nextOrder.splice(toIdx, 0, moved);
+    try {
+      await onReorderCategories(nextOrder);
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : '大类排序保存失败',
+      });
+    }
+  };
+
+  const canReorderCategories = Boolean(onReorderCategories && categories.length > 1);
 
   const renderTag = (item: WordItem) => {
     const { word, clicks, entry, category } = item;
@@ -620,41 +685,108 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
     }
 
     const isDragging = draggingWord === word;
-    const canDrag = Boolean(onMoveWord);
+    const isWordDropOver = dragOverWord === word;
+    const canDrag = Boolean(onMoveWord || onReorderWord);
+    const triggerTagToggle = () => {
+      onRecordClick?.(word);
+      onUpdateQuery(
+        toggleKeywordInQuery(currentQuery, word, useOr, {
+          withHash,
+          wrapOrParens,
+        }),
+      );
+    };
+
     return (
-      <button
+      <div
         key={word}
-        type="button"
+        role="button"
+        tabIndex={0}
+        aria-pressed={active}
         draggable={canDrag}
         onDragStart={(e) => {
           if (!canDrag) return;
-          setDraggingWord(word);
+          e.stopPropagation();
+          draggingCategoryRef.current = null;
+          draggingWordRef.current = word;
           e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('application/x-lexicon-word', word);
           e.dataTransfer.setData('text/plain', word);
+          if (dragRafRef.current !== null) window.cancelAnimationFrame(dragRafRef.current);
+          dragRafRef.current = window.requestAnimationFrame(() => {
+            dragRafRef.current = null;
+            setDraggingCategory(null);
+            setDragOverCatTarget(null);
+            setDragOverWord(null);
+            setDraggingWord(word);
+          });
         }}
         onDragEnd={() => {
+          if (dragRafRef.current !== null) {
+            window.cancelAnimationFrame(dragRafRef.current);
+            dragRafRef.current = null;
+          }
+          draggingWordRef.current = null;
           setDraggingWord(null);
+          setDragOverWord(null);
           setDragOverCategory(null);
         }}
-        title={canDrag ? `${baseTip}（按住可拖动到其他大类）` : baseTip}
-        onClick={() => {
-          onRecordClick?.(word);
-          onUpdateQuery(
-            toggleKeywordInQuery(currentQuery, word, useOr, {
-              withHash,
-              wrapOrParens,
-            }),
-          );
+        onDragOver={(e) => {
+          const activeCat = draggingCategoryRef.current || draggingCategory;
+          if (activeCat || e.dataTransfer.types.includes('application/x-lexicon-category')) {
+            return;
+          }
+          const activeWord = draggingWordRef.current || draggingWord;
+          if (!onReorderWord || !activeWord || activeWord.toLowerCase() === word.toLowerCase()) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          if (dragOverCategory !== null) setDragOverCategory(null);
+          if (dragOverWord !== word) setDragOverWord(word);
+        }}
+        onDragLeave={(e) => {
+          const related = e.relatedTarget as Node | null;
+          if (related && e.currentTarget.contains(related)) return;
+          if (dragOverWord === word) setDragOverWord(null);
+        }}
+        onDrop={(e) => {
+          const srcCat =
+            draggingCategoryRef.current ||
+            draggingCategory ||
+            e.dataTransfer.getData('application/x-lexicon-category');
+          if (srcCat) return;
+          const srcWord =
+            draggingWordRef.current ||
+            draggingWord ||
+            e.dataTransfer.getData('application/x-lexicon-word') ||
+            e.dataTransfer.getData('text/plain');
+          if (!srcWord || !onReorderWord) return;
+          e.preventDefault();
+          e.stopPropagation();
+          void handleReorderWordDrop(srcWord, word, item.category);
+        }}
+        title={canDrag ? `${baseTip}（按住可拖动排序或移入其他大类）` : baseTip}
+        onClick={triggerTagToggle}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            triggerTagToggle();
+          }
         }}
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer select-none ${
           isDragging ? 'opacity-45' : ''
+        } ${
+          isWordDropOver
+            ? 'ring-2 ring-[#C96442] dark:ring-[#D97757] border-[#C96442] dark:border-[#D97757]'
+            : ''
         } ${
           active
             ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
             : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
         }`}
       >
-        {active && <Check className="w-3 h-3 shrink-0" />}
         <span>{withHash ? `#${word}` : word}</span>
         {clicks > 0 && (
           <span
@@ -665,7 +797,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
             {clicks}
           </span>
         )}
-      </button>
+      </div>
     );
   };
 
@@ -681,17 +813,6 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              placeholder="筛选"
-              className="w-28 sm:w-36 h-8 pl-8 pr-2.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-            />
-          </div>
-
           {/* Sort segmented control */}
           <div
             className="inline-flex items-center p-0.5 h-8 rounded-lg bg-stone-200/70 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800"
@@ -840,21 +961,75 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
         >
           <span>全部</span>
           <span className={`font-mono text-[11px] tabular-nums ${activeCategory === 'all' ? 'text-white/85' : 'text-stone-400'}`}>
-            {filteredItems.length}
+            {sortedItems.length}
           </span>
         </button>
 
         {categories.map((cat) => {
           const isSelected = activeCategory === cat;
-          const isDropTarget = dragOverCategory === `tab:${cat}`;
+          const isWordDropTarget = dragOverCategory === `tab:${cat}`;
+          const isCatDropTarget = dragOverCatTarget === `tab:${cat}`;
+          const isDraggingThisCat = draggingCategory === cat;
           const count = categoryCounts.get(cat) || 0;
           return (
-            <button
+            <div
               key={cat}
-              type="button"
+              role="button"
+              tabIndex={0}
+              aria-pressed={isSelected}
+              draggable={canReorderCategories}
+              title={canReorderCategories ? `点击查看「${cat}」，按住可拖动排序` : cat}
               onClick={() => setActiveCategory(cat)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setActiveCategory(cat);
+                }
+              }}
+              onDragStart={(e) => {
+                if (!canReorderCategories) return;
+                e.stopPropagation();
+                draggingWordRef.current = null;
+                draggingCategoryRef.current = cat;
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('application/x-lexicon-category', cat);
+                if (dragRafRef.current !== null) window.cancelAnimationFrame(dragRafRef.current);
+                dragRafRef.current = window.requestAnimationFrame(() => {
+                  dragRafRef.current = null;
+                  setDraggingWord(null);
+                  setDragOverCategory(null);
+                  setDraggingCategory(cat);
+                });
+              }}
+              onDragEnd={() => {
+                if (dragRafRef.current !== null) {
+                  window.cancelAnimationFrame(dragRafRef.current);
+                  dragRafRef.current = null;
+                }
+                draggingCategoryRef.current = null;
+                setDraggingCategory(null);
+                setDragOverCatTarget(null);
+              }}
               onDragOver={(e) => {
-                if (!draggingWord || !onMoveWord) return;
+                const activeCat = draggingCategoryRef.current || draggingCategory;
+                const activeWord = draggingWordRef.current || draggingWord;
+                const hasCatType =
+                  Boolean(activeCat) ||
+                  (!activeWord && e.dataTransfer.types.includes('application/x-lexicon-category'));
+                if (hasCatType) {
+                  if (!canReorderCategories || activeCat === cat) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverCatTarget !== `tab:${cat}`) {
+                    setDragOverCatTarget(`tab:${cat}`);
+                  }
+                  return;
+                }
+                const hasWordType =
+                  Boolean(activeWord) ||
+                  e.dataTransfer.types.includes('application/x-lexicon-word') ||
+                  e.dataTransfer.types.includes('text/plain');
+                if (!hasWordType || !onMoveWord) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'move';
                 if (dragOverCategory !== `tab:${cat}`) {
@@ -863,25 +1038,45 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
               }}
               onDragLeave={() => {
                 if (dragOverCategory === `tab:${cat}`) setDragOverCategory(null);
+                if (dragOverCatTarget === `tab:${cat}`) setDragOverCatTarget(null);
               }}
-              onDrop={(e) => void handleDropToCategory(e, cat)}
-              className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                isDropTarget
-                  ? 'bg-[#C96442]/15 dark:bg-[#D97757]/20 border-[#C96442] dark:border-[#D97757] text-[#C96442] dark:text-[#D97757] ring-2 ring-[#C96442]/30'
-                  : isSelected
-                    ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
-                    : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:border-[#C96442]/50'
+              onDrop={(e) => {
+                const srcCat =
+                  draggingCategoryRef.current ||
+                  draggingCategory ||
+                  e.dataTransfer.getData('application/x-lexicon-category');
+                if (srcCat) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void handleReorderCategoryDrop(srcCat, cat);
+                  return;
+                }
+                void handleDropToCategory(e, cat);
+              }}
+              className={`group inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer select-none ${
+                isDraggingThisCat ? 'opacity-45' : ''
+              } ${
+                isCatDropTarget
+                  ? 'bg-[#C96442]/15 dark:bg-[#D97757]/20 border-[#C96442] dark:border-[#D97757] text-[#C96442] dark:text-[#D97757] ring-2 ring-[#C96442]/45'
+                  : isWordDropTarget
+                    ? 'bg-[#C96442]/15 dark:bg-[#D97757]/20 border-[#C96442] dark:border-[#D97757] text-[#C96442] dark:text-[#D97757] ring-2 ring-[#C96442]/30'
+                    : isSelected
+                      ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                      : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:border-[#C96442]/50'
               }`}
             >
+              {canReorderCategories && (
+                <GripVertical className={`w-3 h-3 -ml-0.5 shrink-0 ${isSelected && !isWordDropTarget && !isCatDropTarget ? 'opacity-65' : 'opacity-35 group-hover:opacity-75'}`} />
+              )}
               <span>{cat}</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
-                  isSelected && !isDropTarget ? 'text-white/85' : 'text-stone-400'
+                  isSelected && !isWordDropTarget && !isCatDropTarget ? 'text-white/85' : 'text-stone-400'
                 }`}
               >
                 {count}
               </span>
-            </button>
+            </div>
           );
         })}
 
@@ -942,29 +1137,28 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
 
       {/* Add new word */}
       <form onSubmit={handleAddSubmit} className="flex flex-wrap items-center gap-2">
-        <select
+        <SelectField
+          ariaLabel="添加词汇语种"
           value={addSourceLang}
-          onChange={(e) => setAddSourceLang(e.target.value as 'auto' | TranslateLangCode)}
-          className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs text-stone-700 dark:text-stone-200 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-        >
-          <option value="auto">自动识别语种</option>
-          <option value="zh">中文</option>
-          <option value="en">英文</option>
-          <option value="ja">日文</option>
-          <option value="ko">韩文</option>
-        </select>
-        <select
+          onChange={(val) => setAddSourceLang(val as 'auto' | TranslateLangCode)}
+          tone="card"
+          textSize="xs"
+          options={[
+            { value: 'auto', label: '自动识别语种' },
+            { value: 'zh', label: '中文' },
+            { value: 'en', label: '英文' },
+            { value: 'ja', label: '日文' },
+            { value: 'ko', label: '韩文' },
+          ]}
+        />
+        <SelectField
+          ariaLabel="新词汇所属大类"
           value={addCategory}
-          onChange={(e) => setAddCategory(e.target.value)}
-          aria-label="新词汇所属大类"
-          className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs text-stone-700 dark:text-stone-200 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-        >
-          {categories.map((cat) => (
-            <option key={cat} value={cat}>
-              {cat}
-            </option>
-          ))}
-        </select>
+          onChange={setAddCategory}
+          tone="card"
+          textSize="xs"
+          options={categories.map((cat) => ({ value: cat, label: cat }))}
+        />
         <input
           type="text"
           value={newWordInput}
@@ -1024,18 +1218,19 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
               修改词条：{editingTarget.originalWord}
             </div>
             <div className="flex items-center gap-2">
-              <label className="text-xs text-stone-500 dark:text-stone-400">所属大类</label>
-              <select
+              <label htmlFor="lexicon-edit-category" className="text-xs text-stone-500 dark:text-stone-400">
+                所属大类
+              </label>
+              <SelectField
+                id="lexicon-edit-category"
+                ariaLabel="所属大类"
                 value={editCategory}
-                onChange={(e) => setEditCategory(e.target.value)}
-                className="h-7 px-2 rounded-md border border-stone-200 dark:border-stone-700 bg-stone-50/70 dark:bg-[#161513] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-              >
-                {categories.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
+                onChange={setEditCategory}
+                size="sm"
+                tone="soft"
+                textSize="xs"
+                options={categories.map((cat) => ({ value: cat, label: cat }))}
+              />
             </div>
           </div>
 
@@ -1099,11 +1294,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
       )}
 
       {/* Lexicon Body */}
-      {filteredItems.length === 0 && filterText.trim() ? (
-        <div className="py-5 text-center text-xs text-stone-500 dark:text-stone-400">
-          没有匹配「{filterText}」的词条
-        </div>
-      ) : activeCategory === 'all' && !groupView ? (
+      {activeCategory === 'all' && !groupView ? (
         flatVisibleItems.length === 0 ? (
           <div className="py-5 text-center text-xs text-stone-500 dark:text-stone-400">暂无词条</div>
         ) : (
@@ -1116,6 +1307,9 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           {groupedSections.map((sec, secIdx) => {
             const totalInCategory = allItems.filter((it) => it.category === sec.category).length;
             const isSectionDrop = dragOverCategory === `sec:${sec.category}`;
+            const isSectionCatDrop = dragOverCatTarget === `sec:${sec.category}`;
+            const isDraggingThisSec = draggingCategory === sec.category;
+            const canReorderSection = canReorderCategories && activeCategory === 'all';
             const isConfirmingDel = confirmDeleteCat === sec.category;
             const isDeletingThisCat = deletingCat === sec.category;
             const fallbackLabel = sec.category !== '未分类' ? '未分类' : '其余大类';
@@ -1124,7 +1318,25 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
               <div
                 key={sec.category}
                 onDragOver={(e) => {
-                  if (!draggingWord || !onMoveWord) return;
+                  const activeCat = draggingCategoryRef.current || draggingCategory;
+                  const activeWord = draggingWordRef.current || draggingWord;
+                  const hasCatType =
+                    Boolean(activeCat) ||
+                    (!activeWord && e.dataTransfer.types.includes('application/x-lexicon-category'));
+                  if (hasCatType) {
+                    if (!canReorderSection || activeCat === sec.category) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverCatTarget !== `sec:${sec.category}`) {
+                      setDragOverCatTarget(`sec:${sec.category}`);
+                    }
+                    return;
+                  }
+                  const hasWordType =
+                    Boolean(activeWord) ||
+                    e.dataTransfer.types.includes('application/x-lexicon-word') ||
+                    e.dataTransfer.types.includes('text/plain');
+                  if (!hasWordType || !onMoveWord) return;
                   e.preventDefault();
                   e.dataTransfer.dropEffect = 'move';
                   if (dragOverCategory !== `sec:${sec.category}`) {
@@ -1135,18 +1347,66 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
                   const related = e.relatedTarget as Node | null;
                   if (related && e.currentTarget.contains(related)) return;
                   if (dragOverCategory === `sec:${sec.category}`) setDragOverCategory(null);
+                  if (dragOverCatTarget === `sec:${sec.category}`) setDragOverCatTarget(null);
                 }}
-                onDrop={(e) => void handleDropToCategory(e, sec.category)}
+                onDrop={(e) => {
+                  const srcCat =
+                    draggingCategoryRef.current ||
+                    draggingCategory ||
+                    e.dataTransfer.getData('application/x-lexicon-category');
+                  if (srcCat) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void handleReorderCategoryDrop(srcCat, sec.category);
+                    return;
+                  }
+                  void handleDropToCategory(e, sec.category);
+                }}
                 className={`${
                   secIdx > 0 ? 'border-t border-stone-200/75 dark:border-stone-800 pt-3' : ''
-                } rounded-lg transition-colors ${
-                  isSectionDrop
-                    ? 'bg-[#C96442]/10 dark:bg-[#D97757]/15 ring-1 ring-inset ring-[#C96442]/50 p-2'
+                } rounded-lg p-1.5 transition-colors ${isDraggingThisSec ? 'opacity-45' : ''} ${
+                  isSectionDrop || isSectionCatDrop
+                    ? 'bg-[#C96442]/10 dark:bg-[#D97757]/15 ring-1 ring-inset ring-[#C96442]/50'
                     : ''
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                  <div className="flex items-baseline gap-2">
+                  <div
+                    draggable={canReorderSection}
+                    title={canReorderSection ? `按住拖动以调整「${sec.category}」分组顺序` : undefined}
+                    onDragStart={(e) => {
+                      if (!canReorderSection) return;
+                      e.stopPropagation();
+                      draggingWordRef.current = null;
+                      draggingCategoryRef.current = sec.category;
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('application/x-lexicon-category', sec.category);
+                      if (dragRafRef.current !== null) window.cancelAnimationFrame(dragRafRef.current);
+                      dragRafRef.current = window.requestAnimationFrame(() => {
+                        dragRafRef.current = null;
+                        setDraggingWord(null);
+                        setDragOverCategory(null);
+                        setDraggingCategory(sec.category);
+                      });
+                    }}
+                    onDragEnd={() => {
+                      if (dragRafRef.current !== null) {
+                        window.cancelAnimationFrame(dragRafRef.current);
+                        dragRafRef.current = null;
+                      }
+                      draggingCategoryRef.current = null;
+                      setDraggingCategory(null);
+                      setDragOverCatTarget(null);
+                    }}
+                    className={`flex items-center gap-1.5 ${
+                      canReorderSection
+                        ? 'cursor-grab active:cursor-grabbing select-none rounded px-1.5 -ml-1.5 py-0.5 hover:bg-stone-200/60 dark:hover:bg-stone-800/70 transition-colors'
+                        : ''
+                    }`}
+                  >
+                    {canReorderSection && (
+                      <GripVertical className="w-3.5 h-3.5 text-stone-400 dark:text-stone-500 shrink-0" />
+                    )}
                     <span className="text-xs font-semibold text-stone-800 dark:text-stone-200">
                       {sec.category}
                     </span>
