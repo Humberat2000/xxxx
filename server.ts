@@ -52,6 +52,67 @@ const DEFAULT_GROK_MODEL = 'grok-4.5';
 const GROK_API_TIMEOUT_MS = 45000;
 const PROXY_PRECHECK_TIMEOUT_MS = 1200;
 
+const DEFAULT_AI_MODELS: string[] = [
+  'claude-fable-5',
+  'claude-fable-5-1',
+  'claude-fable-5-2',
+  'claude-opus-4-6',
+  'claude-opus-4-7',
+  'claude-opus-4-8',
+  'claude-opus-5',
+  'claude-opus-5-5',
+  'claude-sonnet-4-6',
+  'claude-sonnet-5',
+  'claude-sonnet-5-5',
+  'deepseek-v4.1-flash',
+  'deepseek-v4.1-flash-1017',
+  'gemini-4-carbon',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-image-2',
+  'gpt-image-2.5',
+  'gpt-image-2.5-flare',
+  'gpt-image-2.5-sunburst',
+  'gpt-image-2.6',
+  'gpt-image-2.6-flare',
+  'gpt-image-2.6-sunburst',
+  'grok-4.5',
+  'grok-4.6',
+  'grok-4.7',
+  'grok-imagine-image',
+  'grok-imagine-image-2.0',
+  'grok-imagine-video',
+  'grok-imagine-video-1.5',
+];
+
+interface AiApiKeyEntry {
+  id: string;
+  name: string;
+  api_base?: string;
+  api_key: string;
+  bound_models: string[];
+}
+
+interface AiApiGroupEntry {
+  id: string;
+  name: string;
+  api_base: string;
+  keys: Array<{
+    id: string;
+    name: string;
+    api_key: string;
+    bound_models: string[];
+  }>;
+}
+
 interface UserSettings {
   auth_token: string;
   proxy: string;
@@ -60,6 +121,9 @@ interface UserSettings {
   grok_api_key: string;
   grok_model: string;
   grok_use_proxy: boolean;
+  ai_models: string[];
+  ai_api_groups: AiApiGroupEntry[];
+  ai_api_keys: AiApiKeyEntry[];
 }
 
 interface RunTaskPayload {
@@ -215,7 +279,321 @@ function normalizeGrokModel(rawModel: string): string {
   return val;
 }
 
+function normalizeAiModels(rawModels: unknown, fallbackToDefault = true): string[] {
+  if (!Array.isArray(rawModels)) {
+    return fallbackToDefault ? [...DEFAULT_AI_MODELS] : [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawModels) {
+    let cleaned = '';
+    try {
+      cleaned = normalizeGrokModel(String(item || ''));
+    } catch {
+      continue;
+    }
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+function flattenAiApiGroups(groups: AiApiGroupEntry[]): AiApiKeyEntry[] {
+  const flattened: AiApiKeyEntry[] = [];
+  if (!Array.isArray(groups)) return flattened;
+  for (const g of groups) {
+    const gBase = String(g.api_base || '').trim();
+    for (const k of g.keys || []) {
+      flattened.push({
+        id: String(k.id || `key-${flattened.length + 1}`),
+        name: String(k.name || `Key ${flattened.length + 1}`),
+        api_base: gBase,
+        api_key: String(k.api_key || '').trim(),
+        bound_models: Array.isArray(k.bound_models) ? [...k.bound_models] : [],
+      });
+    }
+  }
+  return flattened;
+}
+
+function normalizeAiApiGroups(
+  rawGroups: unknown,
+  opts: {
+    existingGroups?: AiApiGroupEntry[];
+    existingKeys?: AiApiKeyEntry[];
+    legacyKeysList?: unknown;
+    legacyBase?: string;
+    legacyKey?: string;
+    legacyModel?: string;
+    strict?: boolean;
+  } = {},
+): AiApiGroupEntry[] {
+  const existingKeySecrets = new Map<string, string>();
+  if (Array.isArray(opts.existingKeys)) {
+    for (const ek of opts.existingKeys) {
+      const eid = String(ek?.id || '').trim();
+      if (eid) existingKeySecrets.set(eid, String(ek.api_key || '').trim());
+    }
+  }
+  if (Array.isArray(opts.existingGroups)) {
+    for (const eg of opts.existingGroups) {
+      for (const ek of eg?.keys || []) {
+        const eid = String(ek?.id || '').trim();
+        const sec = String(ek?.api_key || '').trim();
+        if (eid && sec) existingKeySecrets.set(eid, sec);
+      }
+    }
+  }
+
+  const seenGroupIds = new Set<string>();
+  const seenKeyIds = new Set<string>();
+  // Strict 1-to-N invariant: each model can belong to at most ONE key across all groups.
+  const seenBoundModels = new Set<string>();
+
+  const normalizeSingleKey = (rawK: Record<string, unknown>, fallbackIdx: number) => {
+    const rawKid = String(rawK.id || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 64);
+    let keyId = rawKid || `key-${fallbackIdx}`;
+    while (seenKeyIds.has(keyId)) {
+      keyId = `${keyId}-${fallbackIdx}`;
+    }
+    seenKeyIds.add(keyId);
+
+    const kName = String(rawK.name || '').trim().slice(0, 40) || `Key ${fallbackIdx}`;
+    let apiKey = '';
+    if (rawK.clear_api_key) {
+      apiKey = '';
+    } else if (typeof rawK.api_key === 'string' && rawK.api_key.trim()) {
+      apiKey = rawK.api_key.trim();
+    } else {
+      apiKey = existingKeySecrets.get(keyId) || '';
+    }
+
+    const boundModels: string[] = [];
+    if (Array.isArray(rawK.bound_models)) {
+      for (const bm of rawK.bound_models) {
+        let mClean = '';
+        try {
+          mClean = normalizeGrokModel(String(bm || ''));
+        } catch {
+          continue;
+        }
+        if (!mClean) continue;
+        const mLow = mClean.toLowerCase();
+        if (seenBoundModels.has(mLow)) continue;
+        seenBoundModels.add(mLow);
+        boundModels.push(mClean);
+      }
+    }
+
+    return {
+      id: keyId,
+      name: kName,
+      api_key: apiKey,
+      bound_models: boundModels,
+    };
+  };
+
+  const normalizedGroups: AiApiGroupEntry[] = [];
+  if (Array.isArray(rawGroups) && rawGroups.length > 0) {
+    for (let gIdx = 0; gIdx < rawGroups.length; gIdx++) {
+      const rawG = rawGroups[gIdx] as Record<string, unknown> | null;
+      if (!rawG || typeof rawG !== 'object') continue;
+      const rawGid = String(rawG.id || '')
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 64);
+      let groupId = rawGid || `group-${gIdx + 1}`;
+      while (seenGroupIds.has(groupId)) {
+        groupId = `${groupId}-${gIdx + 1}`;
+      }
+      seenGroupIds.add(groupId);
+
+      const gName = String(rawG.name || '').trim().slice(0, 40) || `API 组 ${normalizedGroups.length + 1}`;
+      const rawBase = String(rawG.api_base || '').trim();
+      let apiBase = '';
+      if (opts.strict) {
+        apiBase = normalizeGrokApiBaseSync(rawBase);
+      } else {
+        try {
+          apiBase = normalizeGrokApiBaseSync(rawBase);
+        } catch {
+          apiBase = '';
+        }
+      }
+
+      const rawKeys = Array.isArray(rawG.keys) ? rawG.keys : [];
+      const groupKeys: AiApiGroupEntry['keys'] = [];
+      for (let kIdx = 0; kIdx < rawKeys.length; kIdx++) {
+        const rawK = rawKeys[kIdx] as Record<string, unknown> | null;
+        if (rawK && typeof rawK === 'object') {
+          groupKeys.push(normalizeSingleKey(rawK, kIdx + 1));
+        }
+      }
+      if (groupKeys.length === 0) {
+        groupKeys.push(normalizeSingleKey({}, 1));
+      }
+
+      normalizedGroups.push({
+        id: groupId,
+        name: gName,
+        api_base: apiBase,
+        keys: groupKeys,
+      });
+    }
+  }
+
+  if (normalizedGroups.length === 0 && Array.isArray(opts.legacyKeysList) && opts.legacyKeysList.length > 0) {
+    const baseToIdx = new Map<string, number>();
+    for (const item of opts.legacyKeysList) {
+      const rawK = item as Record<string, unknown> | null;
+      if (!rawK || typeof rawK !== 'object') continue;
+      const rawBase = String(rawK.api_base || '').trim();
+      let apiBase = '';
+      if (opts.strict) {
+        apiBase = normalizeGrokApiBaseSync(rawBase);
+      } else {
+        try {
+          apiBase = normalizeGrokApiBaseSync(rawBase);
+        } catch {
+          apiBase = '';
+        }
+      }
+      const bKey = apiBase.toLowerCase();
+      let gIdx = baseToIdx.get(bKey);
+      if (gIdx === undefined) {
+        const gNum = normalizedGroups.length + 1;
+        let gid = `group-${gNum}`;
+        while (seenGroupIds.has(gid)) gid = `${gid}-${gNum}`;
+        seenGroupIds.add(gid);
+        gIdx = normalizedGroups.length;
+        baseToIdx.set(bKey, gIdx);
+        normalizedGroups.push({
+          id: gid,
+          name: `API 组 ${gNum}`,
+          api_base: apiBase,
+          keys: [],
+        });
+      }
+      const targetGroup = normalizedGroups[gIdx];
+      targetGroup.keys.push(normalizeSingleKey(rawK, targetGroup.keys.length + 1));
+    }
+  }
+
+  if (normalizedGroups.length === 0) {
+    let safeBase = '';
+    if (opts.legacyBase) {
+      try {
+        safeBase = normalizeGrokApiBaseSync(opts.legacyBase);
+      } catch {
+        safeBase = '';
+      }
+    }
+    let safeModel = '';
+    if (opts.legacyModel) {
+      try {
+        safeModel = normalizeGrokModel(opts.legacyModel);
+      } catch {
+        safeModel = '';
+      }
+    }
+    normalizedGroups.push({
+      id: 'group-1',
+      name: 'API 组 1',
+      api_base: safeBase,
+      keys: [
+        {
+          id: 'key-1',
+          name: 'Key 1',
+          api_key: String(opts.legacyKey || '').trim(),
+          bound_models: safeModel ? [safeModel] : [],
+        },
+      ],
+    });
+  }
+
+  return normalizedGroups;
+}
+
+function getRuntimeGroups(): AiApiGroupEntry[] {
+  if (Array.isArray(userSettings.ai_api_groups) && userSettings.ai_api_groups.length > 0) {
+    return userSettings.ai_api_groups;
+  }
+  return normalizeAiApiGroups(undefined, {
+    legacyKeysList: userSettings.ai_api_keys,
+    legacyBase: userSettings.grok_api_base,
+    legacyKey: userSettings.grok_api_key,
+    legacyModel: userSettings.grok_model,
+  });
+}
+
+function getSanitizedAiApiGroups() {
+  const groups = getRuntimeGroups();
+  const envKey = String(process.env.GROK_API_KEY || '').trim();
+  const totalKeys = groups.reduce((acc, g) => acc + (g.keys?.length || 0), 0);
+  const onlyOne = totalKeys === 1;
+  return groups.map((grp, gIdx) => ({
+    id: grp.id || `group-${gIdx + 1}`,
+    name: grp.name || `API 组 ${gIdx + 1}`,
+    api_base: grp.api_base || '',
+    keys: (grp.keys || []).map((item, kIdx) => {
+      const saved = String(item.api_key || '').trim();
+      const effective = saved || (onlyOne ? envKey : '');
+      return {
+        id: item.id || `key-${kIdx + 1}`,
+        name: item.name || `Key ${kIdx + 1}`,
+        has_api_key: Boolean(effective),
+        api_key_masked: maskSecretKey(saved || effective),
+        bound_models: Array.isArray(item.bound_models) ? item.bound_models : [],
+      };
+    }),
+  }));
+}
+
+function getSanitizedAiApiKeys() {
+  const out: Array<{
+    id: string;
+    name: string;
+    api_base: string;
+    has_api_key: boolean;
+    api_key_masked: string;
+    bound_models: string[];
+  }> = [];
+  for (const grp of getSanitizedAiApiGroups()) {
+    const gBase = grp.api_base || '';
+    for (const k of grp.keys) {
+      out.push({ ...k, api_base: gBase });
+    }
+  }
+  return out;
+}
+
+function pickPrimaryPair(groups: AiApiGroupEntry[], modelName = ''): { apiBase: string; apiKey: string } {
+  const mLow = modelName.trim().toLowerCase();
+  if (mLow) {
+    for (const grp of groups) {
+      for (const k of grp.keys || []) {
+        if ((k.bound_models || []).some((m) => m.trim().toLowerCase() === mLow)) {
+          return { apiBase: grp.api_base || '', apiKey: k.api_key || '' };
+        }
+      }
+    }
+  }
+  for (const grp of groups) {
+    for (const k of grp.keys || []) {
+      return { apiBase: grp.api_base || '', apiKey: k.api_key || '' };
+    }
+  }
+  return { apiBase: '', apiKey: '' };
+}
+
 function loadLocalUserSettings(): UserSettings {
+  const defaultGroups = normalizeAiApiGroups(undefined);
   const defaults: UserSettings = {
     auth_token: '',
     proxy: '',
@@ -224,6 +602,9 @@ function loadLocalUserSettings(): UserSettings {
     grok_api_key: '',
     grok_model: '',
     grok_use_proxy: false,
+    ai_models: [...DEFAULT_AI_MODELS],
+    ai_api_groups: defaultGroups,
+    ai_api_keys: flattenAiApiGroups(defaultGroups),
   };
   if (!IS_CLOUD_SANDBOX && fs.existsSync(SETTINGS_FILE)) {
     try {
@@ -241,14 +622,29 @@ function loadLocalUserSettings(): UserSettings {
       } catch {
         model = '';
       }
+      const legacyKey = String(parsed.grok_api_key || '').trim();
+      const aiModels = Array.isArray(parsed.ai_models)
+        ? normalizeAiModels(parsed.ai_models, false)
+        : [...DEFAULT_AI_MODELS];
+      const aiApiGroups = normalizeAiApiGroups(parsed.ai_api_groups, {
+        legacyKeysList: parsed.ai_api_keys,
+        legacyBase: apiBase,
+        legacyKey,
+        legacyModel: model,
+      });
+      const aiApiKeys = flattenAiApiGroups(aiApiGroups);
+      const primary = pickPrimaryPair(aiApiGroups, model);
       return {
         auth_token: String(parsed.auth_token || '').trim(),
         proxy: String(parsed.proxy || '').trim(),
         proxy_mode: rawMode === 'manual' ? 'manual' : 'auto',
-        grok_api_base: apiBase,
-        grok_api_key: String(parsed.grok_api_key || '').trim(),
+        grok_api_base: primary.apiBase || apiBase,
+        grok_api_key: primary.apiKey || legacyKey,
         grok_model: model,
         grok_use_proxy: Boolean(parsed.grok_use_proxy),
+        ai_models: aiModels,
+        ai_api_groups: aiApiGroups,
+        ai_api_keys: aiApiKeys,
       };
     } catch {
       // ignore malformed settings file
@@ -272,14 +668,33 @@ function saveLocalUserSettings(next: UserSettings): void {
     } catch {
       model = '';
     }
+    const aiModels = Array.isArray(next.ai_models)
+      ? normalizeAiModels(next.ai_models, false)
+      : [...DEFAULT_AI_MODELS];
+    const hasStructured = Array.isArray(next.ai_api_groups) || Array.isArray(next.ai_api_keys);
+    const aiApiGroups = normalizeAiApiGroups(next.ai_api_groups, {
+      legacyKeysList: next.ai_api_keys,
+      legacyBase: apiBase,
+      legacyKey: next.grok_api_key,
+      legacyModel: model,
+    });
+    const aiApiKeys = flattenAiApiGroups(aiApiGroups);
+    const primary = pickPrimaryPair(aiApiGroups, model);
+    const syncedBase = hasStructured ? primary.apiBase : apiBase || primary.apiBase;
+    const syncedKey = hasStructured
+      ? primary.apiKey
+      : String(next.grok_api_key || '').trim() || primary.apiKey;
     const payload: UserSettings = {
       auth_token: String(next.auth_token || '').trim(),
       proxy: String(next.proxy || '').trim(),
       proxy_mode: next.proxy_mode === 'manual' ? 'manual' : 'auto',
-      grok_api_base: apiBase,
-      grok_api_key: String(next.grok_api_key || '').trim(),
+      grok_api_base: syncedBase,
+      grok_api_key: syncedKey,
       grok_model: model,
       grok_use_proxy: Boolean(next.grok_use_proxy),
+      ai_models: aiModels,
+      ai_api_groups: aiApiGroups,
+      ai_api_keys: aiApiKeys,
     };
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(payload, null, 2), 'utf-8');
   } catch {
@@ -287,19 +702,72 @@ function saveLocalUserSettings(next: UserSettings): void {
   }
 }
 
-function getEffectiveGrokConfig() {
+function getEffectiveGrokConfig(targetModel = '') {
+  const model = String(targetModel || userSettings.grok_model || '').trim();
+  const useProxy = Boolean(userSettings.grok_use_proxy);
+  const envKey = String(process.env.GROK_API_KEY || '').trim();
+
+  const groups = getRuntimeGroups();
+  const totalKeys = groups.reduce((acc, g) => acc + (g.keys?.length || 0), 0);
+
+  let matchedGroup: AiApiGroupEntry | null = null;
+  let matchedKey: AiApiGroupEntry['keys'][number] | null = null;
+  const modelLow = model.toLowerCase();
+  if (modelLow) {
+    for (const grp of groups) {
+      for (const slot of grp.keys || []) {
+        if ((slot.bound_models || []).some((m) => m.trim().toLowerCase() === modelLow)) {
+          matchedGroup = grp;
+          matchedKey = slot;
+          break;
+        }
+      }
+      if (matchedKey) break;
+    }
+  }
+
+  let unboundMultiKey = false;
+  if (!matchedKey) {
+    if (totalKeys === 1 && groups[0]?.keys?.[0]) {
+      matchedGroup = groups[0];
+      matchedKey = groups[0].keys[0];
+    } else if (modelLow) {
+      unboundMultiKey = true;
+    }
+  }
+
+  let rawBase = String(matchedGroup?.api_base || '').trim();
+  if (!rawBase && totalKeys === 1 && !unboundMultiKey) {
+    rawBase = String(userSettings.grok_api_base || '').trim();
+  }
   let apiBase = '';
   try {
-    apiBase = normalizeGrokApiBaseSync(userSettings.grok_api_base);
+    apiBase = normalizeGrokApiBaseSync(rawBase);
   } catch {
     apiBase = '';
   }
-  const savedKey = String(userSettings.grok_api_key || '').trim();
-  const envKey = String(process.env.GROK_API_KEY || '').trim();
-  const apiKey = savedKey || envKey;
-  const model = String(userSettings.grok_model || '').trim();
-  const useProxy = Boolean(userSettings.grok_use_proxy);
-  return { apiBase, apiKey, model, useProxy };
+
+  let savedKey = String(matchedKey?.api_key || '').trim();
+  if (!savedKey && totalKeys === 1 && !unboundMultiKey) {
+    savedKey = String(userSettings.grok_api_key || '').trim() || envKey;
+  }
+  const anyKeyConfigured =
+    groups.some((grp) => (grp.keys || []).some((k) => Boolean(String(k.api_key || '').trim()))) ||
+    Boolean(String(userSettings.grok_api_key || '').trim() || envKey);
+
+  return {
+    apiBase,
+    apiKey: savedKey,
+    model,
+    useProxy,
+    groupId: matchedGroup?.id || '',
+    groupName: matchedGroup?.name || 'API 组 1',
+    keyId: matchedKey?.id || '',
+    keyName: matchedKey?.name || 'Key 1',
+    unboundMultiKey,
+    totalKeys,
+    anyKeyConfigured,
+  };
 }
 
 let userSettings: UserSettings = loadLocalUserSettings();
@@ -1093,7 +1561,7 @@ async function createServer() {
       proxy_auto_synced: proxySyncState.auto_synced,
       proxy_last_sync_at: proxySyncState.last_sync_at,
       has_token: Boolean(userSettings.auth_token),
-      has_grok_api_key: Boolean(getEffectiveGrokConfig().apiKey),
+      has_grok_api_key: Boolean(getEffectiveGrokConfig().anyKeyConfigured),
       is_windows: process.platform === 'win32',
       history_count: hist.total,
       history_path: IS_CLOUD_SANDBOX ? 'downloaded_history.txt' : hist.path,
@@ -1265,8 +1733,10 @@ async function createServer() {
       const proxyUrl = normalizeProxyUrl(rawProxy);
       const tokenVal = String(req.body?.auth_token !== undefined ? req.body.auth_token : userSettings.auth_token).trim();
       const grokCfg = getEffectiveGrokConfig();
+      const fallbackBase =
+        grokCfg.apiBase || getSanitizedAiApiGroups().find((g) => Boolean(g.api_base))?.api_base || '';
       const grokBase = await assertSafeGrokApiBase(
-        req.body?.grok_api_base !== undefined ? String(req.body.grok_api_base) : grokCfg.apiBase,
+        req.body?.grok_api_base !== undefined ? String(req.body.grok_api_base) : fallbackBase,
       );
       const grokUseProxy =
         req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : grokCfg.useProxy;
@@ -1322,6 +1792,7 @@ async function createServer() {
     const grokCfg = getEffectiveGrokConfig();
     const rawSavedKey = String(userSettings.grok_api_key || '').trim();
     const effectiveKey = grokCfg.apiKey;
+    const aiModels = Array.isArray(userSettings.ai_models) ? userSettings.ai_models : [...DEFAULT_AI_MODELS];
     res.json({
       auth_token: userSettings.auth_token,
       proxy: userSettings.proxy,
@@ -1329,8 +1800,11 @@ async function createServer() {
       grok_api_base: grokCfg.apiBase,
       grok_model: grokCfg.model,
       grok_use_proxy: grokCfg.useProxy,
-      has_grok_api_key: Boolean(effectiveKey),
+      has_grok_api_key: Boolean(grokCfg.anyKeyConfigured),
       grok_api_key_masked: maskSecretKey(rawSavedKey || effectiveKey),
+      ai_models: aiModels,
+      ai_api_groups: getSanitizedAiApiGroups(),
+      ai_api_keys: getSanitizedAiApiKeys(),
       proxy_auto_synced: proxySyncState.auto_synced,
       proxy_last_sync_at: proxySyncState.last_sync_at,
     });
@@ -1349,7 +1823,7 @@ async function createServer() {
         proxyMode = proxy && sysProbe.enabled && sysProbe.proxy === proxy ? 'auto' : 'manual';
       }
 
-      const grokApiBase = await assertSafeGrokApiBase(
+      let grokApiBase = await assertSafeGrokApiBase(
         req.body?.grok_api_base !== undefined ? String(req.body.grok_api_base) : userSettings.grok_api_base,
       );
       const grokModel = normalizeGrokModel(
@@ -1358,12 +1832,69 @@ async function createServer() {
       const grokUseProxy =
         req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : Boolean(userSettings.grok_use_proxy);
 
+      const aiModels = Array.isArray(req.body?.ai_models)
+        ? normalizeAiModels(req.body.ai_models, false)
+        : Array.isArray(userSettings.ai_models)
+          ? userSettings.ai_models
+          : [...DEFAULT_AI_MODELS];
+
+      let aiApiGroups: AiApiGroupEntry[];
       let grokApiKey = userSettings.grok_api_key;
-      if (req.body?.clear_grok_api_key) {
-        grokApiKey = '';
-      } else if (typeof req.body?.grok_api_key === 'string' && req.body.grok_api_key.trim()) {
-        grokApiKey = req.body.grok_api_key.trim();
+      if (Array.isArray(req.body?.ai_api_groups)) {
+        aiApiGroups = normalizeAiApiGroups(req.body.ai_api_groups, {
+          existingGroups: userSettings.ai_api_groups,
+          existingKeys: userSettings.ai_api_keys,
+          legacyBase: grokApiBase,
+          legacyModel: grokModel,
+          strict: true,
+        });
+        for (const grp of aiApiGroups) {
+          if (grp.api_base) {
+            grp.api_base = await assertSafeGrokApiBase(grp.api_base);
+          }
+        }
+        const primary = pickPrimaryPair(aiApiGroups, grokModel);
+        grokApiBase = primary.apiBase || grokApiBase;
+        grokApiKey = primary.apiKey;
+      } else if (Array.isArray(req.body?.ai_api_keys)) {
+        aiApiGroups = normalizeAiApiGroups(undefined, {
+          existingGroups: userSettings.ai_api_groups,
+          existingKeys: userSettings.ai_api_keys,
+          legacyKeysList: req.body.ai_api_keys,
+          legacyBase: grokApiBase,
+          legacyModel: grokModel,
+          strict: true,
+        });
+        for (const grp of aiApiGroups) {
+          if (grp.api_base) {
+            grp.api_base = await assertSafeGrokApiBase(grp.api_base);
+          }
+        }
+        const primary = pickPrimaryPair(aiApiGroups, grokModel);
+        grokApiBase = primary.apiBase || grokApiBase;
+        grokApiKey = primary.apiKey;
+      } else {
+        if (req.body?.clear_grok_api_key) {
+          grokApiKey = '';
+        } else if (typeof req.body?.grok_api_key === 'string' && req.body.grok_api_key.trim()) {
+          grokApiKey = req.body.grok_api_key.trim();
+        }
+        aiApiGroups = normalizeAiApiGroups(userSettings.ai_api_groups, {
+          existingGroups: userSettings.ai_api_groups,
+          existingKeys: userSettings.ai_api_keys,
+          legacyKeysList: userSettings.ai_api_keys,
+          legacyBase: grokApiBase,
+          legacyKey: grokApiKey,
+          legacyModel: grokModel,
+        });
+        if (aiApiGroups[0]) {
+          aiApiGroups[0].api_base = grokApiBase;
+          if (aiApiGroups[0].keys[0]) {
+            aiApiGroups[0].keys[0].api_key = grokApiKey;
+          }
+        }
       }
+      const aiApiKeys = flattenAiApiGroups(aiApiGroups);
 
       userSettings = {
         auth_token: authToken,
@@ -1373,25 +1904,33 @@ async function createServer() {
         grok_api_key: grokApiKey,
         grok_model: grokModel,
         grok_use_proxy: grokUseProxy,
+        ai_models: aiModels,
+        ai_api_groups: aiApiGroups,
+        ai_api_keys: aiApiKeys,
       };
       saveLocalUserSettings(userSettings);
+      translateCache.clear();
       if (proxyMode === 'auto') {
         autoSyncSystemProxy({ forceProbe: true });
       } else {
         proxySyncState.auto_synced = false;
       }
-      const effectiveKey = getEffectiveGrokConfig().apiKey;
+      const effectiveCfg = getEffectiveGrokConfig();
+      const effectiveKey = effectiveCfg.apiKey;
       res.json({
         ok: true,
         has_token: Boolean(userSettings.auth_token),
         has_proxy: Boolean(userSettings.proxy),
         proxy: userSettings.proxy,
         proxy_mode: userSettings.proxy_mode,
-        grok_api_base: grokApiBase,
+        grok_api_base: effectiveCfg.apiBase || grokApiBase,
         grok_model: grokModel,
         grok_use_proxy: grokUseProxy,
-        has_grok_api_key: Boolean(effectiveKey),
+        has_grok_api_key: Boolean(effectiveCfg.anyKeyConfigured),
         grok_api_key_masked: maskSecretKey(grokApiKey || effectiveKey),
+        ai_models: aiModels,
+        ai_api_groups: getSanitizedAiApiGroups(),
+        ai_api_keys: getSanitizedAiApiKeys(),
         proxy_auto_synced: proxySyncState.auto_synced,
       });
     } catch (err) {
@@ -1875,14 +2414,24 @@ async function createServer() {
     proxyUrl: string,
   ): Promise<Partial<Record<TranslateLangCode, string[]>>> {
     const cfg = getEffectiveGrokConfig();
+    const keyLabel = cfg.groupName ? `${cfg.groupName} · ${cfg.keyName}` : cfg.keyName || 'Key 1';
+    if (!cfg.model) {
+      throw new GrokApiKeyMissingError('尚未选择翻译模型名称，请先打开 X 页面「Token 与代理」为 Key 绑定模型后再试。');
+    }
+    if (cfg.unboundMultiKey) {
+      throw new GrokApiKeyMissingError(
+        `模型「${cfg.model}」尚未绑定到任何 Key 窗口，请先打开 X 页面「Token 与代理」将模型绑定到对应 Key 后再试。`,
+      );
+    }
     if (!cfg.apiBase) {
-      throw new GrokApiKeyMissingError('尚未配置翻译 API 地址，请先打开 X 页面「Token 与代理」填写 Base URL 后再试。');
+      throw new GrokApiKeyMissingError(
+        `「${keyLabel}」尚未配置 API 地址，请先打开 X 页面「Token 与代理」填写 Base URL 后再试。`,
+      );
     }
     if (!cfg.apiKey) {
-      throw new GrokApiKeyMissingError('尚未配置翻译 API Key，请先打开 X 页面「Token 与代理」填写 API Key 后再试。');
-    }
-    if (!cfg.model) {
-      throw new GrokApiKeyMissingError('尚未选择或填写翻译模型名称，请先打开 X 页面「Token 与代理」选择模型后再试。');
+      throw new GrokApiKeyMissingError(
+        `「${keyLabel}」尚未配置 API Key，请先打开 X 页面「Token 与代理」填写 API Key 后再试。`,
+      );
     }
 
     const apiBase = await assertSafeGrokApiBase(cfg.apiBase);
@@ -2439,9 +2988,28 @@ async function createServer() {
     }
 
     const grokCfg = getEffectiveGrokConfig();
+    const keyLabel = grokCfg.groupName ? `${grokCfg.groupName} · ${grokCfg.keyName}` : grokCfg.keyName || 'Key 1';
+    if (!grokCfg.model) {
+      res.status(400).json({
+        detail: '尚未选择翻译模型名称，请先打开 X 页面「Token 与代理」为 Key 绑定模型后再新增词条（已有词库检索不受影响）。',
+      });
+      return;
+    }
+    if (grokCfg.unboundMultiKey) {
+      res.status(400).json({
+        detail: `当前模型「${grokCfg.model}」尚未绑定到任何 Key 窗口，请先打开 X 页面「Token 与代理」将其绑定到对应 Key 后再新增词条。`,
+      });
+      return;
+    }
+    if (!grokCfg.apiBase) {
+      res.status(400).json({
+        detail: `「${keyLabel}」尚未配置 API 地址（Base URL），请先打开 X 页面「Token 与代理」填写后再新增词条。`,
+      });
+      return;
+    }
     if (!grokCfg.apiKey) {
       res.status(400).json({
-        detail: '尚未配置 Grok API Key，请先在右上角「设置」中填写 API Key 后再新增词条（已有词库检索不受影响）。',
+        detail: `「${keyLabel}」尚未配置 API Key，请先打开 X 页面「Token 与代理」填写后再新增词条（已有词库检索不受影响）。`,
       });
       return;
     }

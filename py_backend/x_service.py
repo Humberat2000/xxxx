@@ -337,7 +337,13 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
         proxy_url = config.normalize_proxy_url(str(raw_proxy or ""))
         token_val = str(body.get("auth_token") if "auth_token" in body else config.user_settings.get("auth_token", "")).strip()
         grok_cfg = config.get_effective_grok_config()
-        raw_grok_base = body["grok_api_base"] if "grok_api_base" in body else grok_cfg.get("api_base", "")
+        fallback_base = grok_cfg.get("api_base", "")
+        if not fallback_base:
+            for grp in config.get_sanitized_ai_api_groups():
+                if grp.get("api_base"):
+                    fallback_base = grp["api_base"]
+                    break
+        raw_grok_base = body["grok_api_base"] if "grok_api_base" in body else fallback_base
         grok_base = config.normalize_grok_api_base(str(raw_grok_base or "").strip())
         grok_use_proxy = bool(body.get("grok_use_proxy")) if "grok_use_proxy" in body else bool(grok_cfg.get("use_proxy", False))
     except Exception as exc:

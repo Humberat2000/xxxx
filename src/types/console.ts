@@ -70,6 +70,38 @@ export interface HealthData {
   telegram?: TgStatus;
 }
 
+export interface AiApiKeySlot {
+  id: string;
+  name: string;
+  api_base: string;
+  has_api_key: boolean;
+  api_key_masked: string;
+  bound_models: string[];
+}
+
+export interface AiApiKeySavePayload {
+  id: string;
+  name: string;
+  api_base?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  bound_models: string[];
+}
+
+export interface AiApiGroup {
+  id: string;
+  name: string;
+  api_base: string;
+  keys: AiApiKeySlot[];
+}
+
+export interface AiApiGroupSavePayload {
+  id: string;
+  name: string;
+  api_base: string;
+  keys: AiApiKeySavePayload[];
+}
+
 export interface SettingsData {
   auth_token: string;
   proxy: string;
@@ -79,6 +111,9 @@ export interface SettingsData {
   grok_use_proxy?: boolean;
   has_grok_api_key?: boolean;
   grok_api_key_masked?: string;
+  ai_models?: string[];
+  ai_api_keys?: AiApiKeySlot[];
+  ai_api_groups?: AiApiGroup[];
   proxy_auto_synced?: boolean;
   proxy_last_sync_at?: string;
 }

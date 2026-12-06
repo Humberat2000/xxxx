@@ -1,4 +1,8 @@
 import type {
+  AiApiGroup,
+  AiApiGroupSavePayload,
+  AiApiKeySavePayload,
+  AiApiKeySlot,
   BuiltinLexiconEntry,
   BuiltinLexiconMutationResult,
   BuiltinLexiconUpdatePayload,
@@ -107,6 +111,9 @@ export const consoleApi = {
     clear_grok_api_key?: boolean;
     grok_model?: string;
     grok_use_proxy?: boolean;
+    ai_models?: string[];
+    ai_api_keys?: AiApiKeySavePayload[];
+    ai_api_groups?: AiApiGroupSavePayload[];
   }) =>
     apiJson<{
       ok: boolean;
@@ -119,6 +126,9 @@ export const consoleApi = {
       grok_use_proxy?: boolean;
       has_grok_api_key?: boolean;
       grok_api_key_masked?: string;
+      ai_models?: string[];
+      ai_api_keys?: AiApiKeySlot[];
+      ai_api_groups?: AiApiGroup[];
     }>('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -26,6 +26,47 @@ SANDBOX_ROOT = Path("/tmp/gdl-downloads")
 DEFAULT_GROK_API_BASE = "https://fuelapi.top/v1"
 DEFAULT_GROK_MODEL = "grok-4.5"
 
+DEFAULT_AI_MODELS = [
+    "claude-fable-5",
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-opus-4-6",
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-opus-5-5",
+    "claude-sonnet-4-6",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1017",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-image-2",
+    "gpt-image-2.5",
+    "gpt-image-2.5-flare",
+    "gpt-image-2.5-sunburst",
+    "gpt-image-2.6",
+    "gpt-image-2.6-flare",
+    "gpt-image-2.6-sunburst",
+    "grok-4.5",
+    "grok-4.6",
+    "grok-4.7",
+    "grok-imagine-image",
+    "grok-imagine-image-2.0",
+    "grok-imagine-video",
+    "grok-imagine-video-1.5",
+]
+
 
 def get_runtime_root() -> Path:
     if IS_CLOUD_SANDBOX:
@@ -131,7 +172,281 @@ def normalize_grok_model(raw_model: str) -> str:
     return val
 
 
+def normalize_ai_models(raw_models: Any, fallback_to_default: bool = True) -> list:
+    if not isinstance(raw_models, list):
+        return list(DEFAULT_AI_MODELS) if fallback_to_default else []
+    seen = set()
+    out = []
+    for item in raw_models:
+        try:
+            cleaned = normalize_grok_model(str(item or ""))
+        except ValueError:
+            continue
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(cleaned)
+    return out
+
+
+def flatten_ai_api_groups(groups: list) -> list:
+    flattened = []
+    if not isinstance(groups, list):
+        return flattened
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        g_base = str(g.get("api_base") or "").strip()
+        for k in (g.get("keys") or []):
+            if not isinstance(k, dict):
+                continue
+            flattened.append({
+                "id": str(k.get("id") or f"key-{len(flattened) + 1}"),
+                "name": str(k.get("name") or f"Key {len(flattened) + 1}"),
+                "api_base": g_base,
+                "api_key": str(k.get("api_key") or "").strip(),
+                "bound_models": list(k.get("bound_models") or []),
+            })
+    return flattened
+
+
+def normalize_ai_api_groups(
+    raw_groups: Any,
+    existing_groups: Optional[list] = None,
+    existing_keys: Optional[list] = None,
+    legacy_keys_list: Any = None,
+    legacy_base: str = "",
+    legacy_key: str = "",
+    legacy_model: str = "",
+    strict: bool = False,
+) -> list:
+    existing_key_secrets: Dict[str, str] = {}
+    if isinstance(existing_keys, list):
+        for ek in existing_keys:
+            if isinstance(ek, dict):
+                eid = str(ek.get("id") or "").strip()
+                if eid:
+                    existing_key_secrets[eid] = str(ek.get("api_key") or "").strip()
+    if isinstance(existing_groups, list):
+        for eg in existing_groups:
+            if not isinstance(eg, dict):
+                continue
+            for ek in (eg.get("keys") or []):
+                if isinstance(ek, dict):
+                    eid = str(ek.get("id") or "").strip()
+                    if eid and str(ek.get("api_key") or "").strip():
+                        existing_key_secrets[eid] = str(ek.get("api_key") or "").strip()
+
+    seen_group_ids = set()
+    seen_key_ids = set()
+    # Strict 1-to-N invariant: each model can belong to at most ONE key across all groups.
+    seen_bound_models = set()
+
+    def _normalize_single_key(raw_k: dict, fallback_idx: int) -> dict:
+        raw_kid = re.sub(r"[^a-zA-Z0-9_-]", "", str(raw_k.get("id") or "").strip())[:64]
+        key_id = raw_kid or f"key-{fallback_idx}"
+        while key_id in seen_key_ids:
+            key_id = f"{key_id}-{fallback_idx}"
+        seen_key_ids.add(key_id)
+
+        k_name = str(raw_k.get("name") or "").strip()[:40] or f"Key {fallback_idx}"
+        if bool(raw_k.get("clear_api_key")):
+            api_key = ""
+        elif str(raw_k.get("api_key") or "").strip():
+            api_key = str(raw_k.get("api_key") or "").strip()
+        else:
+            api_key = existing_key_secrets.get(key_id, "")
+
+        bound_models = []
+        raw_bound = raw_k.get("bound_models")
+        if isinstance(raw_bound, list):
+            for bm in raw_bound:
+                try:
+                    m_clean = normalize_grok_model(str(bm or ""))
+                except ValueError:
+                    continue
+                if not m_clean:
+                    continue
+                m_low = m_clean.lower()
+                if m_low in seen_bound_models:
+                    continue
+                seen_bound_models.add(m_low)
+                bound_models.append(m_clean)
+
+        return {
+            "id": key_id,
+            "name": k_name,
+            "api_key": api_key,
+            "bound_models": bound_models,
+        }
+
+    normalized_groups = []
+    if isinstance(raw_groups, list) and raw_groups:
+        for g_idx, raw_g in enumerate(raw_groups):
+            if not isinstance(raw_g, dict):
+                continue
+            raw_gid = re.sub(r"[^a-zA-Z0-9_-]", "", str(raw_g.get("id") or "").strip())[:64]
+            group_id = raw_gid or f"group-{g_idx + 1}"
+            while group_id in seen_group_ids:
+                group_id = f"{group_id}-{g_idx + 1}"
+            seen_group_ids.add(group_id)
+
+            g_name = str(raw_g.get("name") or "").strip()[:40] or f"API 组 {len(normalized_groups) + 1}"
+            raw_base = str(raw_g.get("api_base") or "").strip()
+            if strict:
+                api_base = normalize_grok_api_base(raw_base)
+            else:
+                try:
+                    api_base = normalize_grok_api_base(raw_base)
+                except Exception:
+                    api_base = ""
+
+            raw_keys = raw_g.get("keys") if isinstance(raw_g.get("keys"), list) else []
+            group_keys = []
+            for k_idx, raw_k in enumerate(raw_keys):
+                if isinstance(raw_k, dict):
+                    group_keys.append(_normalize_single_key(raw_k, k_idx + 1))
+
+            if not group_keys:
+                group_keys.append(_normalize_single_key({}, 1))
+
+            normalized_groups.append({
+                "id": group_id,
+                "name": g_name,
+                "api_base": api_base,
+                "keys": group_keys,
+            })
+
+    if not normalized_groups and isinstance(legacy_keys_list, list) and legacy_keys_list:
+        base_to_idx: Dict[str, int] = {}
+        for k_idx, raw_k in enumerate(legacy_keys_list):
+            if not isinstance(raw_k, dict):
+                continue
+            raw_base = str(raw_k.get("api_base") or "").strip()
+            if strict:
+                api_base = normalize_grok_api_base(raw_base)
+            else:
+                try:
+                    api_base = normalize_grok_api_base(raw_base)
+                except Exception:
+                    api_base = ""
+            b_key = api_base.lower()
+            if b_key not in base_to_idx:
+                g_num = len(normalized_groups) + 1
+                gid = f"group-{g_num}"
+                while gid in seen_group_ids:
+                    gid = f"{gid}-{g_num}"
+                seen_group_ids.add(gid)
+                base_to_idx[b_key] = len(normalized_groups)
+                normalized_groups.append({
+                    "id": gid,
+                    "name": f"API 组 {g_num}",
+                    "api_base": api_base,
+                    "keys": [],
+                })
+            target_group = normalized_groups[base_to_idx[b_key]]
+            target_group["keys"].append(_normalize_single_key(raw_k, len(target_group["keys"]) + 1))
+
+    if not normalized_groups:
+        safe_base = ""
+        if legacy_base:
+            try:
+                safe_base = normalize_grok_api_base(legacy_base)
+            except Exception:
+                safe_base = ""
+        safe_model = ""
+        if legacy_model:
+            try:
+                safe_model = normalize_grok_model(legacy_model)
+            except Exception:
+                safe_model = ""
+        normalized_groups.append({
+            "id": "group-1",
+            "name": "API 组 1",
+            "api_base": safe_base,
+            "keys": [
+                {
+                    "id": "key-1",
+                    "name": "Key 1",
+                    "api_key": str(legacy_key or "").strip(),
+                    "bound_models": [safe_model] if safe_model else [],
+                }
+            ],
+        })
+
+    return normalized_groups
+
+
+def _get_runtime_groups() -> list:
+    groups = user_settings.get("ai_api_groups")
+    if isinstance(groups, list) and groups:
+        return groups
+    return normalize_ai_api_groups(
+        None,
+        legacy_keys_list=user_settings.get("ai_api_keys"),
+        legacy_base=str(user_settings.get("grok_api_base") or ""),
+        legacy_key=str(user_settings.get("grok_api_key") or ""),
+        legacy_model=str(user_settings.get("grok_model") or ""),
+    )
+
+
+def get_sanitized_ai_api_groups() -> list:
+    groups = _get_runtime_groups()
+    env_key = str(os.environ.get("GROK_API_KEY") or "").strip()
+    total_keys = sum(len(g.get("keys") or []) for g in groups)
+    only_one = total_keys == 1
+    out = []
+    for g_idx, grp in enumerate(groups):
+        sanitized_keys = []
+        for k_idx, item in enumerate(grp.get("keys") or []):
+            saved = str(item.get("api_key") or "").strip()
+            effective = saved or (env_key if only_one else "")
+            sanitized_keys.append({
+                "id": str(item.get("id") or f"key-{k_idx + 1}"),
+                "name": str(item.get("name") or f"Key {k_idx + 1}"),
+                "has_api_key": bool(effective),
+                "api_key_masked": mask_secret_key(saved or effective),
+                "bound_models": list(item.get("bound_models") or []),
+            })
+        out.append({
+            "id": str(grp.get("id") or f"group-{g_idx + 1}"),
+            "name": str(grp.get("name") or f"API 组 {g_idx + 1}"),
+            "api_base": str(grp.get("api_base") or ""),
+            "keys": sanitized_keys,
+        })
+    return out
+
+
+def get_sanitized_ai_api_keys() -> list:
+    out = []
+    for grp in get_sanitized_ai_api_groups():
+        g_base = grp.get("api_base") or ""
+        for k in (grp.get("keys") or []):
+            out.append({
+                **k,
+                "api_base": g_base,
+            })
+    return out
+
+
+def _pick_primary_pair(groups: list, model_name: str = "") -> Tuple[str, str]:
+    m_low = model_name.strip().lower()
+    if m_low:
+        for grp in groups:
+            for k in (grp.get("keys") or []):
+                if any(str(m or "").strip().lower() == m_low for m in (k.get("bound_models") or [])):
+                    return str(grp.get("api_base") or ""), str(k.get("api_key") or "")
+    for grp in groups:
+        for k in (grp.get("keys") or []):
+            return str(grp.get("api_base") or ""), str(k.get("api_key") or "")
+    return "", ""
+
+
 def load_user_settings() -> Dict[str, Any]:
+    default_groups = normalize_ai_api_groups(None)
     defaults: Dict[str, Any] = {
         "auth_token": "",
         "proxy": "",
@@ -140,6 +455,9 @@ def load_user_settings() -> Dict[str, Any]:
         "grok_api_key": "",
         "grok_model": "",
         "grok_use_proxy": False,
+        "ai_models": list(DEFAULT_AI_MODELS),
+        "ai_api_groups": default_groups,
+        "ai_api_keys": flatten_ai_api_groups(default_groups),
     }
     if SETTINGS_PATH.exists():
         try:
@@ -155,14 +473,33 @@ def load_user_settings() -> Dict[str, Any]:
                     model_name = normalize_grok_model(str(data.get("grok_model") or ""))
                 except Exception:
                     model_name = ""
+                legacy_key = str(data.get("grok_api_key") or "").strip()
+
+                ai_models = (
+                    normalize_ai_models(data["ai_models"], fallback_to_default=False)
+                    if "ai_models" in data and isinstance(data["ai_models"], list)
+                    else list(DEFAULT_AI_MODELS)
+                )
+                ai_api_groups = normalize_ai_api_groups(
+                    data.get("ai_api_groups"),
+                    legacy_keys_list=data.get("ai_api_keys"),
+                    legacy_base=api_base,
+                    legacy_key=legacy_key,
+                    legacy_model=model_name,
+                )
+                ai_api_keys = flatten_ai_api_groups(ai_api_groups)
+                p_base, p_key = _pick_primary_pair(ai_api_groups, model_name)
                 return {
                     "auth_token": str(data.get("auth_token") or "").strip(),
                     "proxy": str(data.get("proxy") or "").strip(),
                     "proxy_mode": proxy_mode,
-                    "grok_api_base": api_base,
-                    "grok_api_key": str(data.get("grok_api_key") or "").strip(),
+                    "grok_api_base": p_base or api_base,
+                    "grok_api_key": p_key or legacy_key,
                     "grok_model": model_name,
                     "grok_use_proxy": bool(data.get("grok_use_proxy", False)),
+                    "ai_models": ai_models,
+                    "ai_api_groups": ai_api_groups,
+                    "ai_api_keys": ai_api_keys,
                 }
         except Exception:
             pass
@@ -178,34 +515,100 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
         model_name = normalize_grok_model(str(settings.get("grok_model") or ""))
     except Exception:
         model_name = ""
+    ai_models = (
+        normalize_ai_models(settings.get("ai_models"), fallback_to_default=False)
+        if "ai_models" in settings and isinstance(settings.get("ai_models"), list)
+        else list(DEFAULT_AI_MODELS)
+    )
+    has_structured = isinstance(settings.get("ai_api_groups"), list) or isinstance(settings.get("ai_api_keys"), list)
+    ai_api_groups = normalize_ai_api_groups(
+        settings.get("ai_api_groups"),
+        legacy_keys_list=settings.get("ai_api_keys"),
+        legacy_base=api_base,
+        legacy_key=str(settings.get("grok_api_key") or "").strip(),
+        legacy_model=model_name,
+    )
+    ai_api_keys = flatten_ai_api_groups(ai_api_groups)
+    p_base, p_key = _pick_primary_pair(ai_api_groups, model_name)
+    synced_base = p_base if has_structured else (api_base or p_base)
+    synced_key = p_key if has_structured else (str(settings.get("grok_api_key") or "").strip() or p_key)
     payload = {
         "auth_token": str(settings.get("auth_token") or "").strip(),
         "proxy": str(settings.get("proxy") or "").strip(),
         "proxy_mode": "manual" if str(settings.get("proxy_mode") or "").strip().lower() == "manual" else "auto",
-        "grok_api_base": api_base,
-        "grok_api_key": str(settings.get("grok_api_key") or "").strip(),
+        "grok_api_base": synced_base,
+        "grok_api_key": synced_key,
         "grok_model": model_name,
         "grok_use_proxy": bool(settings.get("grok_use_proxy", False)),
+        "ai_models": ai_models,
+        "ai_api_groups": ai_api_groups,
+        "ai_api_keys": ai_api_keys,
     }
     SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def get_effective_grok_config() -> Dict[str, Any]:
-    raw_base = str(user_settings.get("grok_api_base") or "").strip()
+def get_effective_grok_config(target_model: str = "") -> Dict[str, Any]:
+    model = str(target_model or user_settings.get("grok_model") or "").strip()
+    use_proxy = bool(user_settings.get("grok_use_proxy", False))
+    env_key = str(os.environ.get("GROK_API_KEY") or "").strip()
+
+    groups = _get_runtime_groups()
+    total_keys = sum(len(g.get("keys") or []) for g in groups)
+
+    matched_group = None
+    matched_key = None
+    model_low = model.lower()
+    if model_low:
+        for grp in groups:
+            for slot in (grp.get("keys") or []):
+                bound = [str(m or "").strip().lower() for m in (slot.get("bound_models") or [])]
+                if model_low in bound:
+                    matched_group = grp
+                    matched_key = slot
+                    break
+            if matched_key is not None:
+                break
+
+    unbound_multi_key = False
+    if matched_key is None:
+        if total_keys == 1 and groups and (groups[0].get("keys") or []):
+            matched_group = groups[0]
+            matched_key = groups[0]["keys"][0]
+        elif model_low:
+            unbound_multi_key = True
+
+    chosen_group = matched_group or {}
+    chosen_key = matched_key or {}
+    raw_base = str(chosen_group.get("api_base") or "").strip()
+    if not raw_base and total_keys == 1 and not unbound_multi_key:
+        raw_base = str(user_settings.get("grok_api_base") or "").strip()
     try:
         api_base = normalize_grok_api_base(raw_base)
     except Exception:
         api_base = ""
-    saved_key = str(user_settings.get("grok_api_key") or "").strip()
-    env_key = str(os.environ.get("GROK_API_KEY") or "").strip()
-    api_key = saved_key or env_key
-    model = str(user_settings.get("grok_model") or "").strip()
-    use_proxy = bool(user_settings.get("grok_use_proxy", False))
+
+    saved_key = str(chosen_key.get("api_key") or "").strip()
+    if not saved_key and total_keys == 1 and not unbound_multi_key:
+        saved_key = str(user_settings.get("grok_api_key") or "").strip() or env_key
+
+    any_key_configured = any(
+        str(k.get("api_key") or "").strip()
+        for grp in groups
+        for k in (grp.get("keys") or [])
+    ) or bool(str(user_settings.get("grok_api_key") or "").strip() or env_key)
+
     return {
         "api_base": api_base,
-        "api_key": api_key,
+        "api_key": saved_key,
         "model": model,
         "use_proxy": use_proxy,
+        "group_id": str(chosen_group.get("id") or ""),
+        "group_name": str(chosen_group.get("name") or "API 组 1"),
+        "key_id": str(chosen_key.get("id") or ""),
+        "key_name": str(chosen_key.get("name") or "Key 1"),
+        "unbound_multi_key": unbound_multi_key,
+        "total_keys": total_keys,
+        "any_key_configured": any_key_configured,
     }
 
 

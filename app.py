@@ -35,6 +35,7 @@ from py_backend.tasks import task_manager
 from py_backend.tg_service import start_tg_download_task, tg_mgr
 from py_backend.translate_service import (
     add_builtin_lexicon_word,
+    clear_translate_cache,
     delete_builtin_lexicon_word,
     list_builtin_lexicon,
     translate_terms,
@@ -144,7 +145,7 @@ async def api_health():
         "proxy_auto_synced": bool(config.proxy_sync_state.get("auto_synced")),
         "proxy_last_sync_at": config.proxy_sync_state.get("last_sync_at", ""),
         "has_token": bool(config.user_settings.get("auth_token", "")),
-        "has_grok_api_key": bool(config.get_effective_grok_config().get("api_key")),
+        "has_grok_api_key": bool(config.get_effective_grok_config().get("any_key_configured")),
         "is_windows": sys.platform == "win32",
         "history_count": hist["total"],
         "history_path": hist["path"],
@@ -260,6 +261,9 @@ async def api_get_settings():
     grok_cfg = config.get_effective_grok_config()
     raw_saved_key = str(config.user_settings.get("grok_api_key") or "").strip()
     effective_key = str(grok_cfg.get("api_key") or "").strip()
+    ai_models = config.user_settings.get("ai_models")
+    if not isinstance(ai_models, list):
+        ai_models = list(config.DEFAULT_AI_MODELS)
     return {
         "auth_token": config.user_settings.get("auth_token", ""),
         "proxy": config.user_settings.get("proxy", ""),
@@ -267,8 +271,11 @@ async def api_get_settings():
         "grok_api_base": grok_cfg["api_base"],
         "grok_model": grok_cfg["model"],
         "grok_use_proxy": bool(grok_cfg["use_proxy"]),
-        "has_grok_api_key": bool(effective_key),
+        "has_grok_api_key": bool(grok_cfg.get("any_key_configured")),
         "grok_api_key_masked": config.mask_secret_key(raw_saved_key or effective_key),
+        "ai_models": ai_models,
+        "ai_api_groups": config.get_sanitized_ai_api_groups(),
+        "ai_api_keys": config.get_sanitized_ai_api_keys(),
         "proxy_auto_synced": bool(config.proxy_sync_state.get("auto_synced")),
         "proxy_last_sync_at": config.proxy_sync_state.get("last_sync_at", ""),
     }
@@ -299,12 +306,62 @@ async def api_save_settings(req: Request):
             else bool(config.user_settings.get("grok_use_proxy", False))
         )
 
-        if bool(body.get("clear_grok_api_key")):
-            grok_api_key = ""
-        elif "grok_api_key" in body and str(body.get("grok_api_key") or "").strip():
-            grok_api_key = str(body.get("grok_api_key") or "").strip()
+        if "ai_models" in body and isinstance(body.get("ai_models"), list):
+            ai_models = config.normalize_ai_models(body.get("ai_models"), fallback_to_default=False)
         else:
-            grok_api_key = str(config.user_settings.get("grok_api_key") or "").strip()
+            existing_models = config.user_settings.get("ai_models")
+            ai_models = list(existing_models) if isinstance(existing_models, list) else list(config.DEFAULT_AI_MODELS)
+
+        existing_groups = config.user_settings.get("ai_api_groups")
+        existing_keys = config.user_settings.get("ai_api_keys")
+        if "ai_api_groups" in body and isinstance(body.get("ai_api_groups"), list):
+            ai_api_groups = config.normalize_ai_api_groups(
+                body.get("ai_api_groups"),
+                existing_groups=existing_groups if isinstance(existing_groups, list) else None,
+                existing_keys=existing_keys if isinstance(existing_keys, list) else None,
+                legacy_base=grok_api_base,
+                legacy_model=grok_model,
+                strict=True,
+            )
+            ai_api_keys = config.flatten_ai_api_groups(ai_api_groups)
+            p_base, p_key = config._pick_primary_pair(ai_api_groups, grok_model)
+            grok_api_base = p_base or grok_api_base
+            grok_api_key = p_key
+        elif "ai_api_keys" in body and isinstance(body.get("ai_api_keys"), list):
+            ai_api_groups = config.normalize_ai_api_groups(
+                None,
+                existing_groups=existing_groups if isinstance(existing_groups, list) else None,
+                existing_keys=existing_keys if isinstance(existing_keys, list) else None,
+                legacy_keys_list=body.get("ai_api_keys"),
+                legacy_base=grok_api_base,
+                legacy_model=grok_model,
+                strict=True,
+            )
+            ai_api_keys = config.flatten_ai_api_groups(ai_api_groups)
+            p_base, p_key = config._pick_primary_pair(ai_api_groups, grok_model)
+            grok_api_base = p_base or grok_api_base
+            grok_api_key = p_key
+        else:
+            if bool(body.get("clear_grok_api_key")):
+                grok_api_key = ""
+            elif "grok_api_key" in body and str(body.get("grok_api_key") or "").strip():
+                grok_api_key = str(body.get("grok_api_key") or "").strip()
+            else:
+                grok_api_key = str(config.user_settings.get("grok_api_key") or "").strip()
+            ai_api_groups = config.normalize_ai_api_groups(
+                existing_groups if isinstance(existing_groups, list) else None,
+                existing_groups=existing_groups if isinstance(existing_groups, list) else None,
+                existing_keys=existing_keys if isinstance(existing_keys, list) else None,
+                legacy_keys_list=existing_keys if isinstance(existing_keys, list) else None,
+                legacy_base=grok_api_base,
+                legacy_key=grok_api_key,
+                legacy_model=grok_model,
+            )
+            if ai_api_groups:
+                ai_api_groups[0]["api_base"] = grok_api_base
+                if ai_api_groups[0].get("keys"):
+                    ai_api_groups[0]["keys"][0]["api_key"] = grok_api_key
+            ai_api_keys = config.flatten_ai_api_groups(ai_api_groups)
 
         config.user_settings["auth_token"] = auth_token
         config.user_settings["proxy"] = proxy
@@ -313,23 +370,32 @@ async def api_save_settings(req: Request):
         config.user_settings["grok_api_key"] = grok_api_key
         config.user_settings["grok_model"] = grok_model
         config.user_settings["grok_use_proxy"] = grok_use_proxy
+        config.user_settings["ai_models"] = ai_models
+        config.user_settings["ai_api_groups"] = ai_api_groups
+        config.user_settings["ai_api_keys"] = ai_api_keys
         config.save_user_settings(config.user_settings)
+        clear_translate_cache()
+
         if proxy_mode == "auto":
             config.auto_sync_system_proxy()
         else:
             config.proxy_sync_state["auto_synced"] = False
-        effective_key = str(config.get_effective_grok_config().get("api_key") or "").strip()
+        effective_cfg = config.get_effective_grok_config()
+        effective_key = str(effective_cfg.get("api_key") or "").strip()
         return {
             "ok": True,
             "has_token": bool(config.user_settings.get("auth_token")),
             "has_proxy": bool(config.user_settings.get("proxy")),
             "proxy": config.user_settings.get("proxy", ""),
             "proxy_mode": config.user_settings.get("proxy_mode", "auto"),
-            "grok_api_base": grok_api_base,
+            "grok_api_base": effective_cfg.get("api_base", grok_api_base),
             "grok_model": grok_model,
             "grok_use_proxy": grok_use_proxy,
-            "has_grok_api_key": bool(effective_key),
+            "has_grok_api_key": bool(effective_cfg.get("any_key_configured")),
             "grok_api_key_masked": config.mask_secret_key(grok_api_key or effective_key),
+            "ai_models": ai_models,
+            "ai_api_groups": config.get_sanitized_ai_api_groups(),
+            "ai_api_keys": config.get_sanitized_ai_api_keys(),
             "proxy_auto_synced": bool(config.proxy_sync_state.get("auto_synced")),
         }
     except Exception as exc:

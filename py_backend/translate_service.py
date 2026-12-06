@@ -35,6 +35,11 @@ _translate_cache: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
 
 _lexicon_lock = threading.Lock()
 
+
+def clear_translate_cache() -> None:
+    with _translate_cache_lock:
+        _translate_cache.clear()
+
 _INTERNATIONAL_ABBR_WHITELIST = {
     "ntr", "bdsm", "joi", "pov", "3p", "atm", "cosplay", "sm", "cbt", "fwb", "milf", "jav", "pawg", "jk", "s", "m",
 }
@@ -412,14 +417,20 @@ def _translate_batch_with_grok_sync(
     api_base = str(cfg.get("api_base") or "").strip().rstrip("/")
     api_key = str(cfg.get("api_key") or "").strip()
     model = str(cfg.get("model") or "").strip()
+    group_name = str(cfg.get("group_name") or "API 组 1").strip()
+    key_name = str(cfg.get("key_name") or "Key 1").strip()
+    key_label = f"{group_name} · {key_name}" if group_name else key_name
+    unbound_multi = bool(cfg.get("unbound_multi_key", False))
     use_proxy = bool(cfg.get("use_proxy", False))
 
-    if not api_base:
-        raise GrokApiKeyMissingError("尚未配置翻译 API 地址，请先打开 X 页面「Token 与代理」填写 Base URL 后再试。")
-    if not api_key:
-        raise GrokApiKeyMissingError("尚未配置翻译 API Key，请先打开 X 页面「Token 与代理」填写 API Key 后再试。")
     if not model:
-        raise GrokApiKeyMissingError("尚未选择或填写翻译模型名称，请先打开 X 页面「Token 与代理」选择模型后再试。")
+        raise GrokApiKeyMissingError("尚未选择翻译模型名称，请先打开 X 页面「Token 与代理」将模型绑定到 Key 后再试。")
+    if unbound_multi:
+        raise GrokApiKeyMissingError(f"模型「{model}」尚未绑定到任何 Key 窗口，请先打开 X 页面「Token 与代理」将模型绑定到对应 Key 后再试。")
+    if not api_base:
+        raise GrokApiKeyMissingError(f"「{key_label}」尚未配置 API 地址，请先打开 X 页面「Token 与代理」填写 Base URL 后再试。")
+    if not api_key:
+        raise GrokApiKeyMissingError(f"「{key_label}」尚未配置 API Key，请先打开 X 页面「Token 与代理」填写 API Key 后再试。")
 
     endpoint = f"{api_base}/chat/completions"
     user_prompt = f"源词: {word} | 源语言: {source_lang} | 目标语言: {', '.join(target_langs)}"
@@ -938,10 +949,30 @@ async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto")
                 }
 
     grok_cfg = get_effective_grok_config()
+    key_label = (
+        f"{grok_cfg.get('group_name')} · {grok_cfg.get('key_name')}"
+        if grok_cfg.get("group_name")
+        else (grok_cfg.get("key_name") or "Key 1")
+    )
+    if not grok_cfg.get("model"):
+        raise HTTPException(
+            status_code=400,
+            detail="尚未选择翻译模型名称，请先打开 X 页面「Token 与代理」为 Key 绑定模型后再新增词条（已有词库检索不受影响）。",
+        )
+    if grok_cfg.get("unbound_multi_key"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"当前模型「{grok_cfg['model']}」尚未绑定到任何 Key 窗口，请先打开 X 页面「Token 与代理」将其绑定到对应 Key 后再新增词条。",
+        )
+    if not grok_cfg.get("api_base"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"「{key_label}」尚未配置 API 地址（Base URL），请先打开 X 页面「Token 与代理」填写后再新增词条。",
+        )
     if not grok_cfg.get("api_key"):
         raise HTTPException(
             status_code=400,
-            detail="尚未配置 Grok API Key，请先在右上角「设置」中填写 API Key 后再新增词条（已有词库检索不受影响）。",
+            detail=f"「{key_label}」尚未配置 API Key，请先打开 X 页面「Token 与代理」填写后再新增词条（已有词库检索不受影响）。",
         )
 
     new_entry: Dict[str, List[str]] = {"zh": [], "en": [], "ja": [], "ko": []}
