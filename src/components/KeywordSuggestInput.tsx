@@ -45,7 +45,6 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
     const q = activeFrag.cleanQuery.toLowerCase();
     if (!q) return [];
 
-    // Exclude words already completed elsewhere in the input
     const beforeFrag = value.slice(0, activeFrag.start);
     const afterFrag = value.slice(activeFrag.end);
     const existingKeys = new Set(
@@ -84,7 +83,7 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
   };
 
   return (
-    <div className="relative flex-1 min-w-[180px]">
+    <div className="relative flex-1 min-w-[200px]">
       <input
         ref={inputRef}
         id={id}
@@ -143,15 +142,13 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
       {showDropdown && (
         <div
           role="listbox"
-          className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-2 space-y-1.5"
+          className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] shadow-xl p-3 space-y-2"
         >
-          <div className="flex items-center justify-between px-1 text-[11px] text-slate-500 dark:text-slate-400">
-            <span>
-              匹配词库（点击添加默认带 <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">#</span> 号）
-            </span>
-            <span>共 {suggestions.length} 个</span>
+          <div className="flex items-center justify-between px-1 text-xs text-stone-500 dark:text-stone-400">
+            <span>匹配词库</span>
+            <span className="tabular-nums">{suggestions.length} 项</span>
           </div>
-          <div className="max-h-52 overflow-y-auto flex flex-wrap gap-1.5">
+          <div className="ui-scroll max-h-52 overflow-y-auto flex flex-wrap gap-1.5">
             {suggestions.map((word, idx) => {
               const highlighted = idx === highlightIdx;
               return (
@@ -164,13 +161,13 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
                     e.preventDefault();
                     handlePickWord(word);
                   }}
-                  className={`inline-flex items-center gap-0.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-0.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
                     highlighted
-                      ? 'bg-indigo-600 border-indigo-600 text-white'
-                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:border-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300'
+                      ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                      : 'bg-stone-50 dark:bg-stone-900 border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-100 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
                   }`}
                 >
-                  <Hash className="w-3 h-3 opacity-75 shrink-0" />
+                  <Hash className="w-3 h-3 opacity-60 shrink-0" />
                   <span>{word}</span>
                 </button>
               );

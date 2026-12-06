@@ -111,6 +111,7 @@ export const consoleApi = {
     clear_grok_api_key?: boolean;
     grok_model?: string;
     grok_use_proxy?: boolean;
+    grok_system_prompt?: string;
     ai_models?: string[];
     ai_api_keys?: AiApiKeySavePayload[];
     ai_api_groups?: AiApiGroupSavePayload[];
@@ -124,6 +125,9 @@ export const consoleApi = {
       grok_api_base?: string;
       grok_model?: string;
       grok_use_proxy?: boolean;
+      grok_system_prompt?: string;
+      default_grok_system_prompt?: string;
+      grok_system_prompt_customized?: boolean;
       has_grok_api_key?: boolean;
       grok_api_key_masked?: string;
       ai_models?: string[];
@@ -197,14 +201,19 @@ export const consoleApi = {
       ok: boolean;
       entries: BuiltinLexiconEntry[];
       zhWords: string[];
+      categories?: string[];
       totalEntries: number;
       totalZhWords: number;
     }>('/api/lexicon/builtin'),
-  addBuiltinLexiconWord: (word: string, sourceLang: 'auto' | TranslateLangCode = 'auto') =>
+  addBuiltinLexiconWord: (
+    word: string,
+    sourceLang: 'auto' | TranslateLangCode = 'auto',
+    category?: string,
+  ) =>
     apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/add', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ word, sourceLang }),
+      body: JSON.stringify({ word, sourceLang, category }),
     }),
   updateBuiltinLexiconEntry: (payload: BuiltinLexiconUpdatePayload) =>
     apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/update', {
@@ -217,6 +226,30 @@ export const consoleApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ word }),
+    }),
+  recordBuiltinLexiconClick: (word: string) =>
+    apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/click', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ word }),
+    }),
+  moveBuiltinLexiconWord: (word: string, category: string) =>
+    apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ word, category }),
+    }),
+  addBuiltinLexiconCategory: (name: string) =>
+    apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/categories/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  deleteBuiltinLexiconCategory: (name: string) =>
+    apiJson<BuiltinLexiconMutationResult>('/api/lexicon/builtin/categories/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
     }),
   setXBrowserMode: (mode: 'split_windows' | 'dual_tabs') =>
     apiJson('/api/x-browser/mode', {

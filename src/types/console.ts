@@ -109,6 +109,9 @@ export interface SettingsData {
   grok_api_base?: string;
   grok_model?: string;
   grok_use_proxy?: boolean;
+  grok_system_prompt?: string;
+  default_grok_system_prompt?: string;
+  grok_system_prompt_customized?: boolean;
   has_grok_api_key?: boolean;
   grok_api_key_masked?: string;
   ai_models?: string[];
@@ -148,13 +151,20 @@ export interface BuiltinLexiconEntry {
   en: string[];
   ja: string[];
   ko: string[];
+  category?: string;
+  clicks?: number;
 }
 
 export interface BuiltinLexiconMutationResult {
   ok: boolean;
   existed?: boolean;
   removed?: number;
-  word: string;
+  word?: string;
+  clicks?: number;
+  category?: string;
+  name?: string;
+  deleted?: string;
+  fallbackCategory?: string;
   sourceLang?: TranslateLangCode;
   displayZh?: string;
   entryIndex?: number;
@@ -162,6 +172,7 @@ export interface BuiltinLexiconMutationResult {
   warnings?: string[];
   entries: BuiltinLexiconEntry[];
   zhWords: string[];
+  categories?: string[];
 }
 
 export interface BuiltinLexiconUpdatePayload {
@@ -171,6 +182,7 @@ export interface BuiltinLexiconUpdatePayload {
   en: string[];
   ja: string[];
   ko: string[];
+  category?: string;
 }
 
 export interface TranslateTermState {

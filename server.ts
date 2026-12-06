@@ -113,6 +113,31 @@ interface AiApiGroupEntry {
   }>;
 }
 
+const DEFAULT_GROK_SYSTEM_PROMPT = `你是一个多语言社交平台内容识别与标签词库维护助手，仅用于构建 X 跨语言检索同义词表。
+
+【输出格式死规定】
+1. 必须只输出一个合法的纯 JSON 对象，严禁输出 Markdown 代码块、严禁输出任何解释文字。
+2. 严禁在标签中添加任何括号、缩写注释、平假名注音或罗马音。
+3. 只输出目标语言的 key（从 zh、en、ja、ko 中排除源语言，共 3 个 key）。
+4. 每个数组放 1~4 个词，按 X 平台搜索热度从高到低排列；若包含 zh，zh 数组固定只保留 1 个最常用的中文词。
+
+【选词规则】
+1. 必须输出 X 成人/亚文化圈用户发推时真正使用的短标签或黑话，严禁输出医学/词典书面语。
+2. 英文优先使用完整常见短语，避开容易与日常/IT/商业撞车的 2~3 位冷门字母缩写（仅 NTR、BDSM、JOI、POV、3P、ATM 这类公认无歧义词除外）。
+3. 若源词是英文驼峰或粘连词（如 FootWorship），先拆解理解后再翻译。
+4. 严禁机械字面直译（如 black silk、original flavor），避开日常电商/新闻噪音词和纯男同向高频词；原味与鞋袜类词条以袜子和鞋子表达优先。
+5. 不要照抄原词作为译文（公认国际缩写除外）。
+
+【参考示例】
+示例1输入：源词: 黑丝 | 源语言: zh | 目标语言: en, ja, ko
+示例1输出：{"en": ["black pantyhose", "black tights", "black nylons"], "ja": ["黒スト", "黒ストッキング", "黒タイツ"], "ko": ["검스", "검정 스타킹"]}
+
+示例2输入：源词: FootWorship | 源语言: en | 目标语言: zh, ja, ko
+示例2输出：{"zh": ["舔脚"], "ja": ["足舐め"], "ko": ["발핥기", "발 핥기"]}
+
+示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
+示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}`;
+
 interface UserSettings {
   auth_token: string;
   proxy: string;
@@ -121,6 +146,7 @@ interface UserSettings {
   grok_api_key: string;
   grok_model: string;
   grok_use_proxy: boolean;
+  grok_system_prompt: string;
   ai_models: string[];
   ai_api_groups: AiApiGroupEntry[];
   ai_api_keys: AiApiKeyEntry[];
@@ -275,6 +301,15 @@ function normalizeGrokModel(rawModel: string): string {
   if (!val) return '';
   if (/\s/.test(val) || val.length > 120) {
     throw new Error('模型名称格式无效');
+  }
+  return val;
+}
+
+function normalizeGrokSystemPrompt(rawPrompt: unknown): string {
+  const val = String(rawPrompt || '').replace(/\r\n/g, '\n').trim();
+  if (!val || val === DEFAULT_GROK_SYSTEM_PROMPT.trim()) return '';
+  if (val.length > 12000) {
+    throw new Error('翻译系统提示词长度不能超过 12000 字符');
   }
   return val;
 }
@@ -602,6 +637,7 @@ function loadLocalUserSettings(): UserSettings {
     grok_api_key: '',
     grok_model: '',
     grok_use_proxy: false,
+    grok_system_prompt: '',
     ai_models: [...DEFAULT_AI_MODELS],
     ai_api_groups: defaultGroups,
     ai_api_keys: flattenAiApiGroups(defaultGroups),
@@ -621,6 +657,12 @@ function loadLocalUserSettings(): UserSettings {
         model = normalizeGrokModel(String(parsed.grok_model || ''));
       } catch {
         model = '';
+      }
+      let systemPrompt = '';
+      try {
+        systemPrompt = normalizeGrokSystemPrompt(parsed.grok_system_prompt || '');
+      } catch {
+        systemPrompt = '';
       }
       const legacyKey = String(parsed.grok_api_key || '').trim();
       const aiModels = Array.isArray(parsed.ai_models)
@@ -642,6 +684,7 @@ function loadLocalUserSettings(): UserSettings {
         grok_api_key: primary.apiKey || legacyKey,
         grok_model: model,
         grok_use_proxy: Boolean(parsed.grok_use_proxy),
+        grok_system_prompt: systemPrompt,
         ai_models: aiModels,
         ai_api_groups: aiApiGroups,
         ai_api_keys: aiApiKeys,
@@ -668,6 +711,12 @@ function saveLocalUserSettings(next: UserSettings): void {
     } catch {
       model = '';
     }
+    let systemPrompt = '';
+    try {
+      systemPrompt = normalizeGrokSystemPrompt(next.grok_system_prompt);
+    } catch {
+      systemPrompt = '';
+    }
     const aiModels = Array.isArray(next.ai_models)
       ? normalizeAiModels(next.ai_models, false)
       : [...DEFAULT_AI_MODELS];
@@ -692,6 +741,7 @@ function saveLocalUserSettings(next: UserSettings): void {
       grok_api_key: syncedKey,
       grok_model: model,
       grok_use_proxy: Boolean(next.grok_use_proxy),
+      grok_system_prompt: systemPrompt,
       ai_models: aiModels,
       ai_api_groups: aiApiGroups,
       ai_api_keys: aiApiKeys,
@@ -755,11 +805,14 @@ function getEffectiveGrokConfig(targetModel = '') {
     groups.some((grp) => (grp.keys || []).some((k) => Boolean(String(k.api_key || '').trim()))) ||
     Boolean(String(userSettings.grok_api_key || '').trim() || envKey);
 
+  const systemPrompt = String(userSettings.grok_system_prompt || '').trim() || DEFAULT_GROK_SYSTEM_PROMPT;
+
   return {
     apiBase,
     apiKey: savedKey,
     model,
     useProxy,
+    systemPrompt,
     groupId: matchedGroup?.id || '',
     groupName: matchedGroup?.name || 'API 组 1',
     keyId: matchedKey?.id || '',
@@ -1069,7 +1122,7 @@ function resolveTargetUrls(payload: RunTaskPayload): string[] {
   }
   const cleaned = (payload.urls || []).map((u) => u.trim()).filter(Boolean);
   if (cleaned.length === 0) {
-    throw new Error('请至少粘贴一条 X / Twitter 链接');
+    throw new Error('请至少粘贴一条 X 链接');
   }
   return cleaned.map((raw) => validateXUrl(raw));
 }
@@ -1793,6 +1846,7 @@ async function createServer() {
     const rawSavedKey = String(userSettings.grok_api_key || '').trim();
     const effectiveKey = grokCfg.apiKey;
     const aiModels = Array.isArray(userSettings.ai_models) ? userSettings.ai_models : [...DEFAULT_AI_MODELS];
+    const customPrompt = String(userSettings.grok_system_prompt || '').trim();
     res.json({
       auth_token: userSettings.auth_token,
       proxy: userSettings.proxy,
@@ -1800,6 +1854,9 @@ async function createServer() {
       grok_api_base: grokCfg.apiBase,
       grok_model: grokCfg.model,
       grok_use_proxy: grokCfg.useProxy,
+      grok_system_prompt: customPrompt || DEFAULT_GROK_SYSTEM_PROMPT,
+      default_grok_system_prompt: DEFAULT_GROK_SYSTEM_PROMPT,
+      grok_system_prompt_customized: Boolean(customPrompt),
       has_grok_api_key: Boolean(grokCfg.anyKeyConfigured),
       grok_api_key_masked: maskSecretKey(rawSavedKey || effectiveKey),
       ai_models: aiModels,
@@ -1831,6 +1888,10 @@ async function createServer() {
       );
       const grokUseProxy =
         req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : Boolean(userSettings.grok_use_proxy);
+      const grokSystemPrompt =
+        req.body?.grok_system_prompt !== undefined
+          ? normalizeGrokSystemPrompt(req.body.grok_system_prompt)
+          : String(userSettings.grok_system_prompt || '').trim();
 
       const aiModels = Array.isArray(req.body?.ai_models)
         ? normalizeAiModels(req.body.ai_models, false)
@@ -1904,6 +1965,7 @@ async function createServer() {
         grok_api_key: grokApiKey,
         grok_model: grokModel,
         grok_use_proxy: grokUseProxy,
+        grok_system_prompt: grokSystemPrompt,
         ai_models: aiModels,
         ai_api_groups: aiApiGroups,
         ai_api_keys: aiApiKeys,
@@ -1926,6 +1988,9 @@ async function createServer() {
         grok_api_base: effectiveCfg.apiBase || grokApiBase,
         grok_model: grokModel,
         grok_use_proxy: grokUseProxy,
+        grok_system_prompt: grokSystemPrompt || DEFAULT_GROK_SYSTEM_PROMPT,
+        default_grok_system_prompt: DEFAULT_GROK_SYSTEM_PROMPT,
+        grok_system_prompt_customized: Boolean(grokSystemPrompt),
         has_grok_api_key: Boolean(effectiveCfg.anyKeyConfigured),
         grok_api_key_masked: maskSecretKey(grokApiKey || effectiveKey),
         ai_models: aiModels,
@@ -1967,30 +2032,7 @@ async function createServer() {
     'ntr', 'bdsm', 'joi', 'pov', '3p', 'atm', 'cosplay', 'sm', 'cbt', 'fwb', 'milf', 'jav', 'pawg', 'jk', 's', 'm',
   ]);
 
-  const GROK_SYSTEM_PROMPT = `你是一个多语言社交平台内容识别与标签词库维护助手，仅用于构建 X (Twitter) 跨语言检索同义词表。
-
-【输出格式死规定】
-1. 必须只输出一个合法的纯 JSON 对象，严禁输出 Markdown 代码块、严禁输出任何解释文字。
-2. 严禁在标签中添加任何括号、缩写注释、平假名注音或罗马音。
-3. 只输出目标语言的 key（从 zh、en、ja、ko 中排除源语言，共 3 个 key）。
-4. 每个数组放 1~4 个词，按 X 平台搜索热度从高到低排列；若包含 zh，zh 数组固定只保留 1 个最常用的中文词。
-
-【选词规则】
-1. 必须输出 X (Twitter) 成人/亚文化圈用户发推时真正使用的短标签或黑话，严禁输出医学/词典书面语。
-2. 英文优先使用完整常见短语，避开容易与日常/IT/商业撞车的 2~3 位冷门字母缩写（仅 NTR、BDSM、JOI、POV、3P、ATM 这类公认无歧义词除外）。
-3. 若源词是英文驼峰或粘连词（如 FootWorship），先拆解理解后再翻译。
-4. 严禁机械字面直译（如 black silk、original flavor），避开日常电商/新闻噪音词和纯男同向高频词；原味与鞋袜类词条以袜子和鞋子表达优先。
-5. 不要照抄原词作为译文（公认国际缩写除外）。
-
-【参考示例】
-示例1输入：源词: 黑丝 | 源语言: zh | 目标语言: en, ja, ko
-示例1输出：{"en": ["black pantyhose", "black tights", "black nylons"], "ja": ["黒スト", "黒ストッキング", "黒タイツ"], "ko": ["검스", "검정 스타킹"]}
-
-示例2输入：源词: FootWorship | 源语言: en | 目标语言: zh, ja, ko
-示例2输出：{"zh": ["舔脚"], "ja": ["足舐め"], "ko": ["발핥기", "발 핥기"]}
-
-示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
-示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}`;
+  const GROK_SYSTEM_PROMPT = DEFAULT_GROK_SYSTEM_PROMPT;
 
   class GrokApiKeyMissingError extends Error {}
   class GrokTimeoutError extends Error {}
@@ -2009,10 +2051,74 @@ async function createServer() {
     en: string[];
     ja: string[];
     ko: string[];
+    category?: string;
+    clicks?: number;
   }
+
+  const DEFAULT_LEXICON_CATEGORIES = [
+    '丝袜鞋履',
+    '足控原味',
+    '制服穿搭',
+    '主奴调教',
+    '人物角色',
+    '特征玩法',
+  ];
 
   function getLexiconFilePath(): string {
     return path.join(__dirname, 'translation_lexicon.json');
+  }
+
+  function getLexiconCategoriesFilePath(): string {
+    return path.join(__dirname, 'lexicon_categories.json');
+  }
+
+  function loadLexiconCategories(entries: LexiconEntry[]): string[] {
+    let list: string[] = [];
+    const catPath = getLexiconCategoriesFilePath();
+    try {
+      if (fs.existsSync(catPath)) {
+        const parsed = JSON.parse(fs.readFileSync(catPath, 'utf-8'));
+        if (Array.isArray(parsed)) {
+          list = parsed.map((x) => String(x || '').trim()).filter(Boolean);
+        }
+      }
+    } catch {
+      list = [];
+    }
+    if (list.length === 0) {
+      list = [...DEFAULT_LEXICON_CATEGORIES];
+    }
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const c of list) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        out.push(c);
+      }
+    }
+    for (const entry of entries) {
+      const cat = String(entry.category || '').trim();
+      if (cat && !seen.has(cat)) {
+        seen.add(cat);
+        out.push(cat);
+      }
+    }
+    return out;
+  }
+
+  function saveLexiconCategories(categories: string[]): string[] {
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const raw of categories) {
+      const c = String(raw || '').trim();
+      if (c && !seen.has(c)) {
+        seen.add(c);
+        cleaned.push(c);
+      }
+    }
+    const catPath = getLexiconCategoriesFilePath();
+    fs.writeFileSync(catPath, `${JSON.stringify(cleaned, null, 2)}\n`, 'utf-8');
+    return cleaned;
   }
 
   function getBuiltinZhWords(entries: LexiconEntry[]): string[] {
@@ -2034,6 +2140,7 @@ async function createServer() {
 
   function loadTranslationLexicon(): {
     entries: LexiconEntry[];
+    categories: string[];
     exactByLang: Map<string, LexiconEntry>;
     exactAny: Map<string, LexiconEntry>;
   } {
@@ -2045,7 +2152,25 @@ async function createServer() {
       if (fs.existsSync(lexPath)) {
         const parsed = JSON.parse(fs.readFileSync(lexPath, 'utf-8'));
         if (Array.isArray(parsed)) {
-          entries = parsed.filter((x) => x && typeof x === 'object') as LexiconEntry[];
+          entries = parsed
+            .filter((x) => x && typeof x === 'object')
+            .map((x) => {
+              const rawObj = x as Record<string, unknown>;
+              const cat = String(rawObj.category || '').trim() || '未分类';
+              const rawClicks = rawObj.clicks;
+              const clicks =
+                typeof rawClicks === 'number' && Number.isFinite(rawClicks) && rawClicks >= 0
+                  ? Math.floor(rawClicks)
+                  : 0;
+              return {
+                zh: Array.isArray(rawObj.zh) ? rawObj.zh.map((t) => String(t)) : [],
+                en: Array.isArray(rawObj.en) ? rawObj.en.map((t) => String(t)) : [],
+                ja: Array.isArray(rawObj.ja) ? rawObj.ja.map((t) => String(t)) : [],
+                ko: Array.isArray(rawObj.ko) ? rawObj.ko.map((t) => String(t)) : [],
+                category: cat,
+                clicks,
+              };
+            });
         }
       }
     } catch {
@@ -2069,7 +2194,8 @@ async function createServer() {
         }
       }
     }
-    return { entries, exactByLang, exactAny };
+    const categories = loadLexiconCategories(entries);
+    return { entries, categories, exactByLang, exactAny };
   }
 
   let LEXICON = loadTranslationLexicon();
@@ -2438,12 +2564,13 @@ async function createServer() {
     const endpoint = `${apiBase}/chat/completions`;
     const userPrompt = `源词: ${word} | 源语言: ${sourceLang} | 目标语言: ${targetLangs.join(', ')}`;
 
+    const systemPrompt = String(cfg.systemPrompt || '').trim() || GROK_SYSTEM_PROMPT;
     const basePayload: Record<string, unknown> = {
       model: cfg.model,
       temperature: 0.2,
       response_format: { type: 'json_object' },
       messages: [
-        { role: 'system', content: GROK_SYSTEM_PROMPT },
+        { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ],
     };
@@ -2928,6 +3055,7 @@ async function createServer() {
       ok: true,
       entries: current.entries,
       zhWords,
+      categories: current.categories,
       totalEntries: current.entries.length,
       totalZhWords: zhWords.length,
     });
@@ -2960,6 +3088,7 @@ async function createServer() {
     const srcLang: TranslateLangCode = explicitSource
       ? (reqLangRaw as TranslateLangCode)
       : detectTextLanguage(rawWord);
+    const reqCategory = String(req.body?.category || '').trim();
 
     autoSyncSystemProxy();
     const current = reloadTranslationLexicon();
@@ -2983,6 +3112,7 @@ async function createServer() {
         warnings: [],
         entries: current.entries,
         zhWords,
+        categories: current.categories,
       });
       return;
     }
@@ -3014,7 +3144,17 @@ async function createServer() {
       return;
     }
 
-    const newEntry: LexiconEntry = { zh: [], en: [], ja: [], ko: [] };
+    const latestBeforeWrite = reloadTranslationLexicon();
+    const targetCategory =
+      reqCategory || latestBeforeWrite.categories[0] || '未分类';
+    const newEntry: LexiconEntry = {
+      zh: [],
+      en: [],
+      ja: [],
+      ko: [],
+      category: targetCategory,
+      clicks: 0,
+    };
     newEntry[srcLang] = [rawWord];
 
     const otherLangs = TRANSLATE_LANG_ORDER.filter((l) => l !== srcLang);
@@ -3038,7 +3178,11 @@ async function createServer() {
       warnings.push('中文未自动译出，已暂用原词展示，可点击「修改词条」调整中文写法');
     }
 
-    const nextEntries = [...current.entries, newEntry];
+    const latestForSave = reloadTranslationLexicon();
+    if (!latestForSave.categories.includes(targetCategory)) {
+      saveLexiconCategories([...latestForSave.categories, targetCategory]);
+    }
+    const nextEntries = [...latestForSave.entries, newEntry];
     saveTranslationLexicon(nextEntries);
     translateCache.clear();
     const zhWords = getBuiltinZhWords(LEXICON.entries);
@@ -3053,6 +3197,7 @@ async function createServer() {
       warnings,
       entries: LEXICON.entries,
       zhWords,
+      categories: LEXICON.categories,
     });
   });
 
@@ -3064,14 +3209,13 @@ async function createServer() {
       en?: unknown;
       ja?: unknown;
       ko?: unknown;
+      category?: unknown;
     };
-    const nextEntry: LexiconEntry = {
-      zh: normalizeLexiconTermList(body.zh),
-      en: normalizeLexiconTermList(body.en),
-      ja: normalizeLexiconTermList(body.ja),
-      ko: normalizeLexiconTermList(body.ko),
-    };
-    if (nextEntry.zh.length === 0) {
+    const zhList = normalizeLexiconTermList(body.zh);
+    const enList = normalizeLexiconTermList(body.en);
+    const jaList = normalizeLexiconTermList(body.ja);
+    const koList = normalizeLexiconTermList(body.ko);
+    if (zhList.length === 0) {
       res.status(400).json({ detail: '中文写法至少需要保留一个词汇，以便在词库中展示' });
       return;
     }
@@ -3104,6 +3248,21 @@ async function createServer() {
       return;
     }
 
+    const prevEntry = current.entries[targetIdx];
+    const reqCategory = String(body.category || '').trim();
+    const nextCategory = reqCategory || String(prevEntry.category || '').trim() || '未分类';
+    if (!current.categories.includes(nextCategory)) {
+      saveLexiconCategories([...current.categories, nextCategory]);
+    }
+    const nextEntry: LexiconEntry = {
+      zh: zhList,
+      en: enList,
+      ja: jaList,
+      ko: koList,
+      category: nextCategory,
+      clicks: typeof prevEntry.clicks === 'number' ? prevEntry.clicks : 0,
+    };
+
     const nextEntries = current.entries.map((entry, idx) => (idx === targetIdx ? nextEntry : entry));
     saveTranslationLexicon(nextEntries);
     translateCache.clear();
@@ -3116,6 +3275,7 @@ async function createServer() {
       entry: nextEntry,
       entries: LEXICON.entries,
       zhWords,
+      categories: LEXICON.categories,
     });
   });
 
@@ -3146,6 +3306,8 @@ async function createServer() {
         en: Array.isArray(entry.en) ? entry.en : [],
         ja: Array.isArray(entry.ja) ? entry.ja : [],
         ko: Array.isArray(entry.ko) ? entry.ko : [],
+        category: String(entry.category || '').trim() || '未分类',
+        clicks: typeof entry.clicks === 'number' ? entry.clicks : 0,
       });
     }
 
@@ -3158,6 +3320,146 @@ async function createServer() {
       ok: true,
       removed,
       word: rawWord,
+      entries: LEXICON.entries,
+      zhWords,
+      categories: LEXICON.categories,
+    });
+  });
+
+  app.post('/api/lexicon/builtin/click', (req: Request, res: Response) => {
+    const rawWord = String(req.body?.word || '').trim().replace(/^#+/, '').trim();
+    if (!rawWord) {
+      res.status(400).json({ detail: '请指定词汇' });
+      return;
+    }
+    const targetLower = rawWord.toLowerCase();
+    const current = reloadTranslationLexicon();
+    let updatedClicks = 0;
+    let changed = false;
+    const nextEntries = current.entries.map((entry) => {
+      const match = (Array.isArray(entry.zh) ? entry.zh : []).some(
+        (w) => String(w || '').trim().replace(/^#+/, '').trim().toLowerCase() === targetLower,
+      );
+      if (!match) return entry;
+      changed = true;
+      updatedClicks = (typeof entry.clicks === 'number' ? entry.clicks : 0) + 1;
+      return { ...entry, clicks: updatedClicks };
+    });
+    if (changed) {
+      saveTranslationLexicon(nextEntries);
+    }
+    const zhWords = getBuiltinZhWords(LEXICON.entries);
+    res.json({
+      ok: true,
+      word: rawWord,
+      clicks: updatedClicks,
+      entries: LEXICON.entries,
+      zhWords,
+      categories: LEXICON.categories,
+    });
+  });
+
+  app.post('/api/lexicon/builtin/move', (req: Request, res: Response) => {
+    const rawWord = String(req.body?.word || '').trim().replace(/^#+/, '').trim();
+    const targetCategory = String(req.body?.category || '').trim();
+    if (!rawWord || !targetCategory) {
+      res.status(400).json({ detail: '请指定词汇和目标大类' });
+      return;
+    }
+    const targetLower = rawWord.toLowerCase();
+    const current = reloadTranslationLexicon();
+    let found = false;
+    const nextEntries = current.entries.map((entry) => {
+      const match = (Array.isArray(entry.zh) ? entry.zh : []).some(
+        (w) => String(w || '').trim().replace(/^#+/, '').trim().toLowerCase() === targetLower,
+      );
+      if (!match) return entry;
+      found = true;
+      return { ...entry, category: targetCategory };
+    });
+    if (!found) {
+      res.status(404).json({ detail: '未找到要移动的词条' });
+      return;
+    }
+    if (!current.categories.includes(targetCategory)) {
+      saveLexiconCategories([...current.categories, targetCategory]);
+    }
+    saveTranslationLexicon(nextEntries);
+    const zhWords = getBuiltinZhWords(LEXICON.entries);
+    res.json({
+      ok: true,
+      word: rawWord,
+      category: targetCategory,
+      entries: LEXICON.entries,
+      zhWords,
+      categories: LEXICON.categories,
+    });
+  });
+
+  app.post('/api/lexicon/builtin/categories/add', (req: Request, res: Response) => {
+    const name = String(req.body?.name || '').trim();
+    if (!name) {
+      res.status(400).json({ detail: '请输入大类名称' });
+      return;
+    }
+    if (name === '全部' || name.toLowerCase() === 'all') {
+      res.status(400).json({ detail: '该名称为系统保留名称，请换一个名称' });
+      return;
+    }
+    const current = reloadTranslationLexicon();
+    if (current.categories.some((c) => c.toLowerCase() === name.toLowerCase())) {
+      res.status(400).json({ detail: `大类「${name}」已存在` });
+      return;
+    }
+    const nextCategories = saveLexiconCategories([...current.categories, name]);
+    reloadTranslationLexicon();
+    const zhWords = getBuiltinZhWords(LEXICON.entries);
+    res.json({
+      ok: true,
+      name,
+      categories: nextCategories,
+      entries: LEXICON.entries,
+      zhWords,
+    });
+  });
+
+  app.post('/api/lexicon/builtin/categories/delete', (req: Request, res: Response) => {
+    const name = String(req.body?.name || '').trim();
+    if (!name) {
+      res.status(400).json({ detail: '请指定要删除的大类' });
+      return;
+    }
+    const current = reloadTranslationLexicon();
+    if (!current.categories.includes(name)) {
+      res.status(404).json({ detail: `未找到大类「${name}」` });
+      return;
+    }
+    const remaining = current.categories.filter((c) => c !== name);
+    if (remaining.length === 0) {
+      res.status(400).json({ detail: '至少需要保留一个大类' });
+      return;
+    }
+    const affectedCount = current.entries.filter((e) => e.category === name).length;
+    const fallbackCategory = name !== '未分类' ? '未分类' : remaining[0];
+    let nextCategories = [...remaining];
+    if (affectedCount > 0 && !nextCategories.includes(fallbackCategory)) {
+      nextCategories.push(fallbackCategory);
+    }
+    saveLexiconCategories(nextCategories);
+    if (affectedCount > 0) {
+      const nextEntries = current.entries.map((entry) =>
+        entry.category === name ? { ...entry, category: fallbackCategory } : entry,
+      );
+      saveTranslationLexicon(nextEntries);
+    } else {
+      reloadTranslationLexicon();
+    }
+    const zhWords = getBuiltinZhWords(LEXICON.entries);
+    res.json({
+      ok: true,
+      deleted: name,
+      fallbackCategory,
+      categories: LEXICON.categories,
       entries: LEXICON.entries,
       zhWords,
     });

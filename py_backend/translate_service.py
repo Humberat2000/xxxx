@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
-from .config import APP_DIR, auto_sync_system_proxy, get_effective_grok_config, user_settings
+from .config import APP_DIR, DEFAULT_GROK_SYSTEM_PROMPT, auto_sync_system_proxy, get_effective_grok_config, user_settings
 from .db import get_custom_lexicon_for_source
 
 TRANSLATE_LANG_META: Dict[str, Dict[str, str]] = {
@@ -44,30 +44,7 @@ _INTERNATIONAL_ABBR_WHITELIST = {
     "ntr", "bdsm", "joi", "pov", "3p", "atm", "cosplay", "sm", "cbt", "fwb", "milf", "jav", "pawg", "jk", "s", "m",
 }
 
-GROK_SYSTEM_PROMPT = """你是一个多语言社交平台内容识别与标签词库维护助手，仅用于构建 X (Twitter) 跨语言检索同义词表。
-
-【输出格式死规定】
-1. 必须只输出一个合法的纯 JSON 对象，严禁输出 Markdown 代码块、严禁输出任何解释文字。
-2. 严禁在标签中添加任何括号、缩写注释、平假名注音或罗马音。
-3. 只输出目标语言的 key（从 zh、en、ja、ko 中排除源语言，共 3 个 key）。
-4. 每个数组放 1~4 个词，按 X 平台搜索热度从高到低排列；若包含 zh，zh 数组固定只保留 1 个最常用的中文词。
-
-【选词规则】
-1. 必须输出 X (Twitter) 成人/亚文化圈用户发推时真正使用的短标签或黑话，严禁输出医学/词典书面语。
-2. 英文优先使用完整常见短语，避开容易与日常/IT/商业撞车的 2~3 位冷门字母缩写（仅 NTR、BDSM、JOI、POV、3P、ATM 这类公认无歧义词除外）。
-3. 若源词是英文驼峰或粘连词（如 FootWorship），先拆解理解后再翻译。
-4. 严禁机械字面直译（如 black silk、original flavor），避开日常电商/新闻噪音词和纯男同向高频词；原味与鞋袜类词条以袜子和鞋子表达优先。
-5. 不要照抄原词作为译文（公认国际缩写除外）。
-
-【参考示例】
-示例1输入：源词: 黑丝 | 源语言: zh | 目标语言: en, ja, ko
-示例1输出：{"en": ["black pantyhose", "black tights", "black nylons"], "ja": ["黒スト", "黒ストッキング", "黒タイツ"], "ko": ["검스", "검정 스타킹"]}
-
-示例2输入：源词: FootWorship | 源语言: en | 目标语言: zh, ja, ko
-示例2输出：{"zh": ["舔脚"], "ja": ["足舐め"], "ko": ["발핥기", "발 핥기"]}
-
-示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
-示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}"""
+GROK_SYSTEM_PROMPT = DEFAULT_GROK_SYSTEM_PROMPT
 
 
 class GrokApiKeyMissingError(RuntimeError):
@@ -90,7 +67,56 @@ def _normalize_dedupe_key(text: str) -> str:
     return re.sub(r"\s+", "", str(text or "").strip().lstrip("#")).lower()
 
 
-def _get_lexicon_zh_words(entries: List[Dict[str, List[str]]]) -> List[str]:
+DEFAULT_LEXICON_CATEGORIES = [
+    "丝袜鞋履",
+    "足控原味",
+    "制服穿搭",
+    "主奴调教",
+    "人物角色",
+    "特征玩法",
+]
+
+
+def _load_lexicon_categories(entries: List[Dict[str, Any]]) -> List[str]:
+    cat_path = APP_DIR / "lexicon_categories.json"
+    cats: List[str] = []
+    if cat_path.is_file():
+        try:
+            raw = json.loads(cat_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                cats = [str(x or "").strip() for x in raw if str(x or "").strip()]
+        except Exception:
+            cats = []
+    if not cats:
+        cats = list(DEFAULT_LEXICON_CATEGORIES)
+    seen = set()
+    out: List[str] = []
+    for c in cats:
+        if c not in seen:
+            seen.add(c)
+            out.append(c)
+    for entry in entries:
+        c = str(entry.get("category") or "").strip()
+        if c and c not in seen:
+            seen.add(c)
+            out.append(c)
+    return out
+
+
+def _save_lexicon_categories_unlocked(categories: List[str]) -> List[str]:
+    seen = set()
+    cleaned: List[str] = []
+    for raw in categories:
+        c = str(raw or "").strip()
+        if c and c not in seen:
+            seen.add(c)
+            cleaned.append(c)
+    cat_path = APP_DIR / "lexicon_categories.json"
+    cat_path.write_text(json.dumps(cleaned, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return cleaned
+
+
+def _get_lexicon_zh_words(entries: List[Dict[str, Any]]) -> List[str]:
     seen = set()
     out: List[str] = []
     for entry in entries:
@@ -107,15 +133,28 @@ def _get_lexicon_zh_words(entries: List[Dict[str, List[str]]]) -> List[str]:
 
 
 def _load_translation_lexicon() -> Dict[str, Any]:
-    exact_by_lang: Dict[str, Dict[str, List[str]]] = {}
-    exact_any: Dict[str, Dict[str, List[str]]] = {}
-    entries: List[Dict[str, List[str]]] = []
+    exact_by_lang: Dict[str, Dict[str, Any]] = {}
+    exact_any: Dict[str, Dict[str, Any]] = {}
+    entries: List[Dict[str, Any]] = []
     lex_path = APP_DIR / "translation_lexicon.json"
     if lex_path.is_file():
         try:
             raw = json.loads(lex_path.read_text(encoding="utf-8"))
             if isinstance(raw, list):
-                entries = [e for e in raw if isinstance(e, dict)]
+                for e in raw:
+                    if not isinstance(e, dict):
+                        continue
+                    cat = str(e.get("category") or "").strip() or "未分类"
+                    raw_clicks = e.get("clicks")
+                    clicks = int(raw_clicks) if isinstance(raw_clicks, (int, float)) and not isinstance(raw_clicks, bool) and raw_clicks >= 0 else 0
+                    entries.append({
+                        "zh": [str(x) for x in (e.get("zh") or [])] if isinstance(e.get("zh"), list) else [],
+                        "en": [str(x) for x in (e.get("en") or [])] if isinstance(e.get("en"), list) else [],
+                        "ja": [str(x) for x in (e.get("ja") or [])] if isinstance(e.get("ja"), list) else [],
+                        "ko": [str(x) for x in (e.get("ko") or [])] if isinstance(e.get("ko"), list) else [],
+                        "category": cat,
+                        "clicks": clicks,
+                    })
         except Exception:
             entries = []
     for entry in entries:
@@ -129,8 +168,10 @@ def _load_translation_lexicon() -> Dict[str, Any]:
                 if compact and compact != collapsed:
                     exact_by_lang.setdefault(f"{lc}:{compact}", entry)
                     exact_any.setdefault(compact, entry)
+    categories = _load_lexicon_categories(entries)
     return {
         "entries": entries,
+        "categories": categories,
         "exact_by_lang": exact_by_lang,
         "exact_any": exact_any,
     }
@@ -145,7 +186,7 @@ def reload_translation_lexicon() -> Dict[str, Any]:
     return LEXICON
 
 
-def _save_translation_lexicon_unlocked(entries: List[Dict[str, List[str]]]) -> Dict[str, Any]:
+def _save_translation_lexicon_unlocked(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
     lex_path = APP_DIR / "translation_lexicon.json"
     lex_path.write_text(json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return reload_translation_lexicon()
@@ -433,13 +474,14 @@ def _translate_batch_with_grok_sync(
         raise GrokApiKeyMissingError(f"「{key_label}」尚未配置 API Key，请先打开 X 页面「Token 与代理」填写 API Key 后再试。")
 
     endpoint = f"{api_base}/chat/completions"
+    system_prompt = str(cfg.get("system_prompt") or "").strip() or DEFAULT_GROK_SYSTEM_PROMPT
     user_prompt = f"源词: {word} | 源语言: {source_lang} | 目标语言: {', '.join(target_langs)}"
     base_payload: Dict[str, Any] = {
         "model": model,
         "temperature": 0.2,
         "response_format": {"type": "json_object"},
         "messages": [
-            {"role": "system", "content": GROK_SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
@@ -890,6 +932,7 @@ def list_builtin_lexicon() -> Dict[str, Any]:
             "ok": True,
             "entries": current["entries"],
             "zhWords": zh_words,
+            "categories": current["categories"],
             "totalEntries": len(current["entries"]),
             "totalZhWords": len(zh_words),
         }
@@ -912,7 +955,11 @@ def _normalize_lexicon_term_list(raw_list: Any) -> List[str]:
     return out
 
 
-async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto") -> Dict[str, Any]:
+async def add_builtin_lexicon_word(
+    raw_word: str,
+    raw_source_lang: str = "auto",
+    raw_category: str = "",
+) -> Dict[str, Any]:
     clean_word = str(raw_word or "").strip().lstrip("#").strip()
     if not clean_word:
         raise HTTPException(status_code=400, detail="请输入要添加的词汇")
@@ -920,6 +967,7 @@ async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto")
     req_lang = str(raw_source_lang or "auto").strip().lower()
     explicit_source = req_lang in ("zh", "en", "ja", "ko")
     src_lang = req_lang if explicit_source else detect_text_language(clean_word)
+    req_category = str(raw_category or "").strip()
 
     auto_sync_system_proxy()
     proxy_url = str(user_settings.get("proxy") or "").strip()
@@ -946,6 +994,7 @@ async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto")
                     "warnings": [],
                     "entries": current["entries"],
                     "zhWords": zh_words,
+                    "categories": current["categories"],
                 }
 
     grok_cfg = get_effective_grok_config()
@@ -975,7 +1024,14 @@ async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto")
             detail=f"「{key_label}」尚未配置 API Key，请先打开 X 页面「Token 与代理」填写后再新增词条（已有词库检索不受影响）。",
         )
 
-    new_entry: Dict[str, List[str]] = {"zh": [], "en": [], "ja": [], "ko": []}
+    new_entry: Dict[str, Any] = {
+        "zh": [],
+        "en": [],
+        "ja": [],
+        "ko": [],
+        "category": req_category or "未分类",
+        "clicks": 0,
+    }
     new_entry[src_lang] = [clean_word]
     other_langs = [lc for lc in TRANSLATE_LANG_ORDER if lc != src_lang]
     warnings: List[str] = []
@@ -1004,6 +1060,10 @@ async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto")
 
     with _lexicon_lock:
         current = reload_translation_lexicon()
+        target_cat = req_category or (current["categories"][0] if current["categories"] else "未分类")
+        new_entry["category"] = target_cat
+        if target_cat not in current["categories"]:
+            _save_lexicon_categories_unlocked(list(current["categories"]) + [target_cat])
         next_entries = list(current["entries"]) + [new_entry]
         updated = _save_translation_lexicon_unlocked(next_entries)
         with _translate_cache_lock:
@@ -1020,22 +1080,22 @@ async def add_builtin_lexicon_word(raw_word: str, raw_source_lang: str = "auto")
             "warnings": warnings,
             "entries": updated["entries"],
             "zhWords": zh_words,
+            "categories": updated["categories"],
         }
 
 
 def update_builtin_lexicon_entry(body: Dict[str, Any]) -> Dict[str, Any]:
-    next_entry: Dict[str, List[str]] = {
-        "zh": _normalize_lexicon_term_list(body.get("zh")),
-        "en": _normalize_lexicon_term_list(body.get("en")),
-        "ja": _normalize_lexicon_term_list(body.get("ja")),
-        "ko": _normalize_lexicon_term_list(body.get("ko")),
-    }
-    if not next_entry["zh"]:
+    zh_list = _normalize_lexicon_term_list(body.get("zh"))
+    en_list = _normalize_lexicon_term_list(body.get("en"))
+    ja_list = _normalize_lexicon_term_list(body.get("ja"))
+    ko_list = _normalize_lexicon_term_list(body.get("ko"))
+    if not zh_list:
         raise HTTPException(status_code=400, detail="中文写法至少需要保留一个词汇，以便在词库中展示")
 
     original_word = str(body.get("originalWord") or "").strip().lstrip("#").strip().lower()
     raw_idx = body.get("index")
     idx_num = raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else -1
+    req_category = str(body.get("category") or "").strip()
 
     with _lexicon_lock:
         current = reload_translation_lexicon()
@@ -1059,6 +1119,18 @@ def update_builtin_lexicon_entry(body: Dict[str, Any]) -> Dict[str, Any]:
         if target_idx < 0:
             raise HTTPException(status_code=404, detail="未找到要修改的词条，请刷新后重试")
 
+        prev_entry = entries[target_idx]
+        next_cat = req_category or str(prev_entry.get("category") or "").strip() or "未分类"
+        if next_cat not in current["categories"]:
+            _save_lexicon_categories_unlocked(list(current["categories"]) + [next_cat])
+        next_entry: Dict[str, Any] = {
+            "zh": zh_list,
+            "en": en_list,
+            "ja": ja_list,
+            "ko": ko_list,
+            "category": next_cat,
+            "clicks": int(prev_entry.get("clicks") or 0),
+        }
         entries[target_idx] = next_entry
         updated = _save_translation_lexicon_unlocked(entries)
         with _translate_cache_lock:
@@ -1072,6 +1144,7 @@ def update_builtin_lexicon_entry(body: Dict[str, Any]) -> Dict[str, Any]:
             "entry": next_entry,
             "entries": updated["entries"],
             "zhWords": zh_words,
+            "categories": updated["categories"],
         }
 
 
@@ -1084,7 +1157,7 @@ def delete_builtin_lexicon_word(raw_word: str) -> Dict[str, Any]:
     with _lexicon_lock:
         current = reload_translation_lexicon()
         removed = 0
-        next_entries: List[Dict[str, List[str]]] = []
+        next_entries: List[Dict[str, Any]] = []
         for entry in current["entries"]:
             orig_zh = list(entry.get("zh") or [])
             filtered_zh: List[str] = []
@@ -1100,6 +1173,8 @@ def delete_builtin_lexicon_word(raw_word: str) -> Dict[str, Any]:
                 "en": list(entry.get("en") or []),
                 "ja": list(entry.get("ja") or []),
                 "ko": list(entry.get("ko") or []),
+                "category": str(entry.get("category") or "").strip() or "未分类",
+                "clicks": int(entry.get("clicks") or 0),
             })
         if removed > 0:
             _save_translation_lexicon_unlocked(next_entries)
@@ -1111,5 +1186,126 @@ def delete_builtin_lexicon_word(raw_word: str) -> Dict[str, Any]:
             "removed": removed,
             "word": clean_word,
             "entries": LEXICON["entries"],
+            "zhWords": zh_words,
+            "categories": LEXICON["categories"],
+        }
+
+
+def record_builtin_lexicon_click(raw_word: str) -> Dict[str, Any]:
+    clean_word = str(raw_word or "").strip().lstrip("#").strip()
+    if not clean_word:
+        raise HTTPException(status_code=400, detail="请指定词汇")
+    target_lower = clean_word.lower()
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        updated_clicks = 0
+        changed = False
+        next_entries: List[Dict[str, Any]] = []
+        for entry in current["entries"]:
+            if any(str(w or "").strip().lstrip("#").strip().lower() == target_lower for w in (entry.get("zh") or [])):
+                changed = True
+                updated_clicks = int(entry.get("clicks") or 0) + 1
+                next_entries.append({**entry, "clicks": updated_clicks})
+            else:
+                next_entries.append(entry)
+        if changed:
+            _save_translation_lexicon_unlocked(next_entries)
+        zh_words = _get_lexicon_zh_words(LEXICON["entries"])
+        return {
+            "ok": True,
+            "word": clean_word,
+            "clicks": updated_clicks,
+            "entries": LEXICON["entries"],
+            "zhWords": zh_words,
+            "categories": LEXICON["categories"],
+        }
+
+
+def move_builtin_lexicon_word(raw_word: str, raw_category: str) -> Dict[str, Any]:
+    clean_word = str(raw_word or "").strip().lstrip("#").strip()
+    clean_cat = str(raw_category or "").strip()
+    if not clean_word or not clean_cat:
+        raise HTTPException(status_code=400, detail="请指定词汇和目标大类")
+    target_lower = clean_word.lower()
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        found = False
+        next_entries: List[Dict[str, Any]] = []
+        for entry in current["entries"]:
+            if any(str(w or "").strip().lstrip("#").strip().lower() == target_lower for w in (entry.get("zh") or [])):
+                found = True
+                next_entries.append({**entry, "category": clean_cat})
+            else:
+                next_entries.append(entry)
+        if not found:
+            raise HTTPException(status_code=404, detail="未找到要移动的词条")
+        if clean_cat not in current["categories"]:
+            _save_lexicon_categories_unlocked(list(current["categories"]) + [clean_cat])
+        updated = _save_translation_lexicon_unlocked(next_entries)
+        zh_words = _get_lexicon_zh_words(updated["entries"])
+        return {
+            "ok": True,
+            "word": clean_word,
+            "category": clean_cat,
+            "entries": updated["entries"],
+            "zhWords": zh_words,
+            "categories": updated["categories"],
+        }
+
+
+def add_builtin_lexicon_category(raw_name: str) -> Dict[str, Any]:
+    name = str(raw_name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="请输入大类名称")
+    if name == "全部" or name.lower() == "all":
+        raise HTTPException(status_code=400, detail="该名称为系统保留名称，请换一个名称")
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        if any(c.lower() == name.lower() for c in current["categories"]):
+            raise HTTPException(status_code=400, detail=f"大类「{name}」已存在")
+        next_cats = _save_lexicon_categories_unlocked(list(current["categories"]) + [name])
+        updated = reload_translation_lexicon()
+        zh_words = _get_lexicon_zh_words(updated["entries"])
+        return {
+            "ok": True,
+            "name": name,
+            "categories": next_cats,
+            "entries": updated["entries"],
+            "zhWords": zh_words,
+        }
+
+
+def delete_builtin_lexicon_category(raw_name: str) -> Dict[str, Any]:
+    name = str(raw_name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="请指定要删除的大类")
+    with _lexicon_lock:
+        current = reload_translation_lexicon()
+        if name not in current["categories"]:
+            raise HTTPException(status_code=404, detail=f"未找到大类「{name}」")
+        remaining = [c for c in current["categories"] if c != name]
+        if not remaining:
+            raise HTTPException(status_code=400, detail="至少需要保留一个大类")
+        affected = sum(1 for e in current["entries"] if e.get("category") == name)
+        fallback_cat = "未分类" if name != "未分类" else remaining[0]
+        next_cats = list(remaining)
+        if affected > 0 and fallback_cat not in next_cats:
+            next_cats.append(fallback_cat)
+        _save_lexicon_categories_unlocked(next_cats)
+        if affected > 0:
+            next_entries = [
+                {**e, "category": fallback_cat} if e.get("category") == name else e
+                for e in current["entries"]
+            ]
+            updated = _save_translation_lexicon_unlocked(next_entries)
+        else:
+            updated = reload_translation_lexicon()
+        zh_words = _get_lexicon_zh_words(updated["entries"])
+        return {
+            "ok": True,
+            "deleted": name,
+            "fallbackCategory": fallback_cat,
+            "categories": updated["categories"],
+            "entries": updated["entries"],
             "zhWords": zh_words,
         }

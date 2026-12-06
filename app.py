@@ -34,10 +34,14 @@ from py_backend.files_service import (
 from py_backend.tasks import task_manager
 from py_backend.tg_service import start_tg_download_task, tg_mgr
 from py_backend.translate_service import (
+    add_builtin_lexicon_category,
     add_builtin_lexicon_word,
     clear_translate_cache,
+    delete_builtin_lexicon_category,
     delete_builtin_lexicon_word,
     list_builtin_lexicon,
+    move_builtin_lexicon_word,
+    record_builtin_lexicon_click,
     translate_terms,
     update_builtin_lexicon_entry,
 )
@@ -264,6 +268,7 @@ async def api_get_settings():
     ai_models = config.user_settings.get("ai_models")
     if not isinstance(ai_models, list):
         ai_models = list(config.DEFAULT_AI_MODELS)
+    custom_prompt = str(config.user_settings.get("grok_system_prompt") or "").strip()
     return {
         "auth_token": config.user_settings.get("auth_token", ""),
         "proxy": config.user_settings.get("proxy", ""),
@@ -271,6 +276,9 @@ async def api_get_settings():
         "grok_api_base": grok_cfg["api_base"],
         "grok_model": grok_cfg["model"],
         "grok_use_proxy": bool(grok_cfg["use_proxy"]),
+        "grok_system_prompt": custom_prompt or config.DEFAULT_GROK_SYSTEM_PROMPT,
+        "default_grok_system_prompt": config.DEFAULT_GROK_SYSTEM_PROMPT,
+        "grok_system_prompt_customized": bool(custom_prompt),
         "has_grok_api_key": bool(grok_cfg.get("any_key_configured")),
         "grok_api_key_masked": config.mask_secret_key(raw_saved_key or effective_key),
         "ai_models": ai_models,
@@ -304,6 +312,11 @@ async def api_save_settings(req: Request):
             bool(body.get("grok_use_proxy"))
             if "grok_use_proxy" in body
             else bool(config.user_settings.get("grok_use_proxy", False))
+        )
+        grok_system_prompt = (
+            config.normalize_grok_system_prompt(body.get("grok_system_prompt"))
+            if "grok_system_prompt" in body
+            else str(config.user_settings.get("grok_system_prompt") or "").strip()
         )
 
         if "ai_models" in body and isinstance(body.get("ai_models"), list):
@@ -370,6 +383,7 @@ async def api_save_settings(req: Request):
         config.user_settings["grok_api_key"] = grok_api_key
         config.user_settings["grok_model"] = grok_model
         config.user_settings["grok_use_proxy"] = grok_use_proxy
+        config.user_settings["grok_system_prompt"] = grok_system_prompt
         config.user_settings["ai_models"] = ai_models
         config.user_settings["ai_api_groups"] = ai_api_groups
         config.user_settings["ai_api_keys"] = ai_api_keys
@@ -391,6 +405,9 @@ async def api_save_settings(req: Request):
             "grok_api_base": effective_cfg.get("api_base", grok_api_base),
             "grok_model": grok_model,
             "grok_use_proxy": grok_use_proxy,
+            "grok_system_prompt": grok_system_prompt or config.DEFAULT_GROK_SYSTEM_PROMPT,
+            "default_grok_system_prompt": config.DEFAULT_GROK_SYSTEM_PROMPT,
+            "grok_system_prompt_customized": bool(grok_system_prompt),
             "has_grok_api_key": bool(effective_cfg.get("any_key_configured")),
             "grok_api_key_masked": config.mask_secret_key(grok_api_key or effective_key),
             "ai_models": ai_models,
@@ -475,7 +492,11 @@ async def api_lexicon_builtin_list():
 @app.post("/api/lexicon/builtin/add")
 async def api_lexicon_builtin_add(req: Request):
     body = await req.json()
-    return await add_builtin_lexicon_word(str(body.get("word") or ""), str(body.get("sourceLang") or "auto"))
+    return await add_builtin_lexicon_word(
+        str(body.get("word") or ""),
+        str(body.get("sourceLang") or "auto"),
+        str(body.get("category") or ""),
+    )
 
 
 @app.post("/api/lexicon/builtin/update")
@@ -488,6 +509,30 @@ async def api_lexicon_builtin_update(req: Request):
 async def api_lexicon_builtin_delete(req: Request):
     body = await req.json()
     return delete_builtin_lexicon_word(str(body.get("word") or ""))
+
+
+@app.post("/api/lexicon/builtin/click")
+async def api_lexicon_builtin_click(req: Request):
+    body = await req.json()
+    return record_builtin_lexicon_click(str(body.get("word") or ""))
+
+
+@app.post("/api/lexicon/builtin/move")
+async def api_lexicon_builtin_move(req: Request):
+    body = await req.json()
+    return move_builtin_lexicon_word(str(body.get("word") or ""), str(body.get("category") or ""))
+
+
+@app.post("/api/lexicon/builtin/categories/add")
+async def api_lexicon_builtin_category_add(req: Request):
+    body = await req.json()
+    return add_builtin_lexicon_category(str(body.get("name") or ""))
+
+
+@app.post("/api/lexicon/builtin/categories/delete")
+async def api_lexicon_builtin_category_delete(req: Request):
+    body = await req.json()
+    return delete_builtin_lexicon_category(str(body.get("name") or ""))
 
 
 @app.post("/api/open-folder")

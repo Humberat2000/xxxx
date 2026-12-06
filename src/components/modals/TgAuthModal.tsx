@@ -111,21 +111,23 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
   return (
     <div
       id="tg-auth-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+      <div className="w-full max-w-md rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Send className="w-4 h-4 text-sky-500" />
-            <h3 className="text-sm font-bold">Telegram MTProto 账号登录</h3>
+            <Send className="w-4 h-4 text-[#C96442] dark:text-[#D97757]" />
+            <h3 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+              Telegram 账号登录
+            </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -134,31 +136,31 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
         <div className="p-5 space-y-4 text-xs">
           {tgStatus.isAuthorized ? (
             <div className="space-y-4">
-              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-4 flex items-start gap-3">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <div className="rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 p-4 flex items-start gap-3">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div className="space-y-1">
-                  <p className="font-bold text-emerald-900 dark:text-emerald-200">
+                  <p className="font-semibold text-stone-900 dark:text-stone-100">
                     已登录：{tgStatus.user?.firstName || 'Telegram 用户'}
                     {tgStatus.user?.username ? ` (@${tgStatus.user.username})` : ''}
                   </p>
-                  <p className="text-emerald-800/80 dark:text-emerald-300/80">
-                    当前已加载 {tgStatus.dialogsCount} 个群组与频道对话，可以直接返回控制台选择下载范围。
+                  <p className="text-stone-600 dark:text-stone-400 tabular-nums">
+                    已加载 {tgStatus.dialogsCount} 个对话
                   </p>
                 </div>
               </div>
 
               {error && (
-                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-3 py-2 text-rose-700 dark:text-rose-300">
+                <div className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3 py-2 text-rose-700 dark:text-rose-300">
                   {error}
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2 pt-3 border-t border-stone-100 dark:border-stone-800">
                 <button
                   type="button"
                   disabled={loading}
                   onClick={handleLogout}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-medium cursor-pointer transition-colors"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>退出当前账号</span>
@@ -166,7 +168,7 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold cursor-pointer"
+                  className="h-9 px-4 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white font-medium cursor-pointer transition-colors"
                 >
                   完成
                 </button>
@@ -174,8 +176,8 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
             </div>
           ) : activeStage === 'code' ? (
             <form onSubmit={handleVerifyCode} className="space-y-4">
-              <p className="text-slate-600 dark:text-slate-300">
-                已向手机号 <span className="font-mono font-semibold">{tgStatus.phoneMasked || phoneNumber}</span> 的 Telegram 客户端发送登录验证码，请输入收到的 5 位数字：
+              <p className="text-stone-600 dark:text-stone-400 leading-relaxed">
+                已向手机号 <span className="font-mono font-medium text-stone-900 dark:text-stone-100">{tgStatus.phoneMasked || phoneNumber}</span> 的 Telegram 客户端发送登录验证码，请输入收到的 5 位数字：
               </p>
               <input
                 type="text"
@@ -183,26 +185,26 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
                 onChange={(e) => setCode(e.target.value)}
                 placeholder="输入 Telegram 登录验证码"
                 autoFocus
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 font-mono text-sm tracking-widest"
+                className="w-full h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] font-mono text-sm tracking-widest text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
               />
               {error && (
-                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-3 py-2 flex items-start gap-2 text-rose-700 dark:text-rose-300">
+                <div className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3 py-2 flex items-start gap-2 text-rose-700 dark:text-rose-300">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{error}</span>
                 </div>
               )}
-              <div className="flex justify-between items-center gap-2 pt-2">
+              <div className="flex justify-between items-center gap-2 pt-3 border-t border-stone-100 dark:border-stone-800">
                 <button
                   type="button"
                   onClick={() => setStep('credentials')}
-                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                  className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
                 >
                   返回上一步
                 </button>
                 <button
                   type="submit"
                   disabled={loading || !code.trim()}
-                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                  className="h-9 px-4 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white font-medium disabled:opacity-45 cursor-pointer transition-colors"
                 >
                   {loading ? '验证中...' : '验证并登录'}
                 </button>
@@ -210,7 +212,7 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
             </form>
           ) : activeStage === 'password' ? (
             <form onSubmit={handleVerifyPassword} className="space-y-4">
-              <p className="text-slate-600 dark:text-slate-300">
+              <p className="text-stone-600 dark:text-stone-400 leading-relaxed">
                 您的 Telegram 账号开启了两步验证 (2FA)，请输入云端密码完成登录：
               </p>
               <input
@@ -219,18 +221,18 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="输入 Telegram 两步验证密码"
                 autoFocus
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs"
+                className="w-full h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
               />
               {error && (
-                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-3 py-2 text-rose-700 dark:text-rose-300">
+                <div className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3 py-2 text-rose-700 dark:text-rose-300">
                   {error}
                 </div>
               )}
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex justify-end gap-2 pt-3 border-t border-stone-100 dark:border-stone-800">
                 <button
                   type="submit"
                   disabled={loading || !password}
-                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                  className="h-9 px-4 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white font-medium disabled:opacity-45 cursor-pointer transition-colors"
                 >
                   {loading ? '解锁中...' : '确认两步验证'}
                 </button>
@@ -238,57 +240,60 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
             </form>
           ) : (
             <form onSubmit={handleSendCode} className="space-y-3.5">
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                请填入在 <span className="font-mono font-semibold">my.telegram.org</span> 申请的 API ID、API Hash 以及带国际区号的手机号。
-              </p>
               <div>
-                <label className="block font-semibold mb-1">API ID</label>
+                <label className="block font-medium text-stone-700 dark:text-stone-300 mb-1.5">
+                  API ID
+                </label>
                 <input
                   type="text"
                   value={apiId}
                   onChange={(e) => setApiId(e.target.value)}
-                  placeholder="例如：12345678"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 font-mono"
+                  placeholder="API ID"
+                  className="w-full h-10 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] font-mono text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">API Hash</label>
+                <label className="block font-medium text-stone-700 dark:text-stone-300 mb-1.5">
+                  API Hash
+                </label>
                 <input
                   type="text"
                   value={apiHash}
                   onChange={(e) => setApiHash(e.target.value)}
-                  placeholder="32 位字母数字字符串"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 font-mono"
+                  placeholder="API Hash"
+                  className="w-full h-10 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] font-mono text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">手机号 (含国际区号)</label>
+                <label className="block font-medium text-stone-700 dark:text-stone-300 mb-1.5">
+                  手机号
+                </label>
                 <input
                   type="text"
                   value={phoneNumber}
                   onChange={(e) => setPhoneNumber(e.target.value)}
                   placeholder="+8613800138000"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 font-mono"
+                  className="w-full h-10 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] font-mono text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                 />
               </div>
               {error && (
-                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-3 py-2 flex items-start gap-2 text-rose-700 dark:text-rose-300">
+                <div className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3 py-2 flex items-start gap-2 text-rose-700 dark:text-rose-300">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{error}</span>
                 </div>
               )}
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex justify-end gap-2 pt-3 border-t border-stone-100 dark:border-stone-800">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  className="h-9 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700/80 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={loading}
-                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                  className="h-9 px-4 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white font-medium disabled:opacity-45 cursor-pointer transition-colors"
                 >
                   {loading ? '发送中...' : '发送登录验证码'}
                 </button>

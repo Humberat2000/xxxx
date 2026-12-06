@@ -127,7 +127,7 @@ def resolve_target_urls(payload: Dict[str, Any]) -> List[str]:
         return [build_search_url(payload)]
     raw_urls = [str(u).strip() for u in (payload.get("urls") or []) if str(u).strip()]
     if not raw_urls:
-        raise ValueError("请至少粘贴一条 X / Twitter 链接")
+        raise ValueError("请至少粘贴一条 X 链接")
     return [config.validate_x_url(u) for u in raw_urls]
 
 

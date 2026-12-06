@@ -6,12 +6,10 @@ import {
   Eraser,
   Folder,
   Globe,
-  Hash,
   Languages,
   Link2,
   MessageSquare,
   Search,
-  Send,
   ShieldCheck,
 } from 'lucide-react';
 import type {
@@ -39,6 +37,9 @@ interface TelegramWorkspaceProps {
   onToggleTagOr: (useOr: boolean) => void;
   translator: TranslatorState;
   onToggleTranslator: () => void;
+  lexiconOpen: boolean;
+  onToggleLexicon: () => void;
+  onCloseLexicon: () => void;
   onTranslatorAction: (
     action:
       | { type: 'scope'; value: 'include_source' | 'foreign_only' }
@@ -55,9 +56,18 @@ interface TelegramWorkspaceProps {
   ) => void;
   lexiconWords: string[];
   lexiconEntries: BuiltinLexiconEntry[];
-  onAddLexiconWord: (word: string, sourceLang?: 'auto' | TranslateLangCode) => Promise<BuiltinLexiconMutationResult>;
+  lexiconCategories: string[];
+  onAddLexiconWord: (
+    word: string,
+    sourceLang?: 'auto' | TranslateLangCode,
+    category?: string,
+  ) => Promise<BuiltinLexiconMutationResult>;
   onUpdateLexiconEntry: (payload: BuiltinLexiconUpdatePayload) => Promise<BuiltinLexiconMutationResult>;
   onDeleteLexiconWord: (word: string) => Promise<BuiltinLexiconMutationResult>;
+  onRecordLexiconClick: (word: string) => void;
+  onMoveLexiconWord: (word: string, category: string) => Promise<BuiltinLexiconMutationResult>;
+  onAddLexiconCategory: (name: string) => Promise<BuiltinLexiconMutationResult>;
+  onDeleteLexiconCategory: (name: string) => Promise<BuiltinLexiconMutationResult>;
   onOpenTgLogin: () => void;
 }
 
@@ -70,16 +80,23 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   onToggleTagOr,
   translator,
   onToggleTranslator,
+  lexiconOpen,
+  onToggleLexicon,
+  onCloseLexicon,
   onTranslatorAction,
   lexiconWords,
   lexiconEntries,
+  lexiconCategories,
   onAddLexiconWord,
   onUpdateLexiconEntry,
   onDeleteLexiconWord,
+  onRecordLexiconClick,
+  onMoveLexiconWord,
+  onAddLexiconCategory,
+  onDeleteLexiconCategory,
   onOpenTgLogin,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
-  const [tgLexiconOpen, setTgLexiconOpen] = useState(false);
 
   const dialogMap = useMemo(() => {
     const map = new Map<string, TgDialogItem>();
@@ -122,7 +139,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
 
   const targetSummaryText =
     form.sourceMode === 'link'
-      ? form.chatLink.trim() || '未输入 Telegram 链接'
+      ? form.chatLink.trim() || '未输入链接'
       : form.dialogScope === 'all_chats'
         ? getAllChatsScopeLabel(form.typeFilter)
         : form.dialogScope === 'folder'
@@ -130,24 +147,26 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           : form.selectedDialogTitle || form.selectedDialogId || '未选择群组或频道';
 
   return (
-    <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs space-y-4">
+    <section className="rounded-xl border border-stone-200/90 dark:border-stone-800 bg-white dark:bg-[#1C1B19] p-5 sm:p-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-lg bg-sky-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
-            1
+        <div className="flex items-baseline gap-2.5">
+          <span className="font-mono text-xs font-semibold text-[#C96442] dark:text-[#D97757] tabular-nums">
+            01
           </span>
-          <h2 className="text-sm sm:text-base font-bold">选择 Telegram 群组、频道或消息链接</h2>
+          <h2 className="text-sm sm:text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+            选择 Telegram 目标与筛选条件
+          </h2>
         </div>
 
-        <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+        <div className="inline-flex p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800">
           <button
             id="tg-src-btn-dialog"
             type="button"
             onClick={() => onUpdateForm({ sourceMode: 'dialog' })}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
               form.sourceMode === 'dialog'
-                ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300'
+                ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                : 'text-stone-600 dark:text-stone-400'
             }`}
           >
             <MessageSquare className="w-3.5 h-3.5" />
@@ -157,10 +176,10 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
             id="tg-src-btn-link"
             type="button"
             onClick={() => onUpdateForm({ sourceMode: 'link' })}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
               form.sourceMode === 'link'
-                ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300'
+                ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                : 'text-stone-600 dark:text-stone-400'
             }`}
           >
             <Link2 className="w-3.5 h-3.5" />
@@ -170,34 +189,33 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
       </div>
 
       {form.sourceMode === 'dialog' ? (
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           {!tgStatus.isAuthorized ? (
-            <div className="rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-sky-900 dark:text-sky-200">
-                尚未登录 Telegram 账号，请点击上方 <strong className="font-semibold">TG 登录</strong> 后自动同步已加入的群组与分组文件夹。
+            <div className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513]/70 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-[13px] text-stone-600 dark:text-stone-300">
+                尚未登录 Telegram 账号，登录后可选择已加入的群组与分组文件夹。
               </p>
               <button
                 type="button"
                 onClick={onOpenTgLogin}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-medium cursor-pointer shrink-0 transition-colors"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>打开登录窗口</span>
+                <span>TG 登录</span>
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5">
-              {/* Filter & Expand Controls */}
+            <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative flex-1 min-w-[180px]">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     id="tg-dialog-search"
                     type="text"
                     value={form.dialogSearch}
                     onChange={(e) => onUpdateForm({ dialogSearch: e.target.value })}
                     placeholder="搜索群组名称、@username 或 ID..."
-                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+                    className="w-full h-9 pl-8 pr-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                   />
                 </div>
 
@@ -207,7 +225,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                   onChange={(e) =>
                     onUpdateForm({ typeFilter: e.target.value as TgFormState['typeFilter'] })
                   }
-                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs"
+                  className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                 >
                   <option value="all">全部类型</option>
                   <option value="group">仅群组 / 超级群</option>
@@ -215,18 +233,18 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 </select>
 
                 {folders.length > 0 && (
-                  <div className="inline-flex items-center gap-1">
+                  <div className="inline-flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => toggleExpandAll(true)}
-                      className="px-2.5 py-2 rounded-xl text-xs border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      className="h-9 px-3 rounded-lg text-xs border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
                     >
                       展开分组
                     </button>
                     <button
                       type="button"
                       onClick={() => toggleExpandAll(false)}
-                      className="px-2.5 py-2 rounded-xl text-xs border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      className="h-9 px-3 rounded-lg text-xs border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
                     >
                       收起分组
                     </button>
@@ -234,9 +252,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 )}
               </div>
 
-              {/* Tree & Dialog List */}
-              <div className="max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2 space-y-1.5">
-                {/* Global All Chats Scope */}
+              <div className="ui-scroll max-h-72 overflow-y-auto rounded-lg border border-stone-200 dark:border-stone-800 divide-y divide-stone-100 dark:divide-stone-800 bg-white dark:bg-[#161513]/70">
                 <button
                   type="button"
                   onClick={() =>
@@ -248,20 +264,19 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                       selectedFolderDialogIds: [],
                     })
                   }
-                  className={`w-full text-left px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  className={`w-full text-left px-3.5 py-2.5 text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                     form.dialogScope === 'all_chats'
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 text-slate-800 dark:text-slate-100'
+                      ? 'bg-[#C96442]/10 dark:bg-[#D97757]/15 text-[#B55535] dark:text-[#F0A88D]'
+                      : 'hover:bg-stone-50 dark:hover:bg-stone-900 text-stone-800 dark:text-stone-100'
                   }`}
                 >
                   <span className="inline-flex items-center gap-2">
                     <Globe className="w-3.5 h-3.5" />
                     <span>{getAllChatsScopeLabel(form.typeFilter)}</span>
                   </span>
-                  <span className="text-[11px] opacity-80">{filteredDialogs.length} 个对话</span>
+                  <span className="text-xs opacity-75 tabular-nums">{filteredDialogs.length} 个对话</span>
                 </button>
 
-                {/* Custom Folders */}
                 {folders.map((folder) => {
                   const childItems = folder.dialogIds
                     .map((id) => dialogMap.get(id))
@@ -280,13 +295,10 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                     form.dialogScope === 'folder' && form.selectedFolderId === folder.id;
 
                   return (
-                    <div
-                      key={folder.id}
-                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
-                    >
+                    <div key={folder.id}>
                       <div
-                        className={`flex items-center justify-between gap-2 px-2.5 py-2 text-xs ${
-                          isFolderSelected ? 'bg-sky-50 dark:bg-sky-950/40' : ''
+                        className={`flex items-center justify-between gap-2 px-3.5 py-2 text-xs ${
+                          isFolderSelected ? 'bg-[#C96442]/8 dark:bg-[#D97757]/10' : 'hover:bg-stone-50 dark:hover:bg-stone-900/50'
                         }`}
                       >
                         <button
@@ -294,17 +306,17 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                           onClick={() =>
                             setExpandedFolders((prev) => ({ ...prev, [folder.id]: !isExpanded }))
                           }
-                          className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer flex-1 text-left"
+                          className="flex items-center gap-2 font-medium text-stone-800 dark:text-stone-200 cursor-pointer flex-1 text-left"
                         >
                           {isExpanded ? (
-                            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                            <ChevronDown className="w-3.5 h-3.5 text-stone-400" />
                           ) : (
-                            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                            <ChevronRight className="w-3.5 h-3.5 text-stone-400" />
                           )}
-                          <Folder className="w-3.5 h-3.5 text-sky-500" />
+                          <Folder className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
                           <span>{folder.title}</span>
-                          <span className="text-[11px] font-normal text-slate-400">
-                            ({childItems.length})
+                          <span className="text-xs font-normal text-stone-400 tabular-nums">
+                            {childItems.length}
                           </span>
                         </button>
                         <button
@@ -318,10 +330,10 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                               selectedDialogTitle: folder.title,
                             })
                           }
-                          className={`px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                          className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
                             isFolderSelected
-                              ? 'bg-sky-600 text-white'
-                              : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 hover:bg-sky-100'
+                              ? 'bg-[#C96442] dark:bg-[#D97757] text-white'
+                              : 'border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
                           }`}
                         >
                           搜此文件夹
@@ -329,7 +341,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                       </div>
 
                       {isExpanded && childItems.length > 0 && (
-                        <div className="border-t border-slate-100 dark:border-slate-800 p-1.5 space-y-1 bg-slate-50/40 dark:bg-slate-950/30">
+                        <div className="border-t border-stone-100 dark:border-stone-800 pl-7 pr-2 py-1 space-y-0.5 bg-stone-50/50 dark:bg-stone-950/30">
                           {childItems.map((d) => {
                             const active = form.dialogScope === 'single' && form.selectedDialogId === d.id;
                             return (
@@ -343,14 +355,14 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                                     selectedDialogTitle: d.title,
                                   })
                                 }
-                                className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs flex items-center justify-between gap-2 cursor-pointer ${
+                                className={`w-full text-left px-3 py-1.5 rounded-md text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                                   active
-                                    ? 'bg-sky-600 text-white'
-                                    : 'hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                                    ? 'bg-[#C96442] dark:bg-[#D97757] text-white'
+                                    : 'hover:bg-white dark:hover:bg-stone-800 text-stone-700 dark:text-stone-200'
                                 }`}
                               >
                                 <span className="truncate font-medium">{d.title}</span>
-                                <span className="text-[10px] opacity-75 shrink-0">
+                                <span className="text-xs opacity-75 shrink-0">
                                   {d.type === 'channel' ? '频道' : '群组'}
                                   {d.username ? ` · @${d.username}` : ''}
                                 </span>
@@ -363,7 +375,6 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                   );
                 })}
 
-                {/* Uncategorized / Flat dialogs */}
                 {uncategorizedDialogs.map((d) => {
                   const active = form.dialogScope === 'single' && form.selectedDialogId === d.id;
                   return (
@@ -377,14 +388,14 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                           selectedDialogTitle: d.title,
                         })
                       }
-                      className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      className={`w-full text-left px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                         active
-                          ? 'bg-sky-600 text-white'
-                          : 'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-sky-400 text-slate-700 dark:text-slate-200'
+                          ? 'bg-[#C96442]/10 dark:bg-[#D97757]/15 text-[#B55535] dark:text-[#F0A88D]'
+                          : 'hover:bg-stone-50 dark:hover:bg-stone-900/50 text-stone-700 dark:text-stone-200'
                       }`}
                     >
                       <span className="truncate font-medium">{d.title}</span>
-                      <span className="text-[11px] opacity-75 shrink-0">
+                      <span className="text-xs opacity-75 shrink-0">
                         {d.type === 'channel' ? '频道' : '群组'}
                         {d.username ? ` · @${d.username}` : ''}
                       </span>
@@ -397,7 +408,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
         </div>
       ) : (
         <div>
-          <label htmlFor="tg-chat-link" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+          <label htmlFor="tg-chat-link" className="block text-[13px] font-medium text-stone-800 dark:text-stone-200 mb-1.5">
             Telegram 频道 / 群组 / 单条消息链接
           </label>
           <input
@@ -406,28 +417,27 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
             value={form.chatLink}
             onChange={(e) => onUpdateForm({ chatLink: e.target.value })}
             placeholder="例如：https://t.me/channel_name 或 https://t.me/channel_name/1234"
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+            className="w-full h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-sm focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
           />
         </div>
       )}
 
       {/* Tags + Translator + Media + Limit */}
-      <div className="space-y-3 pt-1">
+      <div className="space-y-4">
         <div>
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <label htmlFor="tg-tags-input" className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
-              <Hash className="w-3.5 h-3.5 text-sky-500" />
-              <span>消息标签 / 关键词过滤（可选，支持 #标签 与普通词）</span>
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <label htmlFor="tg-tags-input" className="text-[13px] font-medium text-stone-800 dark:text-stone-200">
+              消息标签 / 关键词过滤
             </label>
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+            <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer select-none">
               <input
                 id="tg-opt-tag-or"
                 type="checkbox"
                 checked={form.tagOr}
                 onChange={(e) => onToggleTagOr(e.target.checked)}
-                className="rounded border-slate-300 text-sky-600"
+                className="rounded border-stone-300 accent-[#C96442] dark:accent-[#D97757]"
               />
-              <span>多标签满足其一 (OR)</span>
+              <span>多标签 OR</span>
             </label>
           </div>
 
@@ -436,8 +446,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               id="tg-tags-input"
               value={form.tagsInput}
               onChange={(next) => onUpdateForm({ tagsInput: next })}
-              placeholder="例如：#壁纸 #4K 或打字匹配词库（如：早）"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+              placeholder="输入 #标签或关键词"
+              className="w-full h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-sm focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
               words={lexiconWords}
               useOr={form.tagOr}
               wrapOrParens={false}
@@ -445,27 +455,27 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
             <button
               id="btn-toggle-tg-lexicon"
               type="button"
-              onClick={() => setTgLexiconOpen((v) => !v)}
-              aria-expanded={tgLexiconOpen}
-              className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
-                tgLexiconOpen
-                  ? 'bg-emerald-600 border-emerald-600 text-white'
-                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+              onClick={onToggleLexicon}
+              aria-expanded={lexiconOpen}
+              className={`inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                lexiconOpen
+                  ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                  : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
               }`}
             >
               <BookOpen className="w-3.5 h-3.5" />
               <span>词库</span>
               <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform ${tgLexiconOpen ? 'rotate-180' : ''}`}
+                className={`w-3.5 h-3.5 transition-transform ${lexiconOpen ? 'rotate-180' : ''}`}
               />
             </button>
             <button
               type="button"
               onClick={onToggleTranslator}
-              className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
+              className={`inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
                 translator.open
-                  ? 'bg-indigo-600 border-indigo-600 text-white'
-                  : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
+                  ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                  : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
               }`}
             >
               <Languages className="w-3.5 h-3.5" />
@@ -476,8 +486,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 id="btn-clear-tg-tags"
                 type="button"
                 onClick={() => onUpdateForm({ tagsInput: '' })}
-                className="inline-flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer shrink-0"
-                title="清空标签"
+                className="inline-flex items-center gap-1 h-10 px-3 rounded-lg text-xs font-medium border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800 text-stone-600 dark:text-stone-300 cursor-pointer shrink-0"
               >
                 <Eraser className="w-3.5 h-3.5" />
                 <span>清空</span>
@@ -486,18 +495,22 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           </div>
 
           <BuiltinLexiconPanel
-            open={tgLexiconOpen}
-            onClose={() => setTgLexiconOpen(false)}
+            open={lexiconOpen}
+            onClose={onCloseLexicon}
             words={lexiconWords}
             entries={lexiconEntries}
+            categories={lexiconCategories}
             currentQuery={form.tagsInput}
             useOr={form.tagOr}
             wrapOrParens={false}
-            accent="sky"
             onUpdateQuery={(nextQuery) => onUpdateForm({ tagsInput: nextQuery })}
             onAddWord={onAddLexiconWord}
             onUpdateEntry={onUpdateLexiconEntry}
             onDeleteWord={onDeleteLexiconWord}
+            onRecordClick={onRecordLexiconClick}
+            onMoveWord={onMoveLexiconWord}
+            onAddCategory={onAddLexiconCategory}
+            onDeleteCategory={onDeleteLexiconCategory}
           />
 
           <KeywordTranslator
@@ -521,16 +534,16 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label htmlFor="tg-media-type" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+            <label htmlFor="tg-media-type" className="block text-[13px] font-medium text-stone-700 dark:text-stone-300 mb-1.5">
               媒体类型过滤
             </label>
             <select
               id="tg-media-type"
               value={form.mediaType}
               onChange={(e) => onUpdateForm({ mediaType: e.target.value as TgFormState['mediaType'] })}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs"
+              className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-[13px] focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
             >
               <option value="all">图片与视频全部下载</option>
               <option value="photos">仅下载图片</option>
@@ -539,8 +552,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           </div>
 
           <div>
-            <label htmlFor="tg-message-limit" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
-              单对话最大扫描消息条数 (留空或 0 为不限)
+            <label htmlFor="tg-message-limit" className="block text-[13px] font-medium text-stone-700 dark:text-stone-300 mb-1.5">
+              单对话最大扫描消息条数
             </label>
             <input
               id="tg-message-limit"
@@ -548,22 +561,21 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               min={0}
               value={form.messageLimit}
               onChange={(e) => onUpdateForm({ messageLimit: e.target.value })}
-              placeholder="例如：200"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs"
+              placeholder="例如 200"
+              className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-[13px] tabular-nums focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
             />
           </div>
         </div>
       </div>
 
-      {/* Live Summary */}
-      <div className="rounded-xl border border-sky-200/70 dark:border-sky-900/60 bg-sky-50/50 dark:bg-sky-950/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+      {/* Hairline-separated Target Summary */}
+      <div className="border-t border-stone-100 dark:border-stone-800 pt-4 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 min-w-0">
-          <Send className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-          <span className="font-semibold text-sky-900 dark:text-sky-200 shrink-0">目标摘要：</span>
-          <span className="truncate text-slate-700 dark:text-slate-300">{targetSummaryText}</span>
+          <span className="font-medium text-[#C96442] dark:text-[#D97757] shrink-0">当前目标</span>
+          <span className="truncate font-medium text-stone-900 dark:text-stone-100">{targetSummaryText}</span>
         </div>
         {form.tagsInput.trim() && (
-          <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 truncate max-w-full">
+          <span className="font-mono text-xs text-stone-600 dark:text-stone-300 truncate max-w-full">
             过滤：{form.tagsInput.trim()}
           </span>
         )}

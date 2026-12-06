@@ -125,25 +125,27 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
   return (
     <div
       id="downloads-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/60 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-5xl h-[85vh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+      <div className="w-full max-w-5xl h-[85vh] rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <h3 className="text-sm font-bold flex items-center gap-2">
-              <ImageIcon className="w-4 h-4 text-indigo-500" />
+            <h3 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100 flex items-center gap-2">
+              <ImageIcon className="w-4 h-4 text-[#C96442] dark:text-[#D97757]" />
               <span>已下载媒体浏览器 ({files.length})</span>
             </h3>
-            <p className="text-[11px] font-mono text-slate-400 truncate">{resolvedDir}</p>
+            <p className="text-[11px] font-mono text-stone-400 dark:text-stone-500 truncate mt-0.5">
+              {resolvedDir}
+            </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={refreshList}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-stone-700/80 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>刷新</span>
@@ -151,7 +153,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -159,18 +161,18 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
         </div>
 
         {error && (
-          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 border-b border-rose-200 dark:border-rose-800">
+          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 border-b border-rose-200 dark:border-rose-900">
             {error}
           </div>
         )}
 
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12">
           {/* File list */}
-          <div className="md:col-span-4 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 overflow-y-auto p-2 space-y-1">
+          <div className="ui-scroll md:col-span-4 border-b md:border-b-0 md:border-r border-stone-200 dark:border-stone-800 overflow-y-auto p-2 space-y-1">
             {loading && files.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400">正在扫描目录...</div>
+              <div className="p-6 text-center text-xs text-stone-400">正在扫描目录...</div>
             ) : files.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400">当前目录暂无已下载文件。</div>
+              <div className="p-6 text-center text-xs text-stone-400">当前目录暂无已下载文件。</div>
             ) : (
               files.map((f, idx) => {
                 const active = idx === selectedIdx;
@@ -182,10 +184,10 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                       setSelectedIdx(idx);
                       setArmedDeletePath('');
                     }}
-                    className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center gap-2.5 transition-colors cursor-pointer ${
                       active
-                        ? 'bg-indigo-600 text-white'
-                        : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                        ? 'bg-[#C96442] dark:bg-[#D97757] text-white'
+                        : 'hover:bg-stone-100 dark:hover:bg-stone-800/70 text-stone-700 dark:text-stone-200'
                     }`}
                   >
                     {f.kind === 'video' ? (
@@ -197,7 +199,11 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium">{f.name}</div>
-                      <div className={`text-[10px] font-mono ${active ? 'text-indigo-100' : 'text-slate-400'}`}>
+                      <div
+                        className={`text-[11px] font-mono truncate ${
+                          active ? 'text-white/80' : 'text-stone-400 dark:text-stone-500'
+                        }`}
+                      >
                         {formatBytes(f.size)} · {f.relPath}
                       </div>
                     </div>
@@ -208,31 +214,31 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
           </div>
 
           {/* Preview pane */}
-          <div className="md:col-span-8 flex flex-col min-h-0 bg-slate-50 dark:bg-slate-950/60">
+          <div className="md:col-span-8 flex flex-col min-h-0 bg-stone-50/70 dark:bg-[#161513]">
             {currentFile ? (
               <>
-                <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-auto">
+                <div className="ui-scroll flex-1 min-h-0 flex items-center justify-center p-4 overflow-auto">
                   {currentFile.kind === 'image' ? (
                     <img
                       src={mediaUrl}
                       alt={currentFile.name}
-                      className="max-w-full max-h-full rounded-xl object-contain shadow-md"
+                      className="max-w-full max-h-full rounded-lg object-contain shadow-sm"
                     />
                   ) : currentFile.kind === 'video' ? (
                     <video
                       key={mediaUrl}
                       src={mediaUrl}
                       controls
-                      className="max-w-full max-h-full rounded-xl shadow-md"
+                      className="max-w-full max-h-full rounded-lg shadow-sm"
                     />
                   ) : (
-                    <pre className="w-full h-full overflow-auto p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-mono whitespace-pre-wrap">
+                    <pre className="ui-scroll w-full h-full overflow-auto p-4 rounded-lg bg-white dark:bg-[#1C1B19] border border-stone-200 dark:border-stone-800 text-xs font-mono text-stone-800 dark:text-stone-200 whitespace-pre-wrap">
                       {textLoading ? '正在加载文本...' : textPreview || '（空白文件）'}
                     </pre>
                   )}
                 </div>
 
-                <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                <div className="px-4 py-3 border-t border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -241,12 +247,12 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                         setSelectedIdx((i) => (i > 0 ? i - 1 : files.length - 1));
                         setArmedDeletePath('');
                       }}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                      className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-700/80 hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-40 cursor-pointer transition-colors"
                       title="上一个 (←)"
                     >
                       <ChevronLeft className="w-4 h-4" />
                     </button>
-                    <span className="font-mono text-[11px] px-2">
+                    <span className="font-mono text-xs px-2 text-stone-600 dark:text-stone-400 tabular-nums">
                       {selectedIdx + 1} / {files.length}
                     </span>
                     <button
@@ -256,7 +262,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                         setSelectedIdx((i) => (i + 1) % files.length);
                         setArmedDeletePath('');
                       }}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                      className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-700/80 hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-40 cursor-pointer transition-colors"
                       title="下一个 (→)"
                     >
                       <ChevronRight className="w-4 h-4" />
@@ -267,7 +273,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                     <button
                       type="button"
                       onClick={handleReveal}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>在文件夹定位</span>
@@ -275,7 +281,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                     <button
                       type="button"
                       onClick={() => handleDelete(currentFile.relPath)}
-                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg font-medium transition-colors cursor-pointer ${
                         armedDeletePath === currentFile.relPath
                           ? 'bg-rose-600 text-white'
                           : 'border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
@@ -290,7 +296,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                 </div>
               </>
             ) : (
-              <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
+              <div className="flex-1 flex items-center justify-center text-xs text-stone-400">
                 在左侧选择文件即可在此预览
               </div>
             )}

@@ -26,6 +26,39 @@ SANDBOX_ROOT = Path("/tmp/gdl-downloads")
 DEFAULT_GROK_API_BASE = "https://fuelapi.top/v1"
 DEFAULT_GROK_MODEL = "grok-4.5"
 
+DEFAULT_GROK_SYSTEM_PROMPT = """你是一个多语言社交平台内容识别与标签词库维护助手，仅用于构建 X 跨语言检索同义词表。
+
+【输出格式死规定】
+1. 必须只输出一个合法的纯 JSON 对象，严禁输出 Markdown 代码块、严禁输出任何解释文字。
+2. 严禁在标签中添加任何括号、缩写注释、平假名注音或罗马音。
+3. 只输出目标语言的 key（从 zh、en、ja、ko 中排除源语言，共 3 个 key）。
+4. 每个数组放 1~4 个词，按 X 平台搜索热度从高到低排列；若包含 zh，zh 数组固定只保留 1 个最常用的中文词。
+
+【选词规则】
+1. 必须输出 X 成人/亚文化圈用户发推时真正使用的短标签或黑话，严禁输出医学/词典书面语。
+2. 英文优先使用完整常见短语，避开容易与日常/IT/商业撞车的 2~3 位冷门字母缩写（仅 NTR、BDSM、JOI、POV、3P、ATM 这类公认无歧义词除外）。
+3. 若源词是英文驼峰或粘连词（如 FootWorship），先拆解理解后再翻译。
+4. 严禁机械字面直译（如 black silk、original flavor），避开日常电商/新闻噪音词和纯男同向高频词；原味与鞋袜类词条以袜子和鞋子表达优先。
+5. 不要照抄原词作为译文（公认国际缩写除外）。
+
+【参考示例】
+示例1输入：源词: 黑丝 | 源语言: zh | 目标语言: en, ja, ko
+示例1输出：{"en": ["black pantyhose", "black tights", "black nylons"], "ja": ["黒スト", "黒ストッキング", "黒タイツ"], "ko": ["검스", "검정 스타킹"]}
+
+示例2输入：源词: FootWorship | 源语言: en | 目标语言: zh, ja, ko
+示例2输出：{"zh": ["舔脚"], "ja": ["足舐め"], "ko": ["발핥기", "발 핥기"]}
+
+示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
+示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}"""
+
+def normalize_grok_system_prompt(raw_prompt: Any) -> str:
+    val = str(raw_prompt or "").replace("\r\n", "\n").strip()
+    if not val or val == DEFAULT_GROK_SYSTEM_PROMPT.strip():
+        return ""
+    if len(val) > 12000:
+        raise ValueError("翻译系统提示词长度不能超过 12000 字符")
+    return val
+
 DEFAULT_AI_MODELS = [
     "claude-fable-5",
     "claude-fable-5-1",
@@ -455,6 +488,7 @@ def load_user_settings() -> Dict[str, Any]:
         "grok_api_key": "",
         "grok_model": "",
         "grok_use_proxy": False,
+        "grok_system_prompt": "",
         "ai_models": list(DEFAULT_AI_MODELS),
         "ai_api_groups": default_groups,
         "ai_api_keys": flatten_ai_api_groups(default_groups),
@@ -473,6 +507,10 @@ def load_user_settings() -> Dict[str, Any]:
                     model_name = normalize_grok_model(str(data.get("grok_model") or ""))
                 except Exception:
                     model_name = ""
+                try:
+                    system_prompt = normalize_grok_system_prompt(data.get("grok_system_prompt") or "")
+                except Exception:
+                    system_prompt = ""
                 legacy_key = str(data.get("grok_api_key") or "").strip()
 
                 ai_models = (
@@ -497,6 +535,7 @@ def load_user_settings() -> Dict[str, Any]:
                     "grok_api_key": p_key or legacy_key,
                     "grok_model": model_name,
                     "grok_use_proxy": bool(data.get("grok_use_proxy", False)),
+                    "grok_system_prompt": system_prompt,
                     "ai_models": ai_models,
                     "ai_api_groups": ai_api_groups,
                     "ai_api_keys": ai_api_keys,
@@ -515,6 +554,10 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
         model_name = normalize_grok_model(str(settings.get("grok_model") or ""))
     except Exception:
         model_name = ""
+    try:
+        system_prompt = normalize_grok_system_prompt(settings.get("grok_system_prompt") or "")
+    except Exception:
+        system_prompt = ""
     ai_models = (
         normalize_ai_models(settings.get("ai_models"), fallback_to_default=False)
         if "ai_models" in settings and isinstance(settings.get("ai_models"), list)
@@ -540,6 +583,7 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
         "grok_api_key": synced_key,
         "grok_model": model_name,
         "grok_use_proxy": bool(settings.get("grok_use_proxy", False)),
+        "grok_system_prompt": system_prompt,
         "ai_models": ai_models,
         "ai_api_groups": ai_api_groups,
         "ai_api_keys": ai_api_keys,
@@ -602,6 +646,7 @@ def get_effective_grok_config(target_model: str = "") -> Dict[str, Any]:
         "api_key": saved_key,
         "model": model,
         "use_proxy": use_proxy,
+        "system_prompt": str(user_settings.get("grok_system_prompt") or "").strip() or DEFAULT_GROK_SYSTEM_PROMPT,
         "group_id": str(chosen_group.get("id") or ""),
         "group_name": str(chosen_group.get("name") or "API 组 1"),
         "key_id": str(chosen_key.get("id") or ""),

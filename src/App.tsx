@@ -5,7 +5,6 @@ import { EnvironmentHealthBar } from './components/EnvironmentHealthBar';
 import { ExecutionMonitorStep } from './components/ExecutionMonitorStep';
 import { Header } from './components/Header';
 import { DownloadsModal } from './components/modals/DownloadsModal';
-import { ExtensionGuideModal } from './components/modals/ExtensionGuideModal';
 import { HistoryLedgerModal } from './components/modals/HistoryLedgerModal';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { TgAuthModal } from './components/modals/TgAuthModal';
@@ -87,6 +86,41 @@ function extractZhWordsFromEntries(entries: BuiltinLexiconEntry[]): string[] {
 
 const INITIAL_LEXICON_ENTRIES = translationLexiconSeed as BuiltinLexiconEntry[];
 const INITIAL_LEXICON_ZH_WORDS = extractZhWordsFromEntries(INITIAL_LEXICON_ENTRIES);
+const DEFAULT_LEXICON_CATEGORIES = [
+  '丝袜鞋履',
+  '足控原味',
+  '制服穿搭',
+  '主奴调教',
+  '人物角色',
+  '特征玩法',
+];
+
+function mergeLexiconCategories(
+  entries: BuiltinLexiconEntry[],
+  serverCategories?: string[],
+): string[] {
+  const base =
+    Array.isArray(serverCategories) && serverCategories.length > 0
+      ? serverCategories
+      : DEFAULT_LEXICON_CATEGORIES;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of base) {
+    const c = String(raw || '').trim();
+    if (c && !seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  }
+  for (const entry of entries) {
+    const c = String(entry.category || '').trim();
+    if (c && !seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  }
+  return out;
+}
 
 const INITIAL_HEALTH: HealthData = {
   ok: true,
@@ -257,6 +291,9 @@ export function App() {
   const [historyCount, setHistoryCount] = useState(0);
   const [lexiconEntries, setLexiconEntries] = useState<BuiltinLexiconEntry[]>(INITIAL_LEXICON_ENTRIES);
   const [lexiconWords, setLexiconWords] = useState<string[]>(INITIAL_LEXICON_ZH_WORDS);
+  const [lexiconCategories, setLexiconCategories] = useState<string[]>(() =>
+    mergeLexiconCategories(INITIAL_LEXICON_ENTRIES),
+  );
 
   // Forms (with safe localStorage restoration)
   const [searchForm, setSearchForm] = useState<XSearchFormState>(() => {
@@ -286,7 +323,12 @@ export function App() {
     loadJsonStorage<RecentSearchEntry[]>(STORAGE_KEYS.recentSearches, []),
   );
 
-  // Translators
+  // Translators & Lexicon panels (mutually exclusive per target)
+  const [lexiconPanels, setLexiconPanels] = useState<Record<TranslatorTarget, boolean>>({
+    search: false,
+    links: false,
+    tg: false,
+  });
   const [translators, setTranslators] = useState<Record<TranslatorTarget, TranslatorState>>({
     search: createInitialTranslatorState(),
     links: createInitialTranslatorState(),
@@ -327,7 +369,6 @@ export function App() {
 
   // Modals
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
-  const [extGuideOpen, setExtGuideOpen] = useState(false);
   const [tgAuthOpen, setTgAuthOpen] = useState(false);
   const [downloadsModalOpen, setDownloadsModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
@@ -389,11 +430,10 @@ export function App() {
       else if (historyModalOpen) setHistoryModalOpen(false);
       else if (tgAuthOpen) setTgAuthOpen(false);
       else if (settingsModalOpen) setSettingsModalOpen(false);
-      else if (extGuideOpen) setExtGuideOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [downloadsModalOpen, historyModalOpen, tgAuthOpen, settingsModalOpen, extGuideOpen]);
+  }, [downloadsModalOpen, historyModalOpen, tgAuthOpen, settingsModalOpen]);
 
   // Refresh Recent Tasks from SQLite
   const refreshRecentTasks = useCallback(async () => {
@@ -518,56 +558,129 @@ export function App() {
     [],
   );
 
+  const applyLexiconState = useCallback(
+    (
+      nextEntries: BuiltinLexiconEntry[],
+      nextWords?: string[],
+      nextCategories?: string[],
+    ) => {
+      const resolvedWords =
+        Array.isArray(nextWords) && nextWords.length > 0
+          ? nextWords
+          : extractZhWordsFromEntries(nextEntries);
+      setLexiconEntries(nextEntries);
+      setLexiconWords(resolvedWords);
+      setLexiconCategories(mergeLexiconCategories(nextEntries, nextCategories));
+      pushLexiconSnapshotToExtension(nextEntries, resolvedWords);
+    },
+    [pushLexiconSnapshotToExtension],
+  );
+
   const refreshBuiltinLexicon = useCallback(async () => {
     try {
       const res = await consoleApi.getBuiltinLexicon();
       if (Array.isArray(res.entries) && Array.isArray(res.zhWords)) {
-        setLexiconEntries(res.entries);
-        setLexiconWords(res.zhWords);
-        pushLexiconSnapshotToExtension(res.entries, res.zhWords);
+        applyLexiconState(res.entries, res.zhWords, res.categories);
       }
     } catch {
       // fallback to bundled seed / existing state
     }
-  }, [pushLexiconSnapshotToExtension]);
+  }, [applyLexiconState]);
 
   const handleAddLexiconWord = useCallback(
-    async (word: string, sourceLang?: 'auto' | TranslateLangCode) => {
-      const res = await consoleApi.addBuiltinLexiconWord(word, sourceLang);
-      const nextEntries = res.entries || [];
-      const nextWords = res.zhWords || [];
-      setLexiconEntries(nextEntries);
-      setLexiconWords(nextWords);
-      pushLexiconSnapshotToExtension(nextEntries, nextWords);
+    async (word: string, sourceLang?: 'auto' | TranslateLangCode, category?: string) => {
+      const res = await consoleApi.addBuiltinLexiconWord(word, sourceLang, category);
+      applyLexiconState(res.entries || [], res.zhWords || [], res.categories);
       return res;
     },
-    [pushLexiconSnapshotToExtension],
+    [applyLexiconState],
   );
 
   const handleUpdateLexiconEntry = useCallback(
     async (payload: BuiltinLexiconUpdatePayload) => {
       const res = await consoleApi.updateBuiltinLexiconEntry(payload);
-      const nextEntries = res.entries || [];
-      const nextWords = res.zhWords || [];
-      setLexiconEntries(nextEntries);
-      setLexiconWords(nextWords);
-      pushLexiconSnapshotToExtension(nextEntries, nextWords);
+      applyLexiconState(res.entries || [], res.zhWords || [], res.categories);
       return res;
     },
-    [pushLexiconSnapshotToExtension],
+    [applyLexiconState],
   );
 
   const handleDeleteLexiconWord = useCallback(
     async (word: string) => {
       const res = await consoleApi.deleteBuiltinLexiconWord(word);
-      const nextEntries = res.entries || [];
-      const nextWords = res.zhWords || [];
-      setLexiconEntries(nextEntries);
-      setLexiconWords(nextWords);
-      pushLexiconSnapshotToExtension(nextEntries, nextWords);
+      applyLexiconState(res.entries || [], res.zhWords || [], res.categories);
       return res;
     },
-    [pushLexiconSnapshotToExtension],
+    [applyLexiconState],
+  );
+
+  const handleRecordLexiconClick = useCallback(async (word: string) => {
+    const targetLower = word.trim().replace(/^#+/, '').trim().toLowerCase();
+    if (!targetLower) return;
+    setLexiconEntries((prev) =>
+      prev.map((entry) => {
+        const match = (entry.zh || []).some(
+          (w) => String(w || '').trim().replace(/^#+/, '').trim().toLowerCase() === targetLower,
+        );
+        if (!match) return entry;
+        return { ...entry, clicks: (entry.clicks || 0) + 1 };
+      }),
+    );
+    try {
+      const res = await consoleApi.recordBuiltinLexiconClick(word);
+      if (Array.isArray(res.entries)) {
+        setLexiconEntries((prev) => {
+          const prevClicksMap = new Map<string, number>();
+          prev.forEach((e) => {
+            const z0 = String(e.zh?.[0] || '').trim().toLowerCase();
+            if (z0) prevClicksMap.set(z0, e.clicks || 0);
+          });
+          return res.entries.map((e) => {
+            const z0 = String(e.zh?.[0] || '').trim().toLowerCase();
+            const prevClicks = z0 ? prevClicksMap.get(z0) || 0 : 0;
+            return { ...e, clicks: Math.max(prevClicks, e.clicks || 0) };
+          });
+        });
+      }
+    } catch {
+      // keep optimistic click count silently
+    }
+  }, []);
+
+  const handleMoveLexiconWord = useCallback(
+    async (word: string, category: string) => {
+      const targetLower = word.trim().replace(/^#+/, '').trim().toLowerCase();
+      setLexiconEntries((prev) =>
+        prev.map((entry) => {
+          const match = (entry.zh || []).some(
+            (w) => String(w || '').trim().replace(/^#+/, '').trim().toLowerCase() === targetLower,
+          );
+          return match ? { ...entry, category } : entry;
+        }),
+      );
+      const res = await consoleApi.moveBuiltinLexiconWord(word, category);
+      applyLexiconState(res.entries || [], res.zhWords || [], res.categories);
+      return res;
+    },
+    [applyLexiconState],
+  );
+
+  const handleAddLexiconCategory = useCallback(
+    async (name: string) => {
+      const res = await consoleApi.addBuiltinLexiconCategory(name);
+      applyLexiconState(res.entries || [], res.zhWords || [], res.categories);
+      return res;
+    },
+    [applyLexiconState],
+  );
+
+  const handleDeleteLexiconCategory = useCallback(
+    async (name: string) => {
+      const res = await consoleApi.deleteBuiltinLexiconCategory(name);
+      applyLexiconState(res.entries || [], res.zhWords || [], res.categories);
+      return res;
+    },
+    [applyLexiconState],
   );
 
   // Initial mount: check health, tasks, built-in lexicon, running task, Chrome extension bridge
@@ -803,6 +916,9 @@ export function App() {
       forceOpen = true,
       options?: { ignoreForeignMap?: boolean; resetSelections?: boolean },
     ): Promise<TranslatorState | null> => {
+      if (forceOpen) {
+        setLexiconPanels((prev) => (prev[target] ? { ...prev, [target]: false } : prev));
+      }
       const reqEpoch = ++translateReqEpochRef.current[target];
       const curState = translatorsRef.current[target];
       const extracted = extractTermsAndOperators(
@@ -992,12 +1108,30 @@ export function App() {
     [fetchTranslationForTarget, resetTranslatorForTarget],
   );
 
+  const handleToggleLexicon = (target: TranslatorTarget) => {
+    setLexiconPanels((prev) => {
+      const next = !prev[target];
+      if (next) {
+        setTranslators((tPrev) => ({
+          ...tPrev,
+          [target]: { ...tPrev[target], open: false },
+        }));
+      }
+      return { ...prev, [target]: next };
+    });
+  };
+
+  const handleCloseLexicon = (target: TranslatorTarget) => {
+    setLexiconPanels((prev) => ({ ...prev, [target]: false }));
+  };
+
   const handleToggleTranslator = (target: TranslatorTarget) => {
     const cur = translators[target];
     if (cur.open) {
       setTranslators((prev) => ({ ...prev, [target]: { ...prev[target], open: false } }));
       return;
     }
+    setLexiconPanels((prev) => ({ ...prev, [target]: false }));
     const text = getTargetInput(target);
     fetchTranslationForTarget(target, text, true);
   };
@@ -1499,24 +1633,6 @@ export function App() {
     }
   };
 
-  const handleSyncTokenNow = async () => {
-    const hasExtension =
-      extensionReady ||
-      (typeof document !== 'undefined' && document.documentElement.dataset.xSplitExtension === '1');
-    if (hasExtension) {
-      window.postMessage({ source: 'x_console_page', type: 'SYNC_TOKEN' }, '*');
-      appendUiLog('已向 Chrome 扩展请求同步最新 X 登录 auth_token...', 'info');
-      return;
-    }
-    try {
-      const res = await consoleApi.syncTokenXBrowser();
-      appendUiLog(res.detail || (res.synced ? '已同步 auth_token。' : '未读取到 auth_token。'), res.synced ? 'success' : 'warn');
-      refreshHealth();
-    } catch (err) {
-      appendUiLog(formatApiError(err, '同步 auth_token 失败'), 'warn');
-    }
-  };
-
   // Pick / Open Folder
   const handlePickFolder = async () => {
     try {
@@ -1600,7 +1716,7 @@ export function App() {
         }
         recordRecentSearch({ ...searchForm, keyword: cleanKeyword });
       } else if (linksList.length === 0) {
-        appendUiLog('请至少粘贴一条有效的 X / Twitter 链接。', 'error');
+        appendUiLog('请至少粘贴一条有效的 X 链接。', 'error');
         return;
       }
 
@@ -1774,7 +1890,7 @@ export function App() {
         onToggleTheme={() => setDarkMode((d) => !d)}
       />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
         <EnvironmentHealthBar
           activePlatform={activePlatform}
           health={health}
@@ -1787,9 +1903,7 @@ export function App() {
           isTaskRunning={taskStatus.status === 'running'}
           onChangeXBrowserMode={setXBrowserMode}
           onLaunchXBrowser={handleLaunchXBrowser}
-          onSyncTokenNow={handleSyncTokenNow}
           onUpdateCore={handleUpdateCore}
-          onOpenExtensionGuide={() => setExtGuideOpen(true)}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onOpenTgLogin={() => setTgAuthOpen(true)}
           onRefreshTgDialogs={() => refreshTgDialogs(true)}
@@ -1827,12 +1941,20 @@ export function App() {
             }}
             searchTranslator={translators.search}
             onToggleSearchTranslator={() => handleToggleTranslator('search')}
+            searchLexiconOpen={lexiconPanels.search}
+            onToggleSearchLexicon={() => handleToggleLexicon('search')}
+            onCloseSearchLexicon={() => handleCloseLexicon('search')}
             onTranslatorAction={(target, action) => handleTranslatorAction(target, action)}
             lexiconWords={lexiconWords}
             lexiconEntries={lexiconEntries}
+            lexiconCategories={lexiconCategories}
             onAddLexiconWord={handleAddLexiconWord}
             onUpdateLexiconEntry={handleUpdateLexiconEntry}
             onDeleteLexiconWord={handleDeleteLexiconWord}
+            onRecordLexiconClick={handleRecordLexiconClick}
+            onMoveLexiconWord={handleMoveLexiconWord}
+            onAddLexiconCategory={handleAddLexiconCategory}
+            onDeleteLexiconCategory={handleDeleteLexiconCategory}
             recentSearches={recentSearches}
             onApplyRecentSearch={(entry) => {
               const nextKw = entry.keyword || '';
@@ -1877,6 +1999,9 @@ export function App() {
             }}
             linksTranslator={translators.links}
             onToggleLinksTranslator={() => handleToggleTranslator('links')}
+            linksLexiconOpen={lexiconPanels.links}
+            onToggleLinksLexicon={() => handleToggleLexicon('links')}
+            onCloseLinksLexicon={() => handleCloseLexicon('links')}
           />
         ) : (
           <TelegramWorkspace
@@ -1893,12 +2018,20 @@ export function App() {
             onToggleTagOr={handleToggleTgTagOr}
             translator={translators.tg}
             onToggleTranslator={() => handleToggleTranslator('tg')}
+            lexiconOpen={lexiconPanels.tg}
+            onToggleLexicon={() => handleToggleLexicon('tg')}
+            onCloseLexicon={() => handleCloseLexicon('tg')}
             onTranslatorAction={(action) => handleTranslatorAction('tg', action)}
             lexiconWords={lexiconWords}
             lexiconEntries={lexiconEntries}
+            lexiconCategories={lexiconCategories}
             onAddLexiconWord={handleAddLexiconWord}
             onUpdateLexiconEntry={handleUpdateLexiconEntry}
             onDeleteLexiconWord={handleDeleteLexiconWord}
+            onRecordLexiconClick={handleRecordLexiconClick}
+            onMoveLexiconWord={handleMoveLexiconWord}
+            onAddLexiconCategory={handleAddLexiconCategory}
+            onDeleteLexiconCategory={handleDeleteLexiconCategory}
             onOpenTgLogin={() => setTgAuthOpen(true)}
           />
         )}
@@ -1960,7 +2093,6 @@ export function App() {
           appendUiLog('Token 与代理设置已保存生效。', 'success');
         }}
       />
-      <ExtensionGuideModal open={extGuideOpen} onClose={() => setExtGuideOpen(false)} />
       <TgAuthModal
         open={tgAuthOpen}
         tgStatus={tgStatus}

@@ -6,12 +6,10 @@ import {
   Eraser,
   ExternalLink,
   Filter,
-  History,
   Languages,
   Link2,
   RotateCcw,
   Search,
-  Sparkles,
   Upload,
 } from 'lucide-react';
 import type {
@@ -32,7 +30,6 @@ import {
   buildSearchQueryParts,
   buildSearchUrl,
   extractLinksFromText,
-  formatLangSummary,
   LANG_FILTER_OPTIONS,
   SEARCH_TAB_LABELS,
 } from '../utils/xQuery';
@@ -50,6 +47,9 @@ interface XWorkspaceProps {
   onResetSearchFilters: () => void;
   searchTranslator: TranslatorState;
   onToggleSearchTranslator: () => void;
+  searchLexiconOpen: boolean;
+  onToggleSearchLexicon: () => void;
+  onCloseSearchLexicon: () => void;
   onTranslatorAction: (
     target: 'search' | 'links',
     action:
@@ -67,9 +67,18 @@ interface XWorkspaceProps {
   ) => void;
   lexiconWords: string[];
   lexiconEntries: BuiltinLexiconEntry[];
-  onAddLexiconWord: (word: string, sourceLang?: 'auto' | TranslateLangCode) => Promise<BuiltinLexiconMutationResult>;
+  lexiconCategories: string[];
+  onAddLexiconWord: (
+    word: string,
+    sourceLang?: 'auto' | TranslateLangCode,
+    category?: string,
+  ) => Promise<BuiltinLexiconMutationResult>;
   onUpdateLexiconEntry: (payload: BuiltinLexiconUpdatePayload) => Promise<BuiltinLexiconMutationResult>;
   onDeleteLexiconWord: (word: string) => Promise<BuiltinLexiconMutationResult>;
+  onRecordLexiconClick: (word: string) => void;
+  onMoveLexiconWord: (word: string, category: string) => Promise<BuiltinLexiconMutationResult>;
+  onAddLexiconCategory: (name: string) => Promise<BuiltinLexiconMutationResult>;
+  onDeleteLexiconCategory: (name: string) => Promise<BuiltinLexiconMutationResult>;
   recentSearches: RecentSearchEntry[];
   onApplyRecentSearch: (entry: RecentSearchEntry) => void;
   onOpenSearchInX: (url: string) => void;
@@ -82,6 +91,9 @@ interface XWorkspaceProps {
   onResetLinksFilters: () => void;
   linksTranslator: TranslatorState;
   onToggleLinksTranslator: () => void;
+  linksLexiconOpen: boolean;
+  onToggleLinksLexicon: () => void;
+  onCloseLinksLexicon: () => void;
 }
 
 export const XWorkspace: React.FC<XWorkspaceProps> = ({
@@ -94,12 +106,20 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   onResetSearchFilters,
   searchTranslator,
   onToggleSearchTranslator,
+  searchLexiconOpen,
+  onToggleSearchLexicon,
+  onCloseSearchLexicon,
   onTranslatorAction,
   lexiconWords,
   lexiconEntries,
+  lexiconCategories,
   onAddLexiconWord,
   onUpdateLexiconEntry,
   onDeleteLexiconWord,
+  onRecordLexiconClick,
+  onMoveLexiconWord,
+  onAddLexiconCategory,
+  onDeleteLexiconCategory,
   recentSearches,
   onApplyRecentSearch,
   onOpenSearchInX,
@@ -112,11 +132,12 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   onResetLinksFilters,
   linksTranslator,
   onToggleLinksTranslator,
+  linksLexiconOpen,
+  onToggleLinksLexicon,
+  onCloseLinksLexicon,
 }) => {
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
   const [showLinksFilter, setShowLinksFilter] = useState(false);
-  const [searchLexiconOpen, setSearchLexiconOpen] = useState(false);
-  const [linksLexiconOpen, setLinksLexiconOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const searchQueryPreview = buildSearchQueryParts(searchForm);
@@ -144,24 +165,26 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   };
 
   return (
-    <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs space-y-4">
+    <section className="rounded-xl border border-stone-200/90 dark:border-stone-800 bg-white dark:bg-[#1C1B19] p-5 sm:p-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0">
-            1
+        <div className="flex items-baseline gap-2.5">
+          <span className="font-mono text-xs font-semibold text-[#C96442] dark:text-[#D97757] tabular-nums">
+            01
           </span>
-          <h2 className="text-sm sm:text-base font-bold">选择下载目标与筛选条件</h2>
+          <h2 className="text-sm sm:text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+            选择下载目标与筛选条件
+          </h2>
         </div>
 
-        <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+        <div className="inline-flex p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800">
           <button
             id="tab-search"
             type="button"
             onClick={() => onChangeMode('search')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
               mode === 'search'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
             }`}
           >
             <Search className="w-3.5 h-3.5" />
@@ -171,10 +194,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             id="tab-links"
             type="button"
             onClick={() => onChangeMode('links')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
               mode === 'links'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
             }`}
           >
             <Link2 className="w-3.5 h-3.5" />
@@ -184,22 +207,22 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
       </div>
 
       {mode === 'search' ? (
-        <div className="space-y-4">
-          {/* Keyword + Translator trigger */}
+        <div className="space-y-5">
+          {/* Keyword + Lexicon / Translator */}
           <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label htmlFor="search-keyword" className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                搜索关键词或 #标签（多个用空格分隔）
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <label htmlFor="search-keyword" className="text-[13px] font-medium text-stone-800 dark:text-stone-200">
+                搜索关键词或 #标签
               </label>
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+              <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer select-none">
                 <input
                   id="opt-keyword-or"
                   type="checkbox"
                   checked={searchForm.keywordOr}
                   onChange={(e) => onToggleSearchKeywordOr(e.target.checked)}
-                  className="rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
+                  className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
                 />
-                <span>多词满足其一 (OR)</span>
+                <span>多词 OR</span>
               </label>
             </div>
 
@@ -208,20 +231,20 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 id="search-keyword"
                 value={searchForm.keyword}
                 onChange={(next) => onUpdateSearchForm({ keyword: next })}
-                placeholder="例如：#插画 原创 或打字匹配词库（如：早）"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                placeholder="输入关键词或 #标签"
+                className="w-full h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15"
                 words={lexiconWords}
                 useOr={searchForm.keywordOr}
               />
               <button
                 id="btn-toggle-search-lexicon"
                 type="button"
-                onClick={() => setSearchLexiconOpen((v) => !v)}
+                onClick={onToggleSearchLexicon}
                 aria-expanded={searchLexiconOpen}
-                className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
+                className={`inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
                   searchLexiconOpen
-                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                    : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
                 }`}
               >
                 <BookOpen className="w-3.5 h-3.5" />
@@ -234,10 +257,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 id="btn-translate-search-kw"
                 type="button"
                 onClick={onToggleSearchTranslator}
-                className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
+                className={`inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
                   searchTranslator.open
-                    ? 'bg-indigo-600 border-indigo-600 text-white'
-                    : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60'
+                    ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                    : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
                 }`}
               >
                 <Languages className="w-3.5 h-3.5" />
@@ -248,8 +271,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   id="btn-clear-search-kw"
                   type="button"
                   onClick={() => onUpdateSearchForm({ keyword: '' })}
-                  className="inline-flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer shrink-0"
-                  title="清空关键词"
+                  className="inline-flex items-center gap-1 h-10 px-3 rounded-lg text-xs font-medium border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800 text-stone-600 dark:text-stone-300 transition-colors whitespace-nowrap cursor-pointer shrink-0"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                   <span>清空</span>
@@ -259,15 +281,20 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
 
             <BuiltinLexiconPanel
               open={searchLexiconOpen}
-              onClose={() => setSearchLexiconOpen(false)}
+              onClose={onCloseSearchLexicon}
               words={lexiconWords}
               entries={lexiconEntries}
+              categories={lexiconCategories}
               currentQuery={searchForm.keyword}
               useOr={searchForm.keywordOr}
               onUpdateQuery={(nextQuery) => onUpdateSearchForm({ keyword: nextQuery })}
               onAddWord={onAddLexiconWord}
               onUpdateEntry={onUpdateLexiconEntry}
               onDeleteWord={onDeleteLexiconWord}
+              onRecordClick={onRecordLexiconClick}
+              onMoveWord={onMoveLexiconWord}
+              onAddCategory={onAddLexiconCategory}
+              onDeleteCategory={onDeleteLexiconCategory}
             />
 
             <KeywordTranslator
@@ -293,11 +320,11 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             />
           </div>
 
-          {/* Core Filters Row */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* Core Filters Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
-              <label htmlFor="search-author" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                指定作者用户名 (可选)
+              <label htmlFor="search-author" className="block text-[13px] font-medium text-stone-700 dark:text-stone-300 mb-1.5">
+                指定作者用户名
               </label>
               <input
                 id="search-author"
@@ -305,12 +332,12 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 value={searchForm.author}
                 onChange={(e) => onUpdateSearchForm({ author: e.target.value })}
                 placeholder="@username 或 username"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-[13px] focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
               />
             </div>
 
             <div>
-              <label htmlFor="search-media" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+              <label htmlFor="search-media" className="block text-[13px] font-medium text-stone-700 dark:text-stone-300 mb-1.5">
                 媒体筛选类型
               </label>
               <select
@@ -322,7 +349,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     excludeVideos: e.target.value === 'filter:images' ? searchForm.excludeVideos : false,
                   })
                 }
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-[13px] focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
               >
                 <option value="filter:media">包含图片或视频的推文</option>
                 <option value="filter:images">仅包含图片的推文</option>
@@ -332,8 +359,8 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
 
             <div>
-              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                推文语言筛选 ({formatLangSummary(searchForm.langs)})
+              <span className="block text-[13px] font-medium text-stone-700 dark:text-stone-300 mb-1.5">
+                推文语言筛选
               </span>
               <div id="search-lang-opt" className="flex flex-wrap items-center gap-1.5">
                 {LANG_FILTER_OPTIONS.map((opt) => {
@@ -343,10 +370,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                       key={opt.value}
                       type="button"
                       onClick={() => onToggleSearchLang(opt.value)}
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                      className={`h-9 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                         active
-                          ? 'bg-indigo-600 border-indigo-600 text-white'
-                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-400'
+                          ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                          : 'bg-white dark:bg-[#161513] border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:border-[#C96442]/50'
                       }`}
                     >
                       {opt.label}
@@ -357,19 +384,19 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
 
             <div>
-              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+              <span className="block text-[13px] font-medium text-stone-700 dark:text-stone-300 mb-1.5">
                 搜索排序标签页
               </span>
-              <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              <div className="grid grid-cols-4 gap-0.5 p-0.5 h-9 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800">
                 {(['live', 'top', 'media', 'list'] as SearchTab[]).map((tab) => (
                   <button
                     key={tab}
                     type="button"
                     onClick={() => onUpdateSearchForm({ searchTab: tab })}
-                    className={`py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                    className={`rounded-md text-xs font-medium transition-colors cursor-pointer ${
                       searchForm.searchTab === tab
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'
+                        ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                        : 'text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
                     }`}
                   >
                     {SEARCH_TAB_LABELS[tab]}
@@ -379,11 +406,11 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Replies / Retweets Policy + Advanced Search */}
-          <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
-            <div className="flex flex-wrap items-end gap-3 text-xs text-slate-700 dark:text-slate-300">
+          {/* Policies + Advanced Search */}
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="flex flex-wrap items-end gap-4">
               <div>
-                <label htmlFor="search-retweets-mode" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="search-retweets-mode" className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
                   转发推文策略
                 </label>
                 <select
@@ -392,16 +419,16 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   onChange={(e) =>
                     onUpdateSearchForm({ retweetsMode: e.target.value as RetweetPolicy })
                   }
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs"
+                  className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-[13px] focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                 >
-                  <option value="false">排除纯转发（推荐）</option>
+                  <option value="false">排除纯转发</option>
                   <option value="true">包含转发推文</option>
                   <option value="original">包含转发并提取原推文</option>
                 </select>
               </div>
 
               <div>
-                <label htmlFor="search-replies-mode" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="search-replies-mode" className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
                   回复推文策略
                 </label>
                 <select
@@ -410,24 +437,24 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   onChange={(e) =>
                     onUpdateSearchForm({ repliesMode: e.target.value as ReplyPolicy })
                   }
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs"
+                  className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-[13px] focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                 >
-                  <option value="false">排除评论区回复（推荐）</option>
+                  <option value="false">排除评论区回复</option>
                   <option value="true">包含回复推文</option>
                   <option value="self">仅作者自回复</option>
                 </select>
               </div>
 
               {searchForm.mediaFilter === 'filter:images' && (
-                <label className="inline-flex items-center gap-1.5 pb-1.5 cursor-pointer select-none">
+                <label className="inline-flex items-center gap-2 h-9 text-[13px] text-stone-700 dark:text-stone-300 cursor-pointer select-none">
                   <input
                     id="search-exclude-videos"
                     type="checkbox"
                     checked={searchForm.excludeVideos}
                     onChange={(e) => onUpdateSearchForm({ excludeVideos: e.target.checked })}
-                    className="rounded border-slate-300 dark:border-slate-600 text-indigo-600"
+                    className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
                   />
-                  <span>纯图片帖（同时排除视频帖）</span>
+                  <span>纯图片帖</span>
                 </label>
               )}
             </div>
@@ -436,51 +463,51 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAdvancedSearch((v) => !v)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer"
               >
-                <Filter className="w-3.5 h-3.5" />
-                <span>{showAdvancedSearch ? '收起时间与点赞筛选' : '时间范围与最低点赞'}</span>
+                <Filter className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
+                <span>{showAdvancedSearch ? '收起时间与点赞' : '时间与点赞筛选'}</span>
               </button>
               <button
                 id="btn-reset-search-filters"
                 type="button"
                 onClick={onResetSearchFilters}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer"
               >
-                <RotateCcw className="w-3 h-3" />
-                <span>重置筛选</span>
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>重置</span>
               </button>
             </div>
           </div>
 
           {showAdvancedSearch && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-xl bg-stone-50/80 dark:bg-[#161513]/70 border border-stone-200/80 dark:border-stone-800">
               <div>
-                <label htmlFor="search-since" className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  起始日期 (最早)
+                <label htmlFor="search-since" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
+                  起始日期
                 </label>
                 <input
                   id="search-since"
                   type="date"
                   value={searchForm.sinceDate}
                   onChange={(e) => onUpdateSearchForm({ sinceDate: e.target.value })}
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                 />
               </div>
               <div>
-                <label htmlFor="search-until" className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  截止日期 (最晚)
+                <label htmlFor="search-until" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
+                  截止日期
                 </label>
                 <input
                   id="search-until"
                   type="date"
                   value={searchForm.untilDate}
                   onChange={(e) => onUpdateSearchForm({ untilDate: e.target.value })}
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                 />
               </div>
               <div>
-                <label htmlFor="search-min-faves" className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="search-min-faves" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
                   最少点赞数过滤
                 </label>
                 <input
@@ -489,26 +516,22 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   min={0}
                   value={searchForm.minFaves}
                   onChange={(e) => onUpdateSearchForm({ minFaves: e.target.value })}
-                  placeholder="例如：100"
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  placeholder="例如 100"
+                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                 />
               </div>
             </div>
           )}
 
-          {/* Recent searches */}
           {recentSearches.length > 0 && (
-            <div id="recent-searches-bar" className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 mr-1">
-                <History className="w-3 h-3" />
-                最近搜索:
-              </span>
+            <div id="recent-searches-bar" className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-stone-400 mr-1">最近：</span>
               {recentSearches.map((entry, idx) => (
                 <button
                   key={`${entry.query}-${idx}`}
                   type="button"
                   onClick={() => onApplyRecentSearch(entry)}
-                  className="px-2 py-0.5 rounded-md text-[11px] bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer truncate max-w-[220px]"
+                  className="px-2.5 py-1 rounded-md text-xs bg-stone-100/80 dark:bg-stone-800 hover:bg-[#C96442]/10 hover:text-[#C96442] dark:hover:text-[#D97757] text-stone-700 dark:text-stone-300 transition-colors cursor-pointer truncate max-w-[220px]"
                   title={entry.query}
                 >
                   {entry.label || entry.keyword || entry.author || entry.query}
@@ -517,74 +540,74 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
           )}
 
-          {/* Live query & URL preview */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2">
+          {/* Hairline-separated Live Query Preview (Zero nested box) */}
+          <div className="border-t border-stone-100 dark:border-stone-800 pt-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
-                <span>实时搜索表达式预览</span>
+              <div className="flex items-baseline gap-2.5">
+                <span className="text-[13px] font-medium text-stone-800 dark:text-stone-200">
+                  实时搜索表达式
+                </span>
                 {syncStatusText && (
-                  <span className="text-[11px] font-normal text-indigo-600 dark:text-indigo-400">
-                    ({syncStatusText})
-                  </span>
+                  <span className="text-xs text-[#C96442] dark:text-[#D97757]">· {syncStatusText}</span>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300 cursor-pointer select-none">
                   <input
                     id="opt-auto-sync-search"
                     type="checkbox"
                     checked={searchForm.autoSyncSearch}
                     onChange={(e) => onUpdateSearchForm({ autoSyncSearch: e.target.checked })}
-                    className="rounded border-slate-300 dark:border-slate-600 text-indigo-600"
+                    className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
                   />
                   <span>输入即同步至右侧分屏 X</span>
                 </label>
 
-                <button
-                  id="btn-open-search-in-x"
-                  type="button"
-                  disabled={!searchUrlPreview}
-                  onClick={() => searchUrlPreview && onOpenSearchInX(searchUrlPreview)}
-                  title="优先在右侧 X 拆分视图中直接打开当前搜索"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  <span>在 X 打开</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    id="btn-open-search-in-x"
+                    type="button"
+                    disabled={!searchUrlPreview}
+                    onClick={() => searchUrlPreview && onOpenSearchInX(searchUrlPreview)}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white dark:bg-[#1C1B19] border border-stone-200 dark:border-stone-700 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757] disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>在 X 打开</span>
+                  </button>
 
-                <button
-                  id="btn-copy-search-url"
-                  type="button"
-                  disabled={!searchUrlPreview}
-                  onClick={() => searchUrlPreview && onCopySearchUrl(searchUrlPreview)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  <ClipboardCopy className="w-3 h-3" />
-                  <span>复制链接</span>
-                </button>
+                  <button
+                    id="btn-copy-search-url"
+                    type="button"
+                    disabled={!searchUrlPreview}
+                    onClick={() => searchUrlPreview && onCopySearchUrl(searchUrlPreview)}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white dark:bg-[#1C1B19] border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800 disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    <ClipboardCopy className="w-3.5 h-3.5" />
+                    <span>复制链接</span>
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div className="text-xs font-mono text-slate-700 dark:text-slate-300 break-all bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2">
-              {searchQueryPreview || '请填写搜索关键词、标签或指定作者以生成检索式...'}
+            <div className="rounded-lg bg-stone-50 dark:bg-[#161513] border border-stone-100 dark:border-stone-800/70 px-3.5 py-2.5 text-xs font-mono text-stone-700 dark:text-stone-300 break-all">
+              {searchQueryPreview || '输入关键词、#标签或作者后将在此生成搜索表达式'}
             </div>
           </div>
         </div>
       ) : (
-        /* Direct Links mode */
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+        /* Direct Links Mode */
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="inline-flex p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800">
               <button
                 id="btn-link-single"
                 type="button"
                 onClick={() => onUpdateLinksForm({ batchMode: false })}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                   !linksForm.batchMode
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300'
+                    ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                    : 'text-stone-600 dark:text-stone-400'
                 }`}
               >
                 单条链接
@@ -593,23 +616,23 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 id="btn-link-batch"
                 type="button"
                 onClick={() => onUpdateLinksForm({ batchMode: true })}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                   linksForm.batchMode
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300'
+                    ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                    : 'text-stone-600 dark:text-stone-400'
                 }`}
               >
-                批量粘贴多条 / 导入 TXT
+                批量粘贴 / 导入 TXT
               </button>
             </div>
 
             <button
               type="button"
               onClick={() => setShowLinksFilter((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors cursor-pointer"
             >
-              <Filter className="w-3.5 h-3.5" />
-              <span>{showLinksFilter ? '收起链接二次筛选' : '可选：对链接结果追加筛选'}</span>
+              <Filter className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
+              <span>{showLinksFilter ? '收起链接筛选' : '链接筛选'}</span>
             </button>
           </div>
 
@@ -620,25 +643,25 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 type="url"
                 value={linksForm.singleUrl}
                 onChange={(e) => onUpdateLinksForm({ singleUrl: e.target.value })}
-                placeholder="粘贴推文链接、作者主页、喜欢列表或媒体页，例如 https://x.com/username/media"
-                className="flex-1 min-w-[200px] px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                placeholder="粘贴 X 链接"
+                className="flex-1 min-w-[200px] h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-sm focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
               />
               <button
                 id="btn-open-single-in-x"
                 type="button"
                 disabled={!linksForm.singleUrl.trim()}
                 onClick={() => onOpenSearchInX(linksForm.singleUrl.trim())}
-                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-stone-700 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757] disabled:opacity-45 transition-colors cursor-pointer shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>打开链接</span>
               </button>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-slate-500 dark:text-slate-400">
-                  已识别 <strong className="text-slate-800 dark:text-slate-100">{extractedBatchUrls.length}</strong> 条有效 X 链接（支持换行、空格或混杂文本提取）
+                <span className="text-stone-500 dark:text-stone-400 tabular-nums">
+                  已识别 {extractedBatchUrls.length} 条 X 链接
                 </span>
                 <div className="flex items-center gap-2">
                   <input
@@ -651,15 +674,15 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
                   >
-                    <Upload className="w-3 h-3" />
+                    <Upload className="w-3.5 h-3.5" />
                     <span>导入 TXT</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleDedupeBatch}
-                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    className="h-8 px-3 rounded-lg border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
                   >
                     整理并去重
                   </button>
@@ -670,23 +693,23 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 rows={4}
                 value={linksForm.batchUrls}
                 onChange={(e) => onUpdateLinksForm({ batchUrls: e.target.value })}
-                placeholder="每行粘贴一条 X / Twitter 链接，也支持粘贴整段含链接的文本..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                placeholder="每行粘贴一条 X 链接"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs font-mono focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
               />
             </div>
           )}
 
           {showLinksFilter && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold">下载这些链接时附加正文/媒体二次过滤</span>
+            <div className="border-t border-stone-100 dark:border-stone-800 pt-4 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-stone-800 dark:text-stone-200">二次筛选</span>
                 <button
                   id="btn-reset-links-filters"
                   type="button"
                   onClick={onResetLinksFilters}
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
                 >
-                  <RotateCcw className="w-3 h-3" />
+                  <RotateCcw className="w-3.5 h-3.5" />
                   <span>重置筛选</span>
                 </button>
               </div>
@@ -696,32 +719,33 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   id="links-keyword"
                   value={linksForm.keyword}
                   onChange={(next) => onUpdateLinksForm({ keyword: next })}
-                  placeholder="只下载正文中包含这些关键词或 #标签的推文..."
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none"
+                  placeholder="输入关键词或 #标签"
+                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                   words={lexiconWords}
                   useOr={linksForm.keywordOr}
                 />
                 <button
                   id="btn-toggle-links-lexicon"
                   type="button"
-                  onClick={() => setLinksLexiconOpen((v) => !v)}
+                  onClick={onToggleLinksLexicon}
                   aria-expanded={linksLexiconOpen}
-                  className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
                     linksLexiconOpen
-                      ? 'bg-emerald-600 border-emerald-600 text-white'
-                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                      : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
                   }`}
                 >
                   <BookOpen className="w-3.5 h-3.5" />
                   <span>词库</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 transition-transform ${linksLexiconOpen ? 'rotate-180' : ''}`}
-                  />
                 </button>
                 <button
                   type="button"
                   onClick={onToggleLinksTranslator}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 cursor-pointer shrink-0"
+                  className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                    linksTranslator.open
+                      ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                      : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
+                  }`}
                 >
                   <Languages className="w-3.5 h-3.5" />
                   <span>多语言</span>
@@ -731,20 +755,19 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     id="btn-clear-links-kw"
                     type="button"
                     onClick={() => onUpdateLinksForm({ keyword: '' })}
-                    className="inline-flex items-center gap-1 px-2 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer shrink-0"
-                    title="清空关键词"
+                    className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800 text-stone-600 dark:text-stone-300 cursor-pointer shrink-0"
                   >
                     <Eraser className="w-3.5 h-3.5" />
                     <span>清空</span>
                   </button>
                 )}
-                <label className="inline-flex items-center gap-1 text-xs cursor-pointer shrink-0">
+                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer shrink-0">
                   <input
                     id="links-opt-keyword-or"
                     type="checkbox"
                     checked={linksForm.keywordOr}
                     onChange={(e) => onToggleLinksKeywordOr(e.target.checked)}
-                    className="rounded border-slate-300 text-indigo-600"
+                    className="rounded border-stone-300 accent-[#C96442] dark:accent-[#D97757]"
                   />
                   <span>OR</span>
                 </label>
@@ -752,15 +775,20 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
 
               <BuiltinLexiconPanel
                 open={linksLexiconOpen}
-                onClose={() => setLinksLexiconOpen(false)}
+                onClose={onCloseLinksLexicon}
                 words={lexiconWords}
                 entries={lexiconEntries}
+                categories={lexiconCategories}
                 currentQuery={linksForm.keyword}
                 useOr={linksForm.keywordOr}
                 onUpdateQuery={(nextQuery) => onUpdateLinksForm({ keyword: nextQuery })}
                 onAddWord={onAddLexiconWord}
                 onUpdateEntry={onUpdateLexiconEntry}
                 onDeleteWord={onDeleteLexiconWord}
+                onRecordClick={onRecordLexiconClick}
+                onMoveWord={onMoveLexiconWord}
+                onAddCategory={onAddLexiconCategory}
+                onDeleteCategory={onDeleteLexiconCategory}
               />
 
               <KeywordTranslator
@@ -785,16 +813,16 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 onClose={() => onTranslatorAction('links', { type: 'close' })}
               />
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="links-media" className="block text-[11px] font-medium mb-1">
+                  <label htmlFor="links-media" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
                     媒体格式过滤
                   </label>
                   <select
                     id="links-media"
                     value={linksForm.mediaFilter}
                     onChange={(e) => onUpdateLinksForm({ mediaFilter: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs"
                   >
                     <option value="">默认不限制媒体格式</option>
                     <option value="filter:images">仅下载图片</option>
@@ -803,7 +831,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 </div>
 
                 <div>
-                  <span className="block text-[11px] font-medium mb-1">推文语言限制</span>
+                  <span className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">推文语言限制</span>
                   <div className="flex flex-wrap gap-1.5">
                     {LANG_FILTER_OPTIONS.map((opt) => {
                       const active = linksForm.langs.includes(opt.value);
@@ -812,10 +840,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                           key={opt.value}
                           type="button"
                           onClick={() => onToggleLinksLang(opt.value)}
-                          className={`px-2 py-1 rounded-lg text-[11px] border cursor-pointer ${
+                          className={`h-9 px-2.5 rounded-lg text-xs border cursor-pointer transition-colors ${
                             active
-                              ? 'bg-indigo-600 border-indigo-600 text-white'
-                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                              ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                              : 'bg-white dark:bg-[#161513] border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:border-[#C96442]/50'
                           }`}
                         >
                           {opt.label}
@@ -826,9 +854,9 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="links-retweets-mode" className="block text-[11px] font-medium mb-1">
+                  <label htmlFor="links-retweets-mode" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
                     转发推文策略
                   </label>
                   <select
@@ -837,16 +865,16 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     onChange={(e) =>
                       onUpdateLinksForm({ retweetsMode: e.target.value as RetweetPolicy })
                     }
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs"
                   >
-                    <option value="false">排除纯转发（推荐）</option>
+                    <option value="false">排除纯转发</option>
                     <option value="true">包含转发推文</option>
                     <option value="original">包含转发并提取原推文</option>
                   </select>
                 </div>
 
                 <div>
-                  <label htmlFor="links-replies-mode" className="block text-[11px] font-medium mb-1">
+                  <label htmlFor="links-replies-mode" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
                     回复推文策略
                   </label>
                   <select
@@ -855,9 +883,9 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     onChange={(e) =>
                       onUpdateLinksForm({ repliesMode: e.target.value as ReplyPolicy })
                     }
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs"
                   >
-                    <option value="false">排除评论区回复（推荐）</option>
+                    <option value="false">排除评论区回复</option>
                     <option value="true">包含回复推文</option>
                     <option value="self">仅作者自回复</option>
                   </select>

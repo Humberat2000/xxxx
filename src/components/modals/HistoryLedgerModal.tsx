@@ -13,8 +13,6 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({ open, on
   const [search, setSearch] = useState('');
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [total, setTotal] = useState(0);
-  const [filePath, setFilePath] = useState('');
-  const [dbPath, setDbPath] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [armedClearAll, setArmedClearAll] = useState(false);
@@ -27,8 +25,6 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({ open, on
         const res = await consoleApi.getHistory(q.trim());
         setEntries(res.entries || []);
         setTotal(res.total || 0);
-        setFilePath(res.path || '');
-        setDbPath(res.db_path || '');
         onChanged(res.total || 0);
       } catch (err) {
         setError(formatApiError(err, '读取去重记录失败'));
@@ -89,35 +85,32 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({ open, on
   return (
     <div
       id="history-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-4xl max-h-[85vh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+      <div className="w-full max-w-4xl max-h-[85vh] rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-5 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <h3 className="text-sm font-bold flex items-center gap-2">
+            <h3 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100 flex items-center gap-2">
               <Database className="w-4 h-4 text-emerald-500" />
               <span>全局去重台账管理 (共 {total} 条)</span>
             </h3>
-            <p className="text-[11px] font-mono text-slate-400 truncate">
-              {dbPath ? `${dbPath} ⇄ ${filePath}` : filePath}
-            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+        <div className="px-5 py-3 border-b border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
           <div className="flex items-center gap-2 flex-1 min-w-[200px]">
             <div className="relative flex-1 max-w-sm">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 id="history-search-input"
                 type="text"
@@ -128,13 +121,13 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({ open, on
                   loadHistory(val);
                 }}
                 placeholder="筛选文件名、推文/消息 ID 或链接..."
-                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70"
+                className="w-full h-9 pl-8 pr-3 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
               />
             </div>
             <button
               type="button"
               onClick={() => loadHistory(search)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>刷新</span>
@@ -145,7 +138,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({ open, on
             <button
               type="button"
               onClick={handleOpenFile}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
             >
               <FileText className="w-3.5 h-3.5" />
               <span>打开文本文件</span>
@@ -155,7 +148,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({ open, on
               type="button"
               disabled={total === 0}
               onClick={handleClearAll}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-medium disabled:opacity-40 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg font-medium disabled:opacity-40 cursor-pointer transition-colors ${
                 armedClearAll
                   ? 'bg-rose-600 text-white'
                   : 'border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
@@ -168,47 +161,51 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({ open, on
         </div>
 
         {error && (
-          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 border-b border-rose-200 dark:border-rose-800">
+          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 border-b border-rose-200 dark:border-rose-900">
             {error}
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+        <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800 text-xs">
           {loading && entries.length === 0 ? (
-            <div className="py-12 text-center text-slate-400">正在加载去重台账...</div>
+            <div className="py-12 text-center text-stone-400">正在加载去重台账...</div>
           ) : entries.length === 0 ? (
-            <div className="py-12 text-center text-slate-400">
+            <div className="py-12 text-center text-stone-400">
               {search ? '没有匹配的去重记录。' : '当前暂无任何去重记录。'}
             </div>
           ) : (
             entries.map((entry, idx) => (
               <div
                 key={`${entry.id ?? entry.lineIndex}-${idx}`}
-                className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-stone-50/80 dark:hover:bg-stone-800/40 transition-colors"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100 truncate">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono font-medium text-stone-800 dark:text-stone-100 truncate">
                       {entry.filename || entry.platformId}
                     </span>
                     {entry.platformId && (
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] text-slate-500">
-                        {entry.platformId}
+                      <span className="font-mono text-[11px] text-stone-400 dark:text-stone-500 shrink-0 tabular-nums">
+                        · {entry.platformId}
                       </span>
                     )}
                     {entry.timestamp && (
-                      <span className="text-[10px] text-slate-400">{entry.timestamp}</span>
+                      <span className="text-[11px] text-stone-400 dark:text-stone-500 shrink-0 tabular-nums">
+                        · {entry.timestamp}
+                      </span>
                     )}
                   </div>
                   {entry.url && (
-                    <div className="font-mono text-[11px] text-slate-400 truncate">{entry.url}</div>
+                    <div className="font-mono text-[11px] text-stone-400 dark:text-stone-500 truncate">
+                      {entry.url}
+                    </div>
                   )}
                 </div>
 
                 <button
                   type="button"
                   onClick={() => handleRemoveEntry(entry)}
-                  className="shrink-0 px-2.5 py-1 rounded-lg text-[11px] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                  className="shrink-0 h-7 px-2.5 rounded-md text-xs border border-stone-200 dark:border-stone-700/80 text-stone-600 dark:text-stone-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors"
                 >
                   移除
                 </button>

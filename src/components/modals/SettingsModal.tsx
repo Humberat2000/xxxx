@@ -5,13 +5,10 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  Globe,
-  KeyRound,
   Plus,
   RefreshCw,
-  Server,
+  RotateCcw,
   ShieldAlert,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,6 +21,8 @@ interface SettingsModalProps {
   onClose: () => void;
   onSaved: () => void;
 }
+
+type SettingsTab = 'general' | 'models' | 'prompt';
 
 interface KeySlotDraft {
   id: string;
@@ -174,6 +173,8 @@ function collectBoundModels(groups: ApiGroupDraft[]): string[] {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onSaved }) => {
+  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+
   const [authToken, setAuthToken] = useState('');
   const [proxy, setProxy] = useState('');
   const [proxyMode, setProxyMode] = useState<'auto' | 'manual'>('auto');
@@ -204,6 +205,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
 
   const [grokModel, setGrokModel] = useState('');
   const [grokUseProxy, setGrokUseProxy] = useState(false);
+  const [grokSystemPrompt, setGrokSystemPrompt] = useState('');
+  const [defaultSystemPrompt, setDefaultSystemPrompt] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -221,6 +224,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
         setProxy(data.proxy || '');
         setProxyMode(data.proxy_mode === 'manual' ? 'manual' : 'auto');
         setGrokUseProxy(Boolean(data.grok_use_proxy));
+        const fallbackPrompt = data.default_grok_system_prompt || data.grok_system_prompt || '';
+        setDefaultSystemPrompt(fallbackPrompt);
+        setGrokSystemPrompt(data.grok_system_prompt || fallbackPrompt);
 
         const serverModels = Array.isArray(data.ai_models) ? data.ai_models : DEFAULT_AI_MODELS;
         setAiModels(serverModels);
@@ -234,7 +240,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
         const resolvedActiveModel = serverModelBound ? serverModel : boundList[0] || '';
         setGrokModel(resolvedActiveModel);
 
-        // Expand active group/key (or first group/key) by default while keeping extra entries neatly collapsed
         let activeGroupId = nextGroups[0]?.id || 'group-1';
         let activeKeyId = nextGroups[0]?.keys[0]?.id || 'key-1';
         if (resolvedActiveModel) {
@@ -405,8 +410,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
     );
   };
 
-  // Strict 1-to-N binding across ALL groups & keys:
-  // Each model can belong to at most ONE Key; selecting it in another Key transfers it automatically.
   const handleToggleModelBinding = (targetKeyId: string, modelName: string) => {
     const cleaned = modelName.trim();
     if (!cleaned) return;
@@ -539,21 +542,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
         grok_api_base: primaryGroup?.api_base.trim() || '',
         grok_model: grokModel.trim(),
         grok_use_proxy: grokUseProxy,
+        grok_system_prompt: grokSystemPrompt.trim(),
         ai_models: aiModels,
         ai_api_groups: groupsPayload,
       });
 
+      if (typeof res.default_grok_system_prompt === 'string') {
+        setDefaultSystemPrompt(res.default_grok_system_prompt);
+      }
+      if (typeof res.grok_system_prompt === 'string') {
+        setGrokSystemPrompt(res.grok_system_prompt);
+      }
       if (Array.isArray(res.ai_models)) {
         setAiModels(res.ai_models);
       }
       if (Array.isArray(res.ai_api_groups) && res.ai_api_groups.length > 0) {
         setApiGroups(mapGroupsToDrafts(res.ai_api_groups));
       }
-      setFeedback({ kind: 'success', text: '设置已保存到本地配置文件。' });
+      setFeedback({ kind: 'success', text: '设置已保存。' });
       onSaved();
       setTimeout(() => {
         onClose();
-      }, 300);
+      }, 280);
     } catch (err) {
       setFeedback({ kind: 'error', text: formatApiError(err, '保存失败') });
     } finally {
@@ -567,39 +577,74 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
         activeBoundInfo.key.api_key_input.trim()),
   );
   const activeBaseReady = Boolean(activeBoundInfo?.group.api_base.trim());
+  const isPromptCustomized = Boolean(
+    defaultSystemPrompt && grokSystemPrompt.trim() !== defaultSystemPrompt.trim(),
+  );
 
   return (
     <div
       id="settings-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between sticky top-0 bg-white dark:bg-slate-900 z-20">
-          <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-indigo-500" />
-            <h3 className="text-sm font-bold">X Token、代理与翻译 API 设置</h3>
+      <div className="w-full max-w-3xl h-[min(680px,88vh)] flex flex-col rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl overflow-hidden">
+        {/* Clean Header + Underline Tab Bar */}
+        <div className="px-6 pt-5 border-b border-stone-200/80 dark:border-stone-800 shrink-0">
+          <div className="flex items-center justify-between gap-4 pb-4">
+            <h3 className="text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+              Token 与代理设置
+            </h3>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer"
+              aria-label="关闭设置"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+
+          <nav className="flex items-center gap-6" aria-label="设置分类">
+            {(
+              [
+                { id: 'general', label: '通用与代理' },
+                { id: 'models', label: '模型与 API 密钥' },
+                { id: 'prompt', label: '翻译提示词' },
+              ] as Array<{ id: SettingsTab; label: string }>
+            ).map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`pb-3 text-[13px] font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'border-[#C96442] dark:border-[#D97757] text-[#C96442] dark:text-[#D97757]'
+                      : 'border-transparent text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
         </div>
 
-        <form onSubmit={handleSave} className="p-5 space-y-4 text-xs">
-          {loading ? (
-            <div className="py-6 text-center text-slate-400">正在加载当前配置...</div>
-          ) : (
-            <>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <form onSubmit={handleSave} className="flex-1 min-h-0 flex flex-col">
+          <div className="ui-scroll flex-1 overflow-y-auto px-6 py-6">
+            {loading ? (
+              <div className="py-16 text-center text-sm text-stone-400">正在加载设置...</div>
+            ) : activeTab === 'general' ? (
+              <div className="space-y-6">
                 <div>
-                  <label htmlFor="cfg-auth-token" className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                    X (Twitter) Cookie: auth_token
+                  <label
+                    htmlFor="cfg-auth-token"
+                    className="block text-[13px] font-medium text-stone-800 dark:text-stone-200 mb-2"
+                  >
+                    X Cookie: auth_token
                   </label>
                   <div className="relative">
                     <input
@@ -607,37 +652,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                       type={showToken ? 'text' : 'password'}
                       value={authToken}
                       onChange={(e) => setAuthToken(e.target.value)}
-                      placeholder="填入 40 位左右的 auth_token，或使用浏览器扩展同步"
-                      className="w-full pr-9 pl-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                      placeholder="填入 auth_token"
+                      className="w-full h-10 pr-10 pl-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] font-mono text-[13px] text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15"
                     />
                     <button
                       type="button"
                       onClick={() => setShowToken((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
                       title={showToken ? '隐藏' : '显示'}
                     >
                       {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                    仅保存在本机 user_settings.json，用于 X 搜索与受限推文。
-                  </p>
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="cfg-proxy" className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
-                      <Globe className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>网络代理地址</span>
+                <div className="border-t border-stone-100 dark:border-stone-800 pt-6 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <label
+                      htmlFor="cfg-proxy"
+                      className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                    >
+                      网络代理地址
                     </label>
-                    <div className="inline-flex items-center gap-1">
+
+                    <div className="inline-flex items-center p-0.5 rounded-lg bg-stone-100 dark:bg-stone-800 border border-stone-200/80 dark:border-stone-700">
                       <button
                         type="button"
                         onClick={() => setProxyMode('auto')}
-                        className={`px-2 py-0.5 rounded-md text-[10px] border cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                           proxyMode === 'auto'
-                            ? 'bg-indigo-600 border-indigo-600 text-white'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            ? 'bg-white dark:bg-[#1C1B19] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                            : 'text-stone-500 dark:text-stone-400 hover:text-stone-800'
                         }`}
                       >
                         自动系统
@@ -645,10 +690,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                       <button
                         type="button"
                         onClick={() => setProxyMode('manual')}
-                        className={`px-2 py-0.5 rounded-md text-[10px] border cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                           proxyMode === 'manual'
-                            ? 'bg-indigo-600 border-indigo-600 text-white'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            ? 'bg-white dark:bg-[#1C1B19] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                            : 'text-stone-500 dark:text-stone-400 hover:text-stone-800'
                         }`}
                       >
                         手动
@@ -656,7 +701,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2.5">
                     <input
                       id="cfg-proxy"
                       type="text"
@@ -666,98 +711,91 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                         setProxyMode('manual');
                       }}
                       placeholder="http://127.0.0.1:7890"
-                      className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                      className="flex-1 min-w-0 h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] font-mono text-[13px] text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15"
                     />
                     <button
                       type="button"
                       onClick={handleProbeProxy}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer shrink-0"
-                      title="探测并读取系统代理"
+                      className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer shrink-0 transition-colors"
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>探测</span>
+                      <RefreshCw className="w-3.5 h-3.5 text-stone-500" />
+                      <span>探测系统代理</span>
                     </button>
                   </div>
                 </div>
-              </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 p-3.5 space-y-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                    <span>词库补全翻译 API（按 Base URL 分组 · 多 Key 绑定）</span>
-                  </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    已绑 {allBoundModels.length} 个模型 · {apiGroups.length} 个 API 组 · {totalKeysCount} 个 Key
-                  </span>
+                <div className="border-t border-stone-100 dark:border-stone-800 pt-5">
+                  <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                    <input
+                      id="cfg-grok-use-proxy"
+                      type="checkbox"
+                      checked={grokUseProxy}
+                      onChange={(e) => setGrokUseProxy(e.target.checked)}
+                      className="w-4 h-4 rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
+                    />
+                    <span className="text-[13px] font-medium text-stone-800 dark:text-stone-200">
+                      API 请求走代理
+                    </span>
+                  </label>
                 </div>
-
-                {/* Active Model Selector (Bound-Models Only) */}
-                <div className="space-y-1.5">
+              </div>
+            ) : activeTab === 'models' ? (
+              <div className="space-y-6">
+                {/* Active Model Section (Flat, zero nested cards) */}
+                <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="cfg-grok-model" className="block font-semibold text-slate-700 dark:text-slate-200">
+                    <label
+                      htmlFor="cfg-grok-model"
+                      className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                    >
                       当前调用模型
                     </label>
-                    <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                      仅展示已绑定 Key 的模型 · 管理模型库请在下方点击「选择 / 绑定模型」
-                    </span>
+                    {activeBoundInfo && (
+                      <span
+                        className={`text-xs ${
+                          activeKeyReady && activeBaseReady
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-[#C96442] dark:text-[#D97757]'
+                        }`}
+                      >
+                        {activeBoundInfo.group.name || 'API 组'} · {activeBoundInfo.key.name || 'Key'}
+                        {!activeBaseReady ? ' · 未填 Base URL' : !activeKeyReady ? ' · 未填 Key' : ''}
+                      </span>
+                    )}
                   </div>
+
                   <ModelCombobox
                     id="cfg-grok-model"
                     value={grokModel}
                     onChange={setGrokModel}
                     boundModels={allBoundModels}
                     bindingByModel={bindingByModel}
-                    placeholder={
-                      allBoundModels.length > 0 ? '请选择已绑定 Key 的模型' : '请先在下方 API 组中为 Key 绑定模型'
-                    }
+                    placeholder={allBoundModels.length > 0 ? '请选择模型' : '请先在下方绑定模型'}
                   />
-
-                  {activeBoundInfo ? (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
-                          activeKeyReady && activeBaseReady
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        <span>
-                          路由：{activeBoundInfo.group.name || 'API 组'} · {activeBoundInfo.key.name || 'Key'}
-                          {!activeBaseReady
-                            ? '（该 API 组尚未填写 Base URL）'
-                            : !activeKeyReady
-                              ? '（该 Key 窗口尚未填写 API Key）'
-                              : '（配置已就绪）'}
-                        </span>
-                      </span>
-                    </div>
-                  ) : (
-                    allBoundModels.length === 0 && (
-                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                        暂无可调用模型：请在下方任意 Key 窗口点击「选择 / 绑定模型」绑定至少一个模型。
-                      </div>
-                    )
-                  )}
                 </div>
 
                 {/* API Endpoint Groups */}
-                <div className="space-y-2.5 pt-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-700 dark:text-slate-200">
-                      API 地址分组（同组共享 Base URL · 组与 Key 均可点击折叠）
-                    </span>
+                <div className="border-t border-stone-100 dark:border-stone-800 pt-6 space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-baseline gap-3 min-w-0">
+                      <span className="text-[13px] font-semibold text-stone-900 dark:text-stone-100">
+                        API 地址分组
+                      </span>
+                      <span className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
+                        {apiGroups.length} 组 · {totalKeysCount} Key · {allBoundModels.length} 模型
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={handleAddApiGroup}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-[11px] font-medium cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-medium cursor-pointer shrink-0 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>添加 API 组</span>
                     </button>
                   </div>
 
-                  <div className="space-y-2.5">
+                  <div className="space-y-3">
                     {apiGroups.map((group, gIdx) => {
                       const isGroupExpanded = Boolean(expandedGroupIds[group.id]);
                       const canDeleteGroup = apiGroups.length > 1;
@@ -766,9 +804,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                       return (
                         <div
                           key={group.id}
-                          className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900/90 overflow-hidden"
+                          className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] overflow-hidden"
                         >
-                          {/* Collapsible API Group Header */}
+                          {/* Group Header Row */}
                           <div
                             role="button"
                             tabIndex={0}
@@ -779,15 +817,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                 toggleGroupExpanded(group.id);
                               }
                             }}
-                            className="px-3 py-2.5 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors cursor-pointer select-none"
+                            className="px-4 py-3 flex items-center justify-between gap-3 bg-stone-50/70 dark:bg-stone-900/50 hover:bg-stone-100/70 dark:hover:bg-stone-800/60 transition-colors cursor-pointer select-none"
                           >
-                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
                               {isGroupExpanded ? (
-                                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                                <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
                               ) : (
-                                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                                <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
                               )}
-                              <Server className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                               <input
                                 type="text"
                                 value={group.name}
@@ -798,27 +835,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                 }
                                 placeholder={`API 组 ${gIdx + 1}`}
                                 aria-label={`API 组 ${gIdx + 1} 名称`}
-                                className="w-28 sm:w-36 px-1.5 py-0.5 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-indigo-400 bg-transparent font-semibold text-xs text-slate-800 dark:text-slate-100 focus:outline-none cursor-text"
+                                className="w-28 sm:w-32 px-1.5 py-0.5 rounded border border-transparent hover:border-stone-300 dark:hover:border-stone-700 focus:border-[#C96442] dark:focus:border-[#D97757] bg-transparent font-semibold text-[13px] text-stone-900 dark:text-stone-100 focus:outline-none cursor-text"
                               />
-                              <span className="hidden sm:inline-block font-mono text-[11px] text-slate-400 dark:text-slate-500 truncate max-w-[180px]">
+                              <span className="hidden sm:inline font-mono text-xs text-stone-400 dark:text-stone-500 truncate max-w-[200px]">
                                 {group.api_base.trim() || '未填 Base URL'}
                               </span>
-                              <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700/70 text-slate-600 dark:text-slate-300 text-[10px] shrink-0">
-                                {group.keys.length} Key · {groupBoundCount} 模型
+                              <span className="text-xs text-stone-400 dark:text-stone-500 tabular-nums shrink-0">
+                                · {group.keys.length} Key · {groupBoundCount} 模型
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex items-center gap-2 shrink-0">
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleAddKeyToGroup(group.id);
                                 }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
-                                title="向此 API 组添加新 Key"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757] text-stone-700 dark:text-stone-200 text-xs font-medium cursor-pointer transition-colors"
                               >
-                                <Plus className="w-3 h-3" />
+                                <Plus className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
                                 <span>添加 Key</span>
                               </button>
                               <button
@@ -828,12 +864,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                   e.stopPropagation();
                                   handleDeleteApiGroup(group.id);
                                 }}
-                                title={canDeleteGroup ? '删除此 API 组' : '至少保留 1 个 API 组'}
                                 aria-label={`删除 ${group.name || `API 组 ${gIdx + 1}`}`}
-                                className={`p-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 ${
+                                className={`p-1.5 rounded-md ${
                                   canDeleteGroup
-                                    ? 'text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer'
-                                    : 'text-slate-300 dark:text-slate-600 opacity-50 cursor-not-allowed'
+                                    ? 'text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
+                                    : 'text-stone-300 dark:text-stone-700 opacity-50 cursor-not-allowed'
                                 }`}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -841,12 +876,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                             </div>
                           </div>
 
-                          {/* Expanded API Group Body */}
+                          {/* Group Body: Base URL + Flat Hairline-Divided Key List (NO nested Key boxes!) */}
                           {isGroupExpanded && (
-                            <div className="p-3 space-y-2.5 border-t border-slate-100 dark:border-slate-800">
-                              <div>
-                                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                                  共享 API 地址（Base URL）
+                            <div className="border-t border-stone-100 dark:border-stone-800">
+                              <div className="px-4 py-3.5 border-b border-stone-100 dark:border-stone-800">
+                                <label className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
+                                  Base URL
                                 </label>
                                 <input
                                   type="text"
@@ -854,30 +889,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                   onChange={(e) =>
                                     handleUpdateApiGroup(group.id, (prev) => ({ ...prev, api_base: e.target.value }))
                                   }
-                                  placeholder="例如 https://api.example.com/v1"
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                                  placeholder="https://api.example.com/v1"
+                                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] font-mono text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                                 />
                               </div>
 
-                              {/* Keys inside this Group */}
-                              <div className="space-y-2">
+                              <div className="divide-y divide-stone-100 dark:divide-stone-800/80">
                                 {group.keys.map((slot, kIdx) => {
                                   const isKeyExpanded = Boolean(expandedKeyIds[slot.id]);
                                   const canDeleteKey = group.keys.length > 1;
                                   const keyStatusLabel = slot.clear_api_key
                                     ? '待清除'
                                     : slot.api_key_input.trim()
-                                      ? '已输入待保存'
+                                      ? '已输入'
                                       : slot.has_api_key
-                                        ? `已存 ${slot.api_key_masked}`
+                                        ? slot.api_key_masked
                                         : '未填 Key';
 
                                   return (
-                                    <div
-                                      key={slot.id}
-                                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 overflow-hidden"
-                                    >
-                                      {/* Collapsible Key Header */}
+                                    <div key={slot.id}>
                                       <div
                                         role="button"
                                         tabIndex={0}
@@ -888,15 +918,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                             toggleKeyExpanded(slot.id);
                                           }
                                         }}
-                                        className="px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-100/70 dark:hover:bg-slate-800/60 transition-colors cursor-pointer select-none"
+                                        className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-stone-50/70 dark:hover:bg-stone-800/35 transition-colors cursor-pointer select-none"
                                       >
-                                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                        <div className="flex items-center gap-2 min-w-0 flex-1">
                                           {isKeyExpanded ? (
-                                            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                            <ChevronDown className="w-3.5 h-3.5 text-stone-400 shrink-0" />
                                           ) : (
-                                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                            <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" />
                                           )}
-                                          <KeyRound className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                                           <input
                                             type="text"
                                             value={slot.name}
@@ -910,21 +939,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                             }
                                             placeholder={`Key ${kIdx + 1}`}
                                             aria-label={`${group.name} Key ${kIdx + 1} 名称`}
-                                            className="w-24 sm:w-32 px-1.5 py-0.5 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-indigo-400 bg-transparent font-semibold text-xs text-slate-800 dark:text-slate-100 focus:outline-none cursor-text"
+                                            className="w-24 sm:w-28 px-1.5 py-0.5 rounded border border-transparent hover:border-stone-300 dark:hover:border-stone-700 focus:border-[#C96442] dark:focus:border-[#D97757] bg-transparent font-medium text-[13px] text-stone-900 dark:text-stone-100 focus:outline-none cursor-text"
                                           />
                                           <span
-                                            className={`text-[11px] font-mono truncate ${
+                                            className={`text-xs font-mono tabular-nums truncate ${
                                               slot.clear_api_key
                                                 ? 'text-rose-600 dark:text-rose-400'
                                                 : slot.has_api_key || slot.api_key_input.trim()
-                                                  ? 'text-emerald-700 dark:text-emerald-300'
-                                                  : 'text-slate-400 dark:text-slate-500'
+                                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                                  : 'text-stone-400 dark:text-stone-500'
                                             }`}
                                           >
                                             {keyStatusLabel}
                                           </span>
-                                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] shrink-0">
-                                            已绑 {slot.bound_models.length}
+                                          <span className="text-xs text-stone-400 dark:text-stone-500 tabular-nums shrink-0">
+                                            · 已绑 {slot.bound_models.length}
                                           </span>
                                         </div>
 
@@ -951,25 +980,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                               e.stopPropagation();
                                               handleDeleteKeyFromGroup(group.id, slot.id);
                                             }}
-                                            title={canDeleteKey ? '删除此 Key 窗口' : '每个 API 组至少保留 1 个 Key'}
                                             aria-label={`删除 ${slot.name || `Key ${kIdx + 1}`}`}
-                                            className={`p-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 ${
+                                            className={`p-1.5 rounded-md ${
                                               canDeleteKey
-                                                ? 'text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer'
-                                                : 'text-slate-300 dark:text-slate-600 opacity-50 cursor-not-allowed'
+                                                ? 'text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
+                                                : 'text-stone-300 dark:text-stone-700 opacity-50 cursor-not-allowed'
                                             }`}
                                           >
-                                            <Trash2 className="w-3 h-3" />
+                                            <Trash2 className="w-3.5 h-3.5" />
                                           </button>
                                         </div>
                                       </div>
 
-                                      {/* Expanded Key Body */}
                                       {isKeyExpanded && (
-                                        <div className="px-3 pb-3 pt-2 border-t border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900/70 space-y-2.5">
+                                        <div className="pl-10 pr-4 pb-3.5 pt-1.5 space-y-2.5 bg-stone-50/50 dark:bg-stone-950/30">
                                           <div>
                                             <div className="flex items-center justify-between gap-2 mb-1">
-                                              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                                              <label className="text-xs font-medium text-stone-600 dark:text-stone-300">
                                                 API Key
                                               </label>
                                               {slot.has_api_key && !slot.clear_api_key && (
@@ -982,7 +1009,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                                       api_key_input: '',
                                                     }))
                                                   }
-                                                  className="text-[11px] text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                                                  className="text-xs text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
                                                 >
                                                   清除 Key
                                                 </button>
@@ -1002,12 +1029,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                                 }}
                                                 placeholder={
                                                   slot.clear_api_key
-                                                    ? '已标记清除，可重新输入新 Key'
+                                                    ? '已标记清除，可重新输入'
                                                     : slot.has_api_key
                                                       ? `已保存 (${slot.api_key_masked})，留空不变`
                                                       : '请输入 API Key'
                                                 }
-                                                className="w-full pr-8 pl-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                                                className="w-full h-9 pr-9 pl-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] font-mono text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                                               />
                                               <button
                                                 type="button"
@@ -1017,7 +1044,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                                     show_key: !prev.show_key,
                                                   }))
                                                 }
-                                                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
                                                 title={slot.show_key ? '隐藏' : '显示'}
                                               >
                                                 {slot.show_key ? (
@@ -1029,30 +1056,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                                             </div>
                                           </div>
 
-                                          {slot.bound_models.length > 0 ? (
-                                            <div className="flex flex-wrap gap-1.5">
+                                          {slot.bound_models.length > 0 && (
+                                            <div className="flex flex-wrap gap-1.5 pt-0.5">
                                               {slot.bound_models.map((m) => (
                                                 <span
                                                   key={m}
-                                                  className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-200"
+                                                  className="inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] font-mono text-xs text-stone-700 dark:text-stone-200"
                                                 >
-                                                  <VendorIcon vendor={detectModelVendor(m)} className="w-3 h-3 shrink-0" />
+                                                  <VendorIcon vendor={detectModelVendor(m)} className="w-3.5 h-3.5 shrink-0" />
                                                   <span>{m}</span>
                                                   <button
                                                     type="button"
                                                     onClick={() => handleToggleModelBinding(slot.id, m)}
-                                                    title={`解除绑定 ${m}`}
                                                     aria-label={`解除绑定 ${m}`}
-                                                    className="p-0.5 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                                                    className="p-0.5 rounded text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
                                                   >
                                                     <X className="w-3 h-3" />
                                                   </button>
                                                 </span>
                                               ))}
-                                            </div>
-                                          ) : (
-                                            <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                                              暂未绑定模型，点击上方「选择 / 绑定模型」可勾选多个模型（也支持增删模型库）。
                                             </div>
                                           )}
                                         </div>
@@ -1068,74 +1090,95 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                     })}
                   </div>
                 </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <label className="inline-flex items-center gap-2 py-1.5 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 cursor-pointer select-none">
-                    <input
-                      id="cfg-grok-use-proxy"
-                      type="checkbox"
-                      checked={grokUseProxy}
-                      onChange={(e) => setGrokUseProxy(e.target.checked)}
-                      className="rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span className="text-xs font-medium text-slate-700 dark:text-slate-200">API 请求走代理</span>
-                  </label>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    优先直连，失败再试代理；未配置 Key 仅拦截新增翻译，不影响词库检索。
-                  </span>
-                </div>
               </div>
+            ) : (
+              /* Prompt Tab: Full spacious editor without cramped box */
+              <div className="h-full flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <label
+                      htmlFor="cfg-grok-system-prompt"
+                      className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                    >
+                      翻译系统提示词
+                    </label>
+                    {isPromptCustomized && (
+                      <span className="text-xs text-[#C96442] dark:text-[#D97757]">· 已自定义</span>
+                    )}
+                  </div>
 
-              {feedback && (
-                <div
-                  className={`rounded-xl px-3 py-2.5 flex items-start gap-2 border ${
-                    feedback.kind === 'success'
-                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-                      : feedback.kind === 'error'
-                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
-                        : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200'
-                  }`}
-                >
-                  {feedback.kind === 'error' ? (
-                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  {defaultSystemPrompt && (
+                    <button
+                      type="button"
+                      onClick={() => setGrokSystemPrompt(defaultSystemPrompt)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer shrink-0 transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-stone-500" />
+                      <span>恢复默认</span>
+                    </button>
                   )}
-                  <span className="break-all">{feedback.text}</span>
                 </div>
-              )}
 
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                <button
-                  id="btn-test-proxy"
-                  type="button"
-                  disabled={testing}
-                  onClick={handleTestProxy}
-                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer disabled:opacity-50"
-                >
-                  {testing ? '检测中...' : '测试代理与连通性'}
-                </button>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
-                  >
-                    取消
-                  </button>
-                  <button
-                    id="btn-save-settings"
-                    type="submit"
-                    disabled={saving}
-                    className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    {saving ? '保存中...' : '保存设置'}
-                  </button>
-                </div>
+                <textarea
+                  id="cfg-grok-system-prompt"
+                  value={grokSystemPrompt}
+                  onChange={(e) => setGrokSystemPrompt(e.target.value)}
+                  placeholder="输入翻译系统提示词"
+                  className="ui-scroll flex-1 min-h-[340px] w-full p-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50/50 dark:bg-[#161513] font-mono text-xs leading-relaxed text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15 resize-none"
+                />
               </div>
-            </>
+            )}
+          </div>
+
+          {/* Feedback + Clean Sticky Footer */}
+          {feedback && (
+            <div
+              className={`mx-6 mb-3 rounded-lg px-3.5 py-2.5 flex items-center gap-2 text-xs border shrink-0 ${
+                feedback.kind === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                  : feedback.kind === 'error'
+                    ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                    : 'bg-stone-50 dark:bg-stone-800 border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200'
+              }`}
+            >
+              {feedback.kind === 'error' ? (
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              )}
+              <span className="break-all">{feedback.text}</span>
+            </div>
           )}
+
+          <div className="px-6 py-4 border-t border-stone-200/80 dark:border-stone-800 bg-stone-50/50 dark:bg-[#1C1B19] flex items-center justify-between gap-3 shrink-0">
+            <button
+              id="btn-test-proxy"
+              type="button"
+              disabled={testing}
+              onClick={handleTestProxy}
+              className="px-4 py-2 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer disabled:opacity-50 transition-colors"
+            >
+              {testing ? '检测中...' : '测试代理与连通性'}
+            </button>
+
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer transition-colors"
+              >
+                取消
+              </button>
+              <button
+                id="btn-save-settings"
+                type="submit"
+                disabled={saving}
+                className="px-5 py-2 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                {saving ? '保存中...' : '保存设置'}
+              </button>
+            </div>
+          </div>
         </form>
       </div>
     </div>
