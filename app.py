@@ -157,6 +157,7 @@ async def api_health():
         "proxy_last_sync_at": config.proxy_sync_state.get("last_sync_at", ""),
         "has_token": bool(config.user_settings.get("auth_token", "")),
         "has_grok_api_key": bool(config.get_effective_grok_config().get("any_key_configured")),
+        "grok_temperature": config.normalize_grok_temperature(config.user_settings.get("grok_temperature")),
         "is_windows": sys.platform == "win32",
         "history_count": hist["total"],
         "history_path": hist["path"],
@@ -283,6 +284,7 @@ async def api_get_settings():
         "grok_api_base": grok_cfg["api_base"],
         "grok_model": grok_cfg["model"],
         "grok_use_proxy": bool(grok_cfg["use_proxy"]),
+        "grok_temperature": config.normalize_grok_temperature(grok_cfg.get("temperature")),
         "grok_system_prompt": custom_prompt or config.DEFAULT_GROK_SYSTEM_PROMPT,
         "default_grok_system_prompt": config.DEFAULT_GROK_SYSTEM_PROMPT,
         "grok_system_prompt_customized": bool(custom_prompt),
@@ -319,6 +321,11 @@ async def api_save_settings(req: Request):
             bool(body.get("grok_use_proxy"))
             if "grok_use_proxy" in body
             else bool(config.user_settings.get("grok_use_proxy", False))
+        )
+        grok_temperature = (
+            config.normalize_grok_temperature(body.get("grok_temperature"), strict=True)
+            if "grok_temperature" in body
+            else config.normalize_grok_temperature(config.user_settings.get("grok_temperature"))
         )
         grok_system_prompt = (
             config.normalize_grok_system_prompt(body.get("grok_system_prompt"))
@@ -390,6 +397,7 @@ async def api_save_settings(req: Request):
         config.user_settings["grok_api_key"] = grok_api_key
         config.user_settings["grok_model"] = grok_model
         config.user_settings["grok_use_proxy"] = grok_use_proxy
+        config.user_settings["grok_temperature"] = grok_temperature
         config.user_settings["grok_system_prompt"] = grok_system_prompt
         config.user_settings["ai_models"] = ai_models
         config.user_settings["ai_api_groups"] = ai_api_groups
@@ -412,6 +420,7 @@ async def api_save_settings(req: Request):
             "grok_api_base": effective_cfg.get("api_base", grok_api_base),
             "grok_model": grok_model,
             "grok_use_proxy": grok_use_proxy,
+            "grok_temperature": grok_temperature,
             "grok_system_prompt": grok_system_prompt or config.DEFAULT_GROK_SYSTEM_PROMPT,
             "default_grok_system_prompt": config.DEFAULT_GROK_SYSTEM_PROMPT,
             "grok_system_prompt_customized": bool(grok_system_prompt),
@@ -422,6 +431,20 @@ async def api_save_settings(req: Request):
             "ai_api_keys": config.get_sanitized_ai_api_keys(),
             "proxy_auto_synced": bool(config.proxy_sync_state.get("auto_synced")),
         }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/settings/temperature")
+async def api_save_temperature(req: Request):
+    body = await req.json()
+    try:
+        raw_temp = body.get("grok_temperature") if "grok_temperature" in body else body.get("temperature")
+        grok_temperature = config.normalize_grok_temperature(raw_temp, strict=True)
+        config.user_settings["grok_temperature"] = grok_temperature
+        config.save_user_settings(config.user_settings)
+        clear_translate_cache()
+        return {"ok": True, "grok_temperature": grok_temperature}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

@@ -113,7 +113,13 @@
 
     if (data.type === 'NAVIGATE_X') {
       forwardToBackground(
-        { type: 'NAVIGATE_X', url: data.url, autoTriggered: Boolean(data.autoTriggered) },
+        {
+          type: 'NAVIGATE_X',
+          url: data.url,
+          query: typeof data.query === 'string' ? data.query : '',
+          searchTab: typeof data.searchTab === 'string' ? data.searchTab : '',
+          autoTriggered: Boolean(data.autoTriggered),
+        },
         'NAVIGATE_RESULT',
         requestId
       );
@@ -122,7 +128,13 @@
 
     if (data.type === 'SPLIT_WINDOWS' || data.type === 'DUAL_TABS') {
       forwardToBackground(
-        { type: data.type, url: data.url || data.xUrl, screenBounds: data.screenBounds },
+        {
+          type: data.type,
+          url: data.url || data.xUrl,
+          query: typeof data.query === 'string' ? data.query : '',
+          searchTab: typeof data.searchTab === 'string' ? data.searchTab : '',
+          screenBounds: data.screenBounds,
+        },
         data.type + '_RESULT',
         requestId
       );

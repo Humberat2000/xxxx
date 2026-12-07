@@ -113,6 +113,7 @@ export const consoleApi = {
     clear_grok_api_key?: boolean;
     grok_model?: string;
     grok_use_proxy?: boolean;
+    grok_temperature?: number;
     grok_system_prompt?: string;
     ai_models?: string[];
     ai_api_keys?: AiApiKeySavePayload[];
@@ -127,6 +128,7 @@ export const consoleApi = {
       grok_api_base?: string;
       grok_model?: string;
       grok_use_proxy?: boolean;
+      grok_temperature?: number;
       grok_system_prompt?: string;
       default_grok_system_prompt?: string;
       grok_system_prompt_customized?: boolean;
@@ -139,6 +141,12 @@ export const consoleApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    }),
+  saveGrokTemperature: (temperature: number) =>
+    apiJson<{ ok: boolean; grok_temperature: number }>('/api/settings/temperature', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ grok_temperature: temperature }),
     }),
   probeSystemProxy: (apply = true) =>
     apiJson<{ enabled: boolean; proxy: string; detail: string; applied?: boolean }>(

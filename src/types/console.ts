@@ -62,6 +62,7 @@ export interface HealthData {
   proxy_last_sync_at: string;
   has_token: boolean;
   has_grok_api_key?: boolean;
+  grok_temperature?: number;
   is_windows?: boolean;
   history_count?: number;
   history_path?: string;
@@ -109,6 +110,7 @@ export interface SettingsData {
   grok_api_base?: string;
   grok_model?: string;
   grok_use_proxy?: boolean;
+  grok_temperature?: number;
   grok_system_prompt?: string;
   default_grok_system_prompt?: string;
   grok_system_prompt_customized?: boolean;

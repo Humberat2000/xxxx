@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { consoleApi, formatApiError } from '../../api/client';
 import type { AiApiGroup, AiApiGroupSavePayload, SettingsData } from '../../types/console';
+import { TemperatureSlider } from '../TemperatureSlider';
 import { DEFAULT_AI_MODELS, detectModelVendor, KeyModelBindingPicker, ModelCombobox, VendorIcon } from './ModelCombobox';
 
 interface SettingsModalProps {
@@ -214,6 +215,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [grokModel, setGrokModel] = useState('');
   const [grokUseProxy, setGrokUseProxy] = useState(false);
+  const [grokTemperature, setGrokTemperature] = useState(0.2);
   const [grokSystemPrompt, setGrokSystemPrompt] = useState('');
   const [defaultSystemPrompt, setDefaultSystemPrompt] = useState('');
 
@@ -250,6 +252,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setProxy(data.proxy || '');
         setProxyMode(data.proxy_mode === 'manual' ? 'manual' : 'auto');
         setGrokUseProxy(Boolean(data.grok_use_proxy));
+        setGrokTemperature(
+          typeof data.grok_temperature === 'number' && Number.isFinite(data.grok_temperature)
+            ? data.grok_temperature
+            : 0.2,
+        );
         const fallbackPrompt = data.default_grok_system_prompt || data.grok_system_prompt || '';
         setDefaultSystemPrompt(fallbackPrompt);
         setGrokSystemPrompt(data.grok_system_prompt || fallbackPrompt);
@@ -692,10 +699,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         grok_api_base: primaryGroup?.api_base.trim() || '',
         grok_model: grokModel.trim(),
         grok_use_proxy: grokUseProxy,
+        grok_temperature: grokTemperature,
         grok_system_prompt: grokSystemPrompt.trim(),
         ai_models: aiModels,
         ai_api_groups: groupsPayload,
       });
+
+      if (typeof res.grok_temperature === 'number' && Number.isFinite(res.grok_temperature)) {
+        setGrokTemperature(res.grok_temperature);
+      }
 
       if (typeof res.default_grok_system_prompt === 'string') {
         setDefaultSystemPrompt(res.default_grok_system_prompt);
@@ -943,6 +955,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         aria-hidden="true"
                       />
                     </button>
+                  </div>
+
+                  <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-stone-500 dark:text-stone-400">
+                      翻译发散度（0.0 稳定严谨 · 2.0 创意发散，前台也可直接拖动）
+                    </span>
+                    <TemperatureSlider
+                      id="cfg-grok-temperature"
+                      value={grokTemperature}
+                      onChange={setGrokTemperature}
+                    />
                   </div>
                 </div>
 

@@ -141,6 +141,8 @@ const DEFAULT_GROK_SYSTEM_PROMPT = `你是一个多语言社交平台内容识�
 示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
 示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}`;
 
+const DEFAULT_GROK_TEMPERATURE = 0.2;
+
 interface UserSettings {
   auth_token: string;
   proxy: string;
@@ -149,6 +151,7 @@ interface UserSettings {
   grok_api_key: string;
   grok_model: string;
   grok_use_proxy: boolean;
+  grok_temperature: number;
   grok_system_prompt: string;
   ai_models: string[];
   ai_api_groups: AiApiGroupEntry[];
@@ -317,6 +320,29 @@ function normalizeGrokSystemPrompt(rawPrompt: unknown): string {
     throw new Error('翻译系统提示词长度不能超过 12000 字符');
   }
   return val;
+}
+
+function normalizeGrokTemperature(rawTemp: unknown, strict = false): number {
+  if (
+    rawTemp === undefined ||
+    rawTemp === null ||
+    typeof rawTemp === 'boolean' ||
+    (typeof rawTemp === 'string' && !rawTemp.trim())
+  ) {
+    if (strict) {
+      throw new Error('temperature 参数无效');
+    }
+    return DEFAULT_GROK_TEMPERATURE;
+  }
+  const num = typeof rawTemp === 'number' ? rawTemp : Number(String(rawTemp).trim());
+  if (!Number.isFinite(num)) {
+    if (strict) {
+      throw new Error('temperature 必须是 0.0 ~ 2.0 之间的数字');
+    }
+    return DEFAULT_GROK_TEMPERATURE;
+  }
+  const clamped = Math.min(2, Math.max(0, num));
+  return Math.round(clamped * 100) / 100;
 }
 
 function normalizeAiModels(rawModels: unknown, fallbackToDefault = true): string[] {
@@ -642,6 +668,7 @@ function loadLocalUserSettings(): UserSettings {
     grok_api_key: '',
     grok_model: '',
     grok_use_proxy: false,
+    grok_temperature: DEFAULT_GROK_TEMPERATURE,
     grok_system_prompt: '',
     ai_models: [...DEFAULT_AI_MODELS],
     ai_api_groups: defaultGroups,
@@ -689,6 +716,7 @@ function loadLocalUserSettings(): UserSettings {
         grok_api_key: primary.apiKey || legacyKey,
         grok_model: model,
         grok_use_proxy: Boolean(parsed.grok_use_proxy),
+        grok_temperature: normalizeGrokTemperature(parsed.grok_temperature),
         grok_system_prompt: systemPrompt,
         ai_models: aiModels,
         ai_api_groups: aiApiGroups,
@@ -746,6 +774,7 @@ function saveLocalUserSettings(next: UserSettings): void {
       grok_api_key: syncedKey,
       grok_model: model,
       grok_use_proxy: Boolean(next.grok_use_proxy),
+      grok_temperature: normalizeGrokTemperature(next.grok_temperature),
       grok_system_prompt: systemPrompt,
       ai_models: aiModels,
       ai_api_groups: aiApiGroups,
@@ -817,6 +846,7 @@ function getEffectiveGrokConfig(targetModel = '') {
     apiKey: savedKey,
     model,
     useProxy,
+    temperature: normalizeGrokTemperature(userSettings.grok_temperature),
     systemPrompt,
     groupId: matchedGroup?.id || '',
     groupName: matchedGroup?.name || 'API 组 1',
@@ -1620,6 +1650,7 @@ async function createServer() {
       proxy_last_sync_at: proxySyncState.last_sync_at,
       has_token: Boolean(userSettings.auth_token),
       has_grok_api_key: Boolean(getEffectiveGrokConfig().anyKeyConfigured),
+      grok_temperature: normalizeGrokTemperature(userSettings.grok_temperature),
       is_windows: process.platform === 'win32',
       history_count: hist.total,
       history_path: IS_CLOUD_SANDBOX ? 'downloaded_history.txt' : hist.path,
@@ -2003,6 +2034,7 @@ async function createServer() {
       grok_api_base: grokCfg.apiBase,
       grok_model: grokCfg.model,
       grok_use_proxy: grokCfg.useProxy,
+      grok_temperature: grokCfg.temperature,
       grok_system_prompt: customPrompt || DEFAULT_GROK_SYSTEM_PROMPT,
       default_grok_system_prompt: DEFAULT_GROK_SYSTEM_PROMPT,
       grok_system_prompt_customized: Boolean(customPrompt),
@@ -2037,6 +2069,10 @@ async function createServer() {
       );
       const grokUseProxy =
         req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : Boolean(userSettings.grok_use_proxy);
+      const grokTemperature =
+        req.body && 'grok_temperature' in req.body
+          ? normalizeGrokTemperature(req.body.grok_temperature, true)
+          : normalizeGrokTemperature(userSettings.grok_temperature);
       const grokSystemPrompt =
         req.body?.grok_system_prompt !== undefined
           ? normalizeGrokSystemPrompt(req.body.grok_system_prompt)
@@ -2114,6 +2150,7 @@ async function createServer() {
         grok_api_key: grokApiKey,
         grok_model: grokModel,
         grok_use_proxy: grokUseProxy,
+        grok_temperature: grokTemperature,
         grok_system_prompt: grokSystemPrompt,
         ai_models: aiModels,
         ai_api_groups: aiApiGroups,
@@ -2137,6 +2174,7 @@ async function createServer() {
         grok_api_base: effectiveCfg.apiBase || grokApiBase,
         grok_model: grokModel,
         grok_use_proxy: grokUseProxy,
+        grok_temperature: grokTemperature,
         grok_system_prompt: grokSystemPrompt || DEFAULT_GROK_SYSTEM_PROMPT,
         default_grok_system_prompt: DEFAULT_GROK_SYSTEM_PROMPT,
         grok_system_prompt_customized: Boolean(grokSystemPrompt),
@@ -2147,6 +2185,23 @@ async function createServer() {
         ai_api_keys: getSanitizedAiApiKeys(),
         proxy_auto_synced: proxySyncState.auto_synced,
       });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/settings/temperature', (req: Request, res: Response) => {
+    try {
+      const rawTemp =
+        req.body && 'grok_temperature' in req.body ? req.body.grok_temperature : req.body?.temperature;
+      const grokTemperature = normalizeGrokTemperature(rawTemp, true);
+      userSettings = {
+        ...userSettings,
+        grok_temperature: grokTemperature,
+      };
+      saveLocalUserSettings(userSettings);
+      translateCache.clear();
+      res.json({ ok: true, grok_temperature: grokTemperature });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
     }
@@ -2716,7 +2771,7 @@ async function createServer() {
     const systemPrompt = String(cfg.systemPrompt || '').trim() || GROK_SYSTEM_PROMPT;
     const basePayload: Record<string, unknown> = {
       model: cfg.model,
-      temperature: 0.2,
+      temperature: normalizeGrokTemperature(cfg.temperature),
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },
@@ -4126,6 +4181,7 @@ async function createServer() {
         grok_api_key: includeSecrets ? String(userSettings.grok_api_key || '').trim() : '',
         grok_model: String(userSettings.grok_model || '').trim(),
         grok_use_proxy: Boolean(userSettings.grok_use_proxy),
+        grok_temperature: normalizeGrokTemperature(userSettings.grok_temperature),
         grok_system_prompt: String(userSettings.grok_system_prompt || '').trim(),
         ai_models: Array.isArray(userSettings.ai_models) ? [...userSettings.ai_models] : [...DEFAULT_AI_MODELS],
         ai_api_groups: groups,
@@ -4177,6 +4233,10 @@ async function createServer() {
           String('grok_model' in rs ? rs.grok_model : userSettings.grok_model),
         );
         const grokUseProxy = 'grok_use_proxy' in rs ? Boolean(rs.grok_use_proxy) : userSettings.grok_use_proxy;
+        const grokTemperature =
+          'grok_temperature' in rs
+            ? normalizeGrokTemperature(rs.grok_temperature)
+            : normalizeGrokTemperature(userSettings.grok_temperature);
         const grokSystemPrompt =
           'grok_system_prompt' in rs
             ? normalizeGrokSystemPrompt(rs.grok_system_prompt)
@@ -4231,6 +4291,7 @@ async function createServer() {
           grok_api_key: primary.apiKey || importedLegacyKey,
           grok_model: grokModel,
           grok_use_proxy: grokUseProxy,
+          grok_temperature: grokTemperature,
           grok_system_prompt: grokSystemPrompt,
           ai_models: aiModels,
           ai_api_groups: aiApiGroups,

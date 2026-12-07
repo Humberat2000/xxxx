@@ -37,6 +37,7 @@ import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
 import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
 import { SelectField } from './SelectField';
+import { TemperatureSlider } from './TemperatureSlider';
 
 interface XWorkspaceProps {
   mode: XMode;
@@ -88,7 +89,7 @@ interface XWorkspaceProps {
   onReorderLexiconCategories: (categories: string[]) => Promise<BuiltinLexiconMutationResult>;
   recentSearches: RecentSearchEntry[];
   onApplyRecentSearch: (entry: RecentSearchEntry) => void;
-  onOpenSearchInX: (url: string) => void;
+  onOpenSearchInX: (url: string, meta?: { query: string; searchTab: SearchTab }) => void;
   onCopySearchUrl: (url: string) => void;
   syncStatusText: string;
   linksForm: XLinksFormState;
@@ -101,6 +102,9 @@ interface XWorkspaceProps {
   linksLexiconOpen: boolean;
   onToggleLinksLexicon: () => void;
   onCloseLinksLexicon: () => void;
+  grokTemperature: number;
+  onChangeGrokTemperature: (val: number) => void;
+  onCommitGrokTemperature: (val: number) => void;
 }
 
 export const XWorkspace: React.FC<XWorkspaceProps> = ({
@@ -144,6 +148,9 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   linksLexiconOpen,
   onToggleLinksLexicon,
   onCloseLinksLexicon,
+  grokTemperature,
+  onChangeGrokTemperature,
+  onCommitGrokTemperature,
 }) => {
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
   const [showLinksFilter, setShowLinksFilter] = useState(false);
@@ -219,20 +226,28 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
         <div className="space-y-5">
           {/* Keyword + Lexicon / Translator */}
           <div>
-            <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <label htmlFor="search-keyword" className="text-[13px] font-medium text-stone-800 dark:text-stone-200">
                 搜索关键词或 #标签
               </label>
-              <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer select-none">
-                <input
-                  id="opt-keyword-or"
-                  type="checkbox"
-                  checked={searchForm.keywordOr}
-                  onChange={(e) => onToggleSearchKeywordOr(e.target.checked)}
-                  className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
+              <div className="flex flex-wrap items-center gap-3">
+                <TemperatureSlider
+                  id="x-search-temperature"
+                  value={grokTemperature}
+                  onChange={onChangeGrokTemperature}
+                  onCommit={onCommitGrokTemperature}
                 />
-                <span>多词 OR</span>
-              </label>
+                <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer select-none">
+                  <input
+                    id="opt-keyword-or"
+                    type="checkbox"
+                    checked={searchForm.keywordOr}
+                    onChange={(e) => onToggleSearchKeywordOr(e.target.checked)}
+                    className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
+                  />
+                  <span>多词 OR</span>
+                </label>
+              </div>
             </div>
 
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
@@ -569,7 +584,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300 cursor-pointer select-none">
+                <label
+                  className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300 cursor-pointer select-none"
+                  title="停止输入/点选标签约 1.8 秒后，自动填入右侧 X 搜索框并切换标签（免刷新防风控）"
+                >
                   <input
                     id="opt-auto-sync-search"
                     type="checkbox"
@@ -577,7 +595,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     onChange={(e) => onUpdateSearchForm({ autoSyncSearch: e.target.checked })}
                     className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
                   />
-                  <span>输入即同步至右侧分屏 X</span>
+                  <span>自动同步至右侧分屏 X</span>
                 </label>
 
                 <div className="flex items-center gap-1.5">
@@ -585,7 +603,13 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     id="btn-open-search-in-x"
                     type="button"
                     disabled={!searchUrlPreview}
-                    onClick={() => searchUrlPreview && onOpenSearchInX(searchUrlPreview)}
+                    onClick={() =>
+                      searchUrlPreview &&
+                      onOpenSearchInX(searchUrlPreview, {
+                        query: searchQueryPreview,
+                        searchTab: searchForm.searchTab,
+                      })
+                    }
                     className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white dark:bg-[#1C1B19] border border-stone-200 dark:border-stone-700 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757] disabled:opacity-45 transition-colors cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
@@ -717,17 +741,25 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
 
           {showLinksFilter && (
             <div className="border-t border-stone-100 dark:border-stone-800 pt-4 space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-stone-800 dark:text-stone-200">二次筛选</span>
-                <button
-                  id="btn-reset-links-filters"
-                  type="button"
-                  onClick={onResetLinksFilters}
-                  className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>重置筛选</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <TemperatureSlider
+                    id="x-links-temperature"
+                    value={grokTemperature}
+                    onChange={onChangeGrokTemperature}
+                    onCommit={onCommitGrokTemperature}
+                  />
+                  <button
+                    id="btn-reset-links-filters"
+                    type="button"
+                    onClick={onResetLinksFilters}
+                    className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>重置筛选</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">

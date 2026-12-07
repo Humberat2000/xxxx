@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
-from .config import APP_DIR, DEFAULT_GROK_SYSTEM_PROMPT, auto_sync_system_proxy, get_effective_grok_config, user_settings
+from .config import APP_DIR, DEFAULT_GROK_SYSTEM_PROMPT, auto_sync_system_proxy, get_effective_grok_config, normalize_grok_temperature, user_settings
 from .db import get_custom_lexicon_for_source
 
 TRANSLATE_LANG_META: Dict[str, Dict[str, str]] = {
@@ -476,9 +476,10 @@ def _translate_batch_with_grok_sync(
     endpoint = f"{api_base}/chat/completions"
     system_prompt = str(cfg.get("system_prompt") or "").strip() or DEFAULT_GROK_SYSTEM_PROMPT
     user_prompt = f"源词: {word} | 源语言: {source_lang} | 目标语言: {', '.join(target_langs)}"
+    temperature = normalize_grok_temperature(cfg.get("temperature"))
     base_payload: Dict[str, Any] = {
         "model": model,
-        "temperature": 0.2,
+        "temperature": temperature,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},

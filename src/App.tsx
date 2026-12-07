@@ -23,6 +23,7 @@ import type {
   QueuedTaskItem,
   RecentSearchEntry,
   SaveOptionsState,
+  SearchTab,
   TaskRunRecord,
   TaskStatusResponse,
   TgDialogFolder,
@@ -135,6 +136,7 @@ const INITIAL_HEALTH: HealthData = {
   proxy_auto_synced: false,
   proxy_last_sync_at: '',
   has_token: false,
+  grok_temperature: 0.2,
 };
 
 const INITIAL_TG_STATUS: TgStatus = {
@@ -371,6 +373,9 @@ export function App() {
   const [lexiconCategories, setLexiconCategories] = useState<string[]>(() =>
     mergeLexiconCategories(INITIAL_LEXICON_ENTRIES),
   );
+  const [grokTemperature, setGrokTemperature] = useState<number>(0.2);
+  const tempSaveTimerRef = useRef<number | null>(null);
+  const tempPendingRef = useRef<boolean>(false);
 
   // Forms (with safe localStorage restoration)
   const [searchForm, setSearchForm] = useState<XSearchFormState>(() => {
@@ -430,6 +435,9 @@ export function App() {
   });
   lexiconSnapshotRef.current = { entries: lexiconEntries, words: lexiconWords };
   const autoSyncTimerRef = useRef<number | null>(null);
+  const lastSyncedXSigRef = useRef<string>('');
+  const extensionReadyRef = useRef<boolean>(false);
+  extensionReadyRef.current = extensionReady;
   const [syncStatusText, setSyncStatusText] = useState('');
 
   // Task Monitor & Logs
@@ -562,6 +570,9 @@ export function App() {
       const data = await consoleApi.getHealth();
       setBackendAvailable(true);
       setHealth(data);
+      if (!tempPendingRef.current && typeof data.grok_temperature === 'number' && Number.isFinite(data.grok_temperature)) {
+        setGrokTemperature(data.grok_temperature);
+      }
       if (typeof data.history_count === 'number') {
         setHistoryCount(data.history_count);
       }
@@ -575,6 +586,51 @@ export function App() {
       setBackendAvailable(false);
     }
   }, [tgDialogs.length, refreshTgDialogs]);
+
+  const persistGrokTemperature = useCallback(
+    async (nextVal: number) => {
+      if (tempSaveTimerRef.current !== null) {
+        window.clearTimeout(tempSaveTimerRef.current);
+        tempSaveTimerRef.current = null;
+      }
+      tempPendingRef.current = true;
+      try {
+        const res = await consoleApi.saveGrokTemperature(nextVal);
+        if (typeof res.grok_temperature === 'number' && Number.isFinite(res.grok_temperature)) {
+          setGrokTemperature(res.grok_temperature);
+        }
+      } catch (err) {
+        appendUiLog(formatApiError(err, '保存 temperature 失败'), 'warn');
+      } finally {
+        tempPendingRef.current = false;
+      }
+    },
+    [appendUiLog],
+  );
+
+  const handleChangeGrokTemperature = useCallback(
+    (nextVal: number) => {
+      const clamped = Math.round(Math.min(2, Math.max(0, nextVal)) * 10) / 10;
+      setGrokTemperature(clamped);
+      tempPendingRef.current = true;
+      if (tempSaveTimerRef.current !== null) {
+        window.clearTimeout(tempSaveTimerRef.current);
+      }
+      tempSaveTimerRef.current = window.setTimeout(() => {
+        void persistGrokTemperature(clamped);
+      }, 220);
+    },
+    [persistGrokTemperature],
+  );
+
+  const handleCommitGrokTemperature = useCallback(
+    (finalVal: number) => {
+      const clamped = Math.round(Math.min(2, Math.max(0, finalVal)) * 10) / 10;
+      setGrokTemperature(clamped);
+      void persistGrokTemperature(clamped);
+    },
+    [persistGrokTemperature],
+  );
 
   const dispatchTaskSpec = useCallback(
     async (spec: {
@@ -1576,9 +1632,9 @@ export function App() {
   const toggleInArray = (arr: string[], val: string): string[] =>
     arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val];
 
-  // Auto-sync search URL to split-screen X window when toggled
+  // Auto-sync search expression to split-screen X window when toggled
   const syncUrlToXWindow = useCallback(
-    async (url: string) => {
+    async (url: string, searchMeta?: { query: string; searchTab: SearchTab }) => {
       if (!url) return;
       const hasExtension =
         extensionReady ||
@@ -1593,6 +1649,7 @@ export function App() {
         return;
       }
 
+      const targetSig = searchMeta?.query ? `${searchMeta.query}::${searchMeta.searchTab}` : '';
       setSyncStatusText('正在同步到右侧 X...');
       const requestId = `sync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       let settled = false;
@@ -1634,6 +1691,9 @@ export function App() {
         settled = true;
         cleanup();
         if (data.ok) {
+          if (targetSig) {
+            lastSyncedXSigRef.current = targetSig;
+          }
           setExtensionReady(true);
           setExtensionBridgeInfo((prev) => ({
             ...prev,
@@ -1642,17 +1702,23 @@ export function App() {
             inSplitView: Boolean(data.inSplitView),
             needsReload: false,
           }));
-          setSyncStatusText(
-            data.queued
-              ? '正在等待右侧 X 加载后同步...'
-              : data.inSplitView
-                ? '已同步至右侧 X 拆分视图'
-                : '已同步至右侧 X 标签',
-          );
-          window.setTimeout(() => setSyncStatusText(''), 2200);
+          if (data.skipped) {
+            setSyncStatusText('');
+          } else {
+            setSyncStatusText(
+              data.queued
+                ? '正在等待右侧 X 加载后同步...'
+                : data.method === 'inpage_search'
+                  ? '已免刷新同步至右侧 X 搜索框'
+                  : data.inSplitView
+                    ? '已同步至右侧 X 拆分视图'
+                    : '已同步至右侧 X 标签',
+            );
+            window.setTimeout(() => setSyncStatusText(''), 2400);
+          }
         } else {
-          setSyncStatusText(`同步失败: ${data.error || '未知原因'}`);
-          window.setTimeout(() => setSyncStatusText(''), 3200);
+          setSyncStatusText(data.blocked ? data.error || '右侧 X 需登录或验证，已暂停同步' : `同步失败: ${data.error || '未知原因'}`);
+          window.setTimeout(() => setSyncStatusText(''), 3600);
         }
       };
 
@@ -1663,13 +1729,15 @@ export function App() {
         cleanup();
         setSyncStatusText('扩展响应超时，请按 F5 刷新控制台页面重试');
         window.setTimeout(() => setSyncStatusText(''), 3000);
-      }, 4000);
+      }, 6500);
 
       window.postMessage(
         {
           source: 'x_console_page',
           type: 'NAVIGATE_X',
           url,
+          query: searchMeta?.query || '',
+          searchTab: searchMeta?.searchTab || '',
           autoTriggered: true,
           requestId,
         },
@@ -1680,9 +1748,18 @@ export function App() {
   );
 
   const openInRightXWindow = useCallback(
-    (url: string) => {
+    (url: string, searchMeta?: { query: string; searchTab: SearchTab }) => {
       const cleaned = (url || '').trim();
       if (!/^https?:\/\//i.test(cleaned)) return;
+
+      if (autoSyncTimerRef.current !== null) {
+        window.clearTimeout(autoSyncTimerRef.current);
+        autoSyncTimerRef.current = null;
+      }
+      if (searchMeta?.query) {
+        lastSyncedXSigRef.current = `${searchMeta.query}::${searchMeta.searchTab}`;
+      }
+
       const hasExtension =
         extensionReady ||
         (typeof document !== 'undefined' && document.documentElement.dataset.xSplitExtension === '1');
@@ -1750,11 +1827,13 @@ export function App() {
             needsReload: false,
           }));
           setSyncStatusText(
-            data.inSplitView
-              ? '已在右侧 X 拆分视图打开搜索'
-              : data.created
-                ? '已在当前窗口右侧打开 X 页面'
-                : '已在右侧 X 标签页打开搜索',
+            data.method === 'inpage_search'
+              ? '已在右侧 X 搜索框免刷新搜索'
+              : data.inSplitView
+                ? '已在右侧 X 拆分视图打开搜索'
+                : data.created
+                  ? '已在当前窗口右侧打开 X 页面'
+                  : '已在右侧 X 标签页打开搜索',
           );
           window.setTimeout(() => setSyncStatusText(''), 2500);
         } else {
@@ -1772,14 +1851,16 @@ export function App() {
         cleanup();
         appendUiLog('扩展未及时响应，已回退至新标签打开（请确认扩展已启用并刷新当前页面）。', 'warn');
         openExternalSafe(cleaned);
-      }, 4000);
+      }, 6500);
 
-      setSyncStatusText('正在在右侧 X 拆分视图打开...');
+      setSyncStatusText(searchMeta?.query ? '正在同步到右侧 X 搜索框...' : '正在在右侧 X 拆分视图打开...');
       window.postMessage(
         {
           source: 'x_console_page',
           type: 'NAVIGATE_X',
           url: cleaned,
+          query: searchMeta?.query || '',
+          searchTab: searchMeta?.searchTab || '',
           autoTriggered: false,
           requestId,
         },
@@ -1790,17 +1871,73 @@ export function App() {
   );
 
   useEffect(() => {
-    if (!searchForm.autoSyncSearch || activePlatform !== 'x' || xMode !== 'search') return;
-    const url = buildSearchUrl(searchForm);
-    if (!url) return;
-    if (autoSyncTimerRef.current !== null) window.clearTimeout(autoSyncTimerRef.current);
-    autoSyncTimerRef.current = window.setTimeout(() => {
-      syncUrlToXWindow(url);
-    }, 450);
-    return () => {
-      if (autoSyncTimerRef.current !== null) window.clearTimeout(autoSyncTimerRef.current);
+    const clearTimer = () => {
+      if (autoSyncTimerRef.current !== null) {
+        window.clearTimeout(autoSyncTimerRef.current);
+        autoSyncTimerRef.current = null;
+      }
     };
-  }, [searchForm, activePlatform, xMode, syncUrlToXWindow]);
+
+    if (!searchForm.autoSyncSearch || activePlatform !== 'x' || xMode !== 'search') {
+      clearTimer();
+      return;
+    }
+
+    const hasPrimaryTarget = Boolean(searchForm.keyword.trim() || searchForm.author.trim());
+    if (!hasPrimaryTarget) {
+      clearTimer();
+      lastSyncedXSigRef.current = '';
+      setSyncStatusText((prev) =>
+        prev.includes('停止操作') || prev.includes('正在翻译') ? '' : prev,
+      );
+      return;
+    }
+
+    const hasExtension =
+      extensionReadyRef.current ||
+      (typeof document !== 'undefined' && document.documentElement.dataset.xSplitExtension === '1');
+
+    if (translators.search.loading) {
+      clearTimer();
+      if (hasExtension) {
+        setSyncStatusText('正在翻译关键词，完成后将同步...');
+      }
+      return;
+    }
+
+    const query = buildSearchQueryParts(searchForm);
+    const url = buildSearchUrl(searchForm);
+    if (!query || !url) {
+      clearTimer();
+      return;
+    }
+
+    const sig = `${query}::${searchForm.searchTab}`;
+    if (sig === lastSyncedXSigRef.current) {
+      clearTimer();
+      setSyncStatusText((prev) =>
+        prev.includes('停止操作') || prev.includes('正在翻译') ? '' : prev,
+      );
+      return;
+    }
+
+    clearTimer();
+    if (hasExtension) {
+      setSyncStatusText('已更改条件，停止操作 1.8 秒后免刷新同步...');
+    }
+    autoSyncTimerRef.current = window.setTimeout(() => {
+      autoSyncTimerRef.current = null;
+      syncUrlToXWindow(url, { query, searchTab: searchForm.searchTab });
+    }, 1800);
+
+    return clearTimer;
+  }, [
+    searchForm,
+    activePlatform,
+    xMode,
+    translators.search.loading,
+    syncUrlToXWindow,
+  ]);
 
   // X Browser Launch & Token Sync
   const handleLaunchXBrowser = async (mode: XBrowserMode) => {
@@ -1810,6 +1947,7 @@ export function App() {
     } catch {
       // ignore
     }
+    const searchQuery = buildSearchQueryParts(searchForm);
     const targetUrl = buildSearchUrl(searchForm) || 'https://x.com/explore';
     const hasExtension =
       extensionReady ||
@@ -1822,6 +1960,8 @@ export function App() {
           type: mode === 'split_windows' ? 'SPLIT_WINDOWS' : 'DUAL_TABS',
           url: targetUrl,
           xUrl: targetUrl,
+          query: searchQuery,
+          searchTab: searchForm.searchTab,
           consoleUrl: window.location.href,
           screenBounds: {
             availLeft: typeof scr.availLeft === 'number' ? scr.availLeft : 0,
@@ -2354,6 +2494,9 @@ export function App() {
             linksLexiconOpen={lexiconPanels.links}
             onToggleLinksLexicon={() => handleToggleLexicon('links')}
             onCloseLinksLexicon={() => handleCloseLexicon('links')}
+            grokTemperature={grokTemperature}
+            onChangeGrokTemperature={handleChangeGrokTemperature}
+            onCommitGrokTemperature={handleCommitGrokTemperature}
           />
         ) : (
           <TelegramWorkspace
@@ -2387,6 +2530,9 @@ export function App() {
             onDeleteLexiconCategory={handleDeleteLexiconCategory}
             onReorderLexiconCategories={handleReorderLexiconCategories}
             onOpenTgLogin={() => setTgAuthOpen(true)}
+            grokTemperature={grokTemperature}
+            onChangeGrokTemperature={handleChangeGrokTemperature}
+            onCommitGrokTemperature={handleCommitGrokTemperature}
           />
         )}
 

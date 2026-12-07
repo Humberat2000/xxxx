@@ -1,5 +1,6 @@
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -25,6 +26,7 @@ SANDBOX_ROOT = Path("/tmp/gdl-downloads")
 
 DEFAULT_GROK_API_BASE = "https://fuelapi.top/v1"
 DEFAULT_GROK_MODEL = "grok-4.5"
+DEFAULT_GROK_TEMPERATURE = 0.2
 
 DEFAULT_GROK_SYSTEM_PROMPT = """你是一个多语言社交平台内容识别与标签词库维护助手，仅用于构建 X 跨语言检索同义词表。
 
@@ -58,6 +60,25 @@ def normalize_grok_system_prompt(raw_prompt: Any) -> str:
     if len(val) > 12000:
         raise ValueError("翻译系统提示词长度不能超过 12000 字符")
     return val
+
+
+def normalize_grok_temperature(raw_temp: Any, strict: bool = False) -> float:
+    if raw_temp is None or isinstance(raw_temp, bool) or (isinstance(raw_temp, str) and not raw_temp.strip()):
+        if strict:
+            raise ValueError("temperature 参数无效")
+        return DEFAULT_GROK_TEMPERATURE
+    try:
+        num = float(raw_temp)
+    except Exception:
+        if strict:
+            raise ValueError("temperature 必须是 0.0 ~ 2.0 之间的数字")
+        return DEFAULT_GROK_TEMPERATURE
+    if not math.isfinite(num):
+        if strict:
+            raise ValueError("temperature 必须是有效数字")
+        return DEFAULT_GROK_TEMPERATURE
+    clamped = max(0.0, min(2.0, num))
+    return round(clamped, 2)
 
 DEFAULT_AI_MODELS = [
     "claude-fable-5",
@@ -488,6 +509,7 @@ def load_user_settings() -> Dict[str, Any]:
         "grok_api_key": "",
         "grok_model": "",
         "grok_use_proxy": False,
+        "grok_temperature": DEFAULT_GROK_TEMPERATURE,
         "grok_system_prompt": "",
         "ai_models": list(DEFAULT_AI_MODELS),
         "ai_api_groups": default_groups,
@@ -535,6 +557,7 @@ def load_user_settings() -> Dict[str, Any]:
                     "grok_api_key": p_key or legacy_key,
                     "grok_model": model_name,
                     "grok_use_proxy": bool(data.get("grok_use_proxy", False)),
+                    "grok_temperature": normalize_grok_temperature(data.get("grok_temperature")),
                     "grok_system_prompt": system_prompt,
                     "ai_models": ai_models,
                     "ai_api_groups": ai_api_groups,
@@ -583,6 +606,7 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
         "grok_api_key": synced_key,
         "grok_model": model_name,
         "grok_use_proxy": bool(settings.get("grok_use_proxy", False)),
+        "grok_temperature": normalize_grok_temperature(settings.get("grok_temperature")),
         "grok_system_prompt": system_prompt,
         "ai_models": ai_models,
         "ai_api_groups": ai_api_groups,
@@ -646,6 +670,7 @@ def get_effective_grok_config(target_model: str = "") -> Dict[str, Any]:
         "api_key": saved_key,
         "model": model,
         "use_proxy": use_proxy,
+        "temperature": normalize_grok_temperature(user_settings.get("grok_temperature")),
         "system_prompt": str(user_settings.get("grok_system_prompt") or "").strip() or DEFAULT_GROK_SYSTEM_PROMPT,
         "group_id": str(chosen_group.get("id") or ""),
         "group_name": str(chosen_group.get("name") or "API 组 1"),
@@ -880,6 +905,7 @@ def export_user_settings_bundle(include_secrets: bool = False) -> Dict[str, Any]
         "grok_api_key": str(user_settings.get("grok_api_key") or "").strip() if include_secrets else "",
         "grok_model": str(user_settings.get("grok_model") or "").strip(),
         "grok_use_proxy": bool(user_settings.get("grok_use_proxy", False)),
+        "grok_temperature": normalize_grok_temperature(user_settings.get("grok_temperature")),
         "grok_system_prompt": str(user_settings.get("grok_system_prompt") or "").strip(),
         "ai_models": list(user_settings.get("ai_models") if isinstance(user_settings.get("ai_models"), list) else DEFAULT_AI_MODELS),
         "ai_api_groups": exported_groups,
@@ -911,6 +937,11 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
         bool(raw_settings.get("grok_use_proxy"))
         if "grok_use_proxy" in raw_settings
         else bool(user_settings.get("grok_use_proxy", False))
+    )
+    grok_temperature = (
+        normalize_grok_temperature(raw_settings.get("grok_temperature"))
+        if "grok_temperature" in raw_settings
+        else normalize_grok_temperature(user_settings.get("grok_temperature"))
     )
     grok_system_prompt = (
         normalize_grok_system_prompt(raw_settings.get("grok_system_prompt"))
@@ -967,6 +998,7 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
     user_settings["grok_api_key"] = p_key or imported_legacy_key
     user_settings["grok_model"] = grok_model
     user_settings["grok_use_proxy"] = grok_use_proxy
+    user_settings["grok_temperature"] = grok_temperature
     user_settings["grok_system_prompt"] = grok_system_prompt
     user_settings["ai_models"] = ai_models
     user_settings["ai_api_groups"] = ai_api_groups

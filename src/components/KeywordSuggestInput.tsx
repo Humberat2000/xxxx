@@ -23,7 +23,7 @@ interface KeywordSuggestInputProps {
 }
 
 interface SuggestChipItem {
-  word: string;
+  words: string[];
   lang: TranslateLangCode;
   zhHint?: string;
   globalIdx: number;
@@ -74,12 +74,11 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
     return extractActiveKeywordFragment(value, caretPos);
   }, [value, caretPos, focused, suppressed]);
 
-  const { matchedLang, currentItems, zhItems, flatSuggestions } = useMemo(() => {
+  const { matchedLang, currentItems, flatSuggestions } = useMemo(() => {
     if (!activeFrag) {
       return {
         matchedLang: 'zh' as TranslateLangCode,
         currentItems: [] as SuggestChipItem[],
-        zhItems: [] as SuggestChipItem[],
         flatSuggestions: [] as string[],
       };
     }
@@ -90,7 +89,6 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
       return {
         matchedLang: 'zh' as TranslateLangCode,
         currentItems: [] as SuggestChipItem[],
-        zhItems: [] as SuggestChipItem[],
         flatSuggestions: [] as string[],
       };
     }
@@ -154,19 +152,18 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
       }
       const ordered = [...prefix, ...contains];
       const chips: SuggestChipItem[] = ordered.map((word, idx) => ({
-        word,
+        words: [word],
         lang: 'zh',
         globalIdx: idx,
       }));
       return {
         matchedLang: 'zh' as TranslateLangCode,
         currentItems: chips,
-        zhItems: [] as SuggestChipItem[],
         flatSuggestions: ordered,
       };
     }
 
-    // Foreign language (en / ja / ko): show matched words in current language AND corresponding Chinese words
+    // Foreign language (en / ja / ko): show unified matched words with corresponding Chinese displayed in front
     interface MatchedEntry {
       entry: BuiltinLexiconEntry;
       bestScore: 1 | 2;
@@ -202,55 +199,47 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
     matchedEntries.sort((a, b) => b.bestScore - a.bestScore);
 
     const seenKeys = new Set<string>();
-    const foreignPrefixRaw: Array<{ word: string; zhHint: string }> = [];
-    const foreignContainsRaw: Array<{ word: string; zhHint: string }> = [];
-    const zhRaw: string[] = [];
+    const groupedPrefix: Array<{ groupKey: string; zhHint: string; words: string[] }> = [];
+    const groupedContains: Array<{ groupKey: string; zhHint: string; words: string[] }> = [];
+    const groupByKey = new Map<string, { groupKey: string; zhHint: string; words: string[] }>();
 
-    for (const m of matchedEntries) {
+    for (let mIdx = 0; mIdx < matchedEntries.length; mIdx += 1) {
+      const m = matchedEntries[mIdx];
       const zhHint = String(m.entry.zh?.[0] || '').trim();
-      for (const w of m.prefixWords) {
+      const groupKey = zhHint ? `zh:${zhHint.toLowerCase()}` : `entry:${mIdx}`;
+
+      const entryWords: string[] = [];
+      for (const w of [...m.prefixWords, ...m.containsWords]) {
         const key = w.toLowerCase();
         if (seenKeys.has(key) || isAlreadyInInput(w)) continue;
         seenKeys.add(key);
-        foreignPrefixRaw.push({ word: w, zhHint });
+        entryWords.push(w);
       }
-      for (const w of m.containsWords) {
-        const key = w.toLowerCase();
-        if (seenKeys.has(key) || isAlreadyInInput(w)) continue;
-        seenKeys.add(key);
-        foreignContainsRaw.push({ word: w, zhHint });
+      if (entryWords.length === 0) continue;
+
+      const existingGroup = groupByKey.get(groupKey);
+      if (existingGroup) {
+        existingGroup.words.push(...entryWords);
+      } else {
+        const grp = { groupKey, zhHint, words: entryWords };
+        groupByKey.set(groupKey, grp);
+        if (m.bestScore === 2) groupedPrefix.push(grp);
+        else groupedContains.push(grp);
       }
     }
 
-    for (const m of matchedEntries) {
-      for (const rawZh of m.entry.zh || []) {
-        const zw = String(rawZh || '').trim();
-        if (!zw) continue;
-        const key = zw.toLowerCase();
-        if (seenKeys.has(key) || isAlreadyInInput(zw)) continue;
-        seenKeys.add(key);
-        zhRaw.push(zw);
-      }
-    }
-
-    const orderedForeign = [...foreignPrefixRaw, ...foreignContainsRaw];
-    const currChips: SuggestChipItem[] = orderedForeign.map((item, idx) => ({
-      word: item.word,
+    const orderedGroups = [...groupedPrefix, ...groupedContains];
+    const currChips: SuggestChipItem[] = orderedGroups.map((grp, idx) => ({
+      words: grp.words,
       lang: detectedLang,
-      zhHint: item.zhHint || undefined,
+      zhHint: grp.zhHint || undefined,
       globalIdx: idx,
-    }));
-    const zhChips: SuggestChipItem[] = zhRaw.map((word, idx) => ({
-      word,
-      lang: 'zh',
-      globalIdx: currChips.length + idx,
     }));
 
     return {
       matchedLang: detectedLang,
       currentItems: currChips,
-      zhItems: zhChips,
-      flatSuggestions: [...orderedForeign.map((i) => i.word), ...zhRaw],
+      flatSuggestions: currChips.map((c) => c.words[0]),
     };
   }, [activeFrag, effectiveEntries, value]);
 
@@ -274,16 +263,87 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
 
   const renderChip = (item: SuggestChipItem) => {
     const highlighted = item.globalIdx === highlightIdx;
+    const primaryWord = item.words[0] || '';
+    const hasZhPrefix = Boolean(
+      item.zhHint &&
+        (item.words.length > 1 || item.zhHint.toLowerCase() !== primaryWord.toLowerCase()),
+    );
+
+    if (item.words.length > 1) {
+      return (
+        <div
+          key={`${item.lang}:${item.zhHint || primaryWord}`}
+          role="option"
+          aria-selected={highlighted}
+          className={`inline-flex flex-wrap items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+            highlighted
+              ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+              : 'bg-stone-50 dark:bg-stone-900 border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-100 hover:border-[#C96442]/50'
+          }`}
+        >
+          <button
+            type="button"
+            title={hasZhPrefix ? `${item.zhHint} · 点击填入 ${primaryWord}` : undefined}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              handlePickWord(primaryWord);
+            }}
+            className={`inline-flex items-center gap-0.5 cursor-pointer ${
+              highlighted ? 'text-white' : 'hover:text-[#C96442] dark:hover:text-[#D97757]'
+            }`}
+          >
+            <Hash className="w-3 h-3 opacity-60 shrink-0" />
+            {hasZhPrefix ? <span>{item.zhHint}</span> : <span>{primaryWord}</span>}
+          </button>
+          <span
+            className={`text-[11px] font-normal ${
+              highlighted ? 'text-white/80' : 'text-stone-400 dark:text-stone-500'
+            }`}
+          >
+            ·
+          </span>
+          {item.words.map((w, idx) => (
+            <React.Fragment key={w}>
+              {idx > 0 && (
+                <span
+                  className={`text-[11px] font-normal ${
+                    highlighted ? 'text-white/60' : 'text-stone-300 dark:text-stone-600'
+                  }`}
+                >
+                  /
+                </span>
+              )}
+              <button
+                type="button"
+                title={`点击填入 ${w}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handlePickWord(w);
+                }}
+                className={`text-[11px] font-normal cursor-pointer transition-colors ${
+                  highlighted
+                    ? 'text-white/90 hover:text-white hover:underline'
+                    : 'text-stone-500 dark:text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] hover:underline'
+                }`}
+              >
+                {w}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+      );
+    }
+
     return (
       <button
-        key={`${item.lang}:${item.word}`}
+        key={`${item.lang}:${primaryWord}`}
         type="button"
         role="option"
         aria-selected={highlighted}
-        title={item.zhHint && item.zhHint.toLowerCase() !== item.word.toLowerCase() ? `对应中文: ${item.zhHint}` : undefined}
+        title={hasZhPrefix ? `${item.zhHint} · 点击填入 ${primaryWord}` : undefined}
         onMouseDown={(e) => {
           e.preventDefault();
-          handlePickWord(item.word);
+          handlePickWord(primaryWord);
         }}
         className={`inline-flex items-center gap-0.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
           highlighted
@@ -292,15 +352,19 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
         }`}
       >
         <Hash className="w-3 h-3 opacity-60 shrink-0" />
-        <span>{item.word}</span>
-        {item.zhHint && item.zhHint.toLowerCase() !== item.word.toLowerCase() && (
-          <span
-            className={`ml-1 text-[11px] font-normal ${
-              highlighted ? 'text-white/80' : 'text-stone-400 dark:text-stone-500'
-            }`}
-          >
-            · {item.zhHint}
-          </span>
+        {hasZhPrefix ? (
+          <>
+            <span>{item.zhHint}</span>
+            <span
+              className={`ml-1 text-[11px] font-normal ${
+                highlighted ? 'text-white/80' : 'text-stone-400 dark:text-stone-500'
+              }`}
+            >
+              · {primaryWord}
+            </span>
+          </>
+        ) : (
+          <span>{primaryWord}</span>
         )}
       </button>
     );
@@ -372,40 +436,13 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
             <span>
               {matchedLang === 'zh'
                 ? '匹配词库'
-                : `匹配词库 · ${TRANSLATE_LANG_LABEL[matchedLang]} + 中文`}
+                : `匹配词库 · ${TRANSLATE_LANG_LABEL[matchedLang]}`}
             </span>
             <span className="tabular-nums">{flatSuggestions.length} 项</span>
           </div>
 
-          <div className="ui-scroll max-h-60 overflow-y-auto space-y-2.5">
-            {matchedLang === 'zh' ? (
-              <div className="flex flex-wrap gap-1.5">{currentItems.map(renderChip)}</div>
-            ) : (
-              <>
-                {currentItems.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="px-1 text-[11px] font-medium text-stone-400 dark:text-stone-500">
-                      {TRANSLATE_LANG_LABEL[matchedLang]}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">{currentItems.map(renderChip)}</div>
-                  </div>
-                )}
-                {zhItems.length > 0 && (
-                  <div
-                    className={`space-y-1 ${
-                      currentItems.length > 0
-                        ? 'pt-2 border-t border-stone-100 dark:border-stone-800'
-                        : ''
-                    }`}
-                  >
-                    <div className="px-1 text-[11px] font-medium text-stone-400 dark:text-stone-500">
-                      中文
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">{zhItems.map(renderChip)}</div>
-                  </div>
-                )}
-              </>
-            )}
+          <div className="ui-scroll max-h-60 overflow-y-auto">
+            <div className="flex flex-wrap gap-1.5">{currentItems.map(renderChip)}</div>
           </div>
         </div>
       )}

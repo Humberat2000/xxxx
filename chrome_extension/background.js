@@ -261,12 +261,15 @@ function formatNowTime() {
   return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
 }
 
-var AUTO_NAV_COOLDOWN_MS = 900;
+var AUTO_NAV_COOLDOWN_MS = 1400;
 var xNavState = {
   tabId: null,
   lastUrl: '',
+  lastQueryKey: '',
   lastNavAt: 0,
   pendingUrl: '',
+  pendingQuery: '',
+  pendingSearchTab: '',
   pendingSameWindow: true,
   pendingInSplitView: false,
   pendingTimer: null,
@@ -462,17 +465,166 @@ function normalizeCompareUrl(rawUrl) {
   }
 }
 
-async function performQueuedXUpdate(tabId, targetUrl, sameWindow, inSplitView) {
+function normalizeQueryText(q) {
+  return String(q || '').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeSearchTabName(rawTab) {
+  var t = String(rawTab || '').trim().toLowerCase();
+  if (t === 'live' || t === 'latest') return 'live';
+  if (t === 'media' || t === 'image' || t === 'images') return 'media';
+  if (t === 'list' || t === 'lists') return 'list';
+  return 'top';
+}
+
+function extractSearchFromUrl(rawUrl) {
+  try {
+    var u = new URL(String(rawUrl || '').trim());
+    var path = u.pathname.replace(/\/+$/, '') || '/';
+    if (path === '/search') {
+      return {
+        query: normalizeQueryText(u.searchParams.get('q') || ''),
+        searchTab: normalizeSearchTabName(u.searchParams.get('f') || 'top'),
+      };
+    }
+  } catch (e) {}
+  return { query: '', searchTab: 'top' };
+}
+
+function buildQueryCompareKey(query, searchTab) {
+  var q = normalizeQueryText(query);
+  if (!q) return '';
+  return q + '::' + normalizeSearchTabName(searchTab);
+}
+
+function sendMessageToTab(tabId, payload) {
+  return new Promise(function (resolve) {
+    try {
+      chrome.tabs.sendMessage(tabId, payload, function (resp) {
+        if (chrome.runtime.lastError) {
+          resolve({ __runtimeError: chrome.runtime.lastError.message || 'sendMessage failed' });
+          return;
+        }
+        resolve(resp || { ok: false, fallbackNeeded: true });
+      });
+    } catch (err) {
+      resolve({ __runtimeError: err && err.message ? err.message : String(err) });
+    }
+  });
+}
+
+async function tryInPageXSearch(tabId, query, searchTab, targetUrl, autoTriggered) {
+  var cleanQuery = normalizeQueryText(query);
+  if (!cleanQuery) {
+    return { ok: false, fallbackNeeded: true, reason: 'empty_query' };
+  }
+  var payload = {
+    type: 'X_INPAGE_SEARCH',
+    query: cleanQuery,
+    searchTab: normalizeSearchTabName(searchTab),
+    targetUrl: targetUrl,
+    autoTriggered: Boolean(autoTriggered),
+  };
+
+  var res = await sendMessageToTab(tabId, payload);
+  if (res && res.__runtimeError) {
+    var msgLower = String(res.__runtimeError).toLowerCase();
+    if (
+      (msgLower.indexOf('receiving end') !== -1 || msgLower.indexOf('could not establish') !== -1) &&
+      chrome.scripting &&
+      typeof chrome.scripting.executeScript === 'function'
+    ) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tabId },
+          files: ['content_x_search.js'],
+        });
+        await new Promise(function (r) {
+          setTimeout(r, 80);
+        });
+        res = await sendMessageToTab(tabId, payload);
+      } catch (injectErr) {
+        return { ok: false, fallbackNeeded: true, reason: 'inject_failed' };
+      }
+    }
+  }
+
+  if (!res || res.__runtimeError) {
+    return {
+      ok: false,
+      fallbackNeeded: true,
+      reason: (res && res.__runtimeError) || 'no_response',
+    };
+  }
+  return res;
+}
+
+async function performQueuedXUpdate(tabId, targetUrl, query, searchTab, sameWindow, inSplitView) {
   var updateProps = sameWindow || inSplitView ? { url: targetUrl } : { url: targetUrl, active: true };
   xNavState.tabId = tabId;
   xNavState.lastUrl = normalizeCompareUrl(targetUrl);
+  xNavState.lastQueryKey = buildQueryCompareKey(query, searchTab);
   xNavState.lastNavAt = Date.now();
   await chrome.tabs.update(tabId, updateProps);
 }
 
-function schedulePendingAutoNav(tabId, targetUrl, sameWindow, inSplitView, delayMs) {
+async function executeXSyncOnExistingTab(tab, targetUrl, query, searchTab, sameWindow, inSplitView, autoTriggered) {
+  var currentRawUrl = tab.pendingUrl || tab.url || '';
+  var cleanQuery = normalizeQueryText(query);
+
+  if (isXUrl(currentRawUrl) && cleanQuery) {
+    var inPageRes = await tryInPageXSearch(tab.id, cleanQuery, searchTab, targetUrl, autoTriggered);
+    if (inPageRes && inPageRes.ok) {
+      xNavState.tabId = tab.id;
+      xNavState.lastUrl = normalizeCompareUrl(targetUrl);
+      xNavState.lastQueryKey = buildQueryCompareKey(cleanQuery, searchTab);
+      xNavState.lastNavAt = Date.now();
+      return {
+        ok: true,
+        url: targetUrl,
+        method: 'inpage_search',
+        reused: true,
+        sameWindow: Boolean(sameWindow),
+        inSplitView: Boolean(inSplitView),
+      };
+    }
+
+    if (inPageRes && inPageRes.blocked && autoTriggered) {
+      return {
+        ok: false,
+        blocked: true,
+        error: '右侧 X 需要登录或完成验证，已暂停自动同步（未刷新页面）',
+      };
+    }
+  }
+
+  await performQueuedXUpdate(tab.id, targetUrl, cleanQuery, searchTab, sameWindow, inSplitView);
+  return {
+    ok: true,
+    url: targetUrl,
+    method: 'url_update',
+    fallbackUsed: Boolean(isXUrl(currentRawUrl) && cleanQuery),
+    reused: true,
+    sameWindow: Boolean(sameWindow),
+    inSplitView: Boolean(inSplitView),
+  };
+}
+
+function clearPendingAutoNav() {
+  xNavState.pendingUrl = '';
+  xNavState.pendingQuery = '';
+  xNavState.pendingSearchTab = '';
+  if (xNavState.pendingTimer) {
+    clearTimeout(xNavState.pendingTimer);
+    xNavState.pendingTimer = null;
+  }
+}
+
+function schedulePendingAutoNav(tabId, targetUrl, query, searchTab, sameWindow, inSplitView, delayMs) {
   xNavState.tabId = tabId;
   xNavState.pendingUrl = targetUrl;
+  xNavState.pendingQuery = query || '';
+  xNavState.pendingSearchTab = searchTab || 'top';
   xNavState.pendingSameWindow = Boolean(sameWindow);
   xNavState.pendingInSplitView = Boolean(inSplitView);
   if (xNavState.pendingTimer) {
@@ -488,38 +640,52 @@ function schedulePendingAutoNav(tabId, targetUrl, sameWindow, inSplitView, delay
 async function flushPendingAutoNav(forceOnTimeout) {
   if (!xNavState.pendingUrl || typeof xNavState.tabId !== 'number') return;
   var targetUrl = xNavState.pendingUrl;
+  var pendingQuery = xNavState.pendingQuery;
+  var pendingSearchTab = xNavState.pendingSearchTab;
   var tabId = xNavState.tabId;
   var sameWindow = xNavState.pendingSameWindow;
   var inSplitView = xNavState.pendingInSplitView;
 
   var elapsed = Date.now() - xNavState.lastNavAt;
   if (elapsed < AUTO_NAV_COOLDOWN_MS) {
-    schedulePendingAutoNav(tabId, targetUrl, sameWindow, inSplitView, AUTO_NAV_COOLDOWN_MS - elapsed + 80);
+    schedulePendingAutoNav(
+      tabId,
+      targetUrl,
+      pendingQuery,
+      pendingSearchTab,
+      sameWindow,
+      inSplitView,
+      AUTO_NAV_COOLDOWN_MS - elapsed + 80
+    );
     return;
   }
 
   try {
     var tab = await chrome.tabs.get(tabId);
     if (!tab) {
-      xNavState.pendingUrl = '';
+      clearPendingAutoNav();
       return;
     }
     if (!inSplitView && !isXUrl(tab.url || tab.pendingUrl || '')) {
-      xNavState.pendingUrl = '';
+      clearPendingAutoNav();
       return;
     }
     if (tab.status === 'loading' && !forceOnTimeout) {
       return;
     }
-    var currentNorm = normalizeCompareUrl(tab.pendingUrl || tab.url || '');
+    var curRaw = tab.pendingUrl || tab.url || '';
+    var currentNorm = normalizeCompareUrl(curRaw);
     var targetNorm = normalizeCompareUrl(targetUrl);
-    xNavState.pendingUrl = '';
-    if (currentNorm === targetNorm) {
+    var curSearch = extractSearchFromUrl(curRaw);
+    var curKey = buildQueryCompareKey(curSearch.query, curSearch.searchTab);
+    var targetKey = buildQueryCompareKey(pendingQuery, pendingSearchTab);
+    clearPendingAutoNav();
+    if (currentNorm === targetNorm || (isXUrl(curRaw) && targetKey && curKey === targetKey)) {
       return;
     }
-    await performQueuedXUpdate(tabId, targetUrl, sameWindow, inSplitView);
+    await executeXSyncOnExistingTab(tab, targetUrl, pendingQuery, pendingSearchTab, sameWindow, inSplitView, true);
   } catch (e) {
-    xNavState.pendingUrl = '';
+    clearPendingAutoNav();
   }
 }
 
@@ -566,19 +732,26 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
         sendResponse({ ok: false, error: '仅支持 http:// 或 https:// 链接' });
         return;
       }
+      var extracted = extractSearchFromUrl(targetUrl);
+      var searchQuery = normalizeQueryText(msg.query || extracted.query || '');
+      var searchTab = normalizeSearchTabName(msg.searchTab || extracted.searchTab || 'top');
+      var targetQueryKey = buildQueryCompareKey(searchQuery, searchTab);
+
       try {
         var found = await findTargetXTab(sender.tab);
         if (found.tab) {
           var currentRawUrl = found.tab.pendingUrl || found.tab.url || '';
           var currentNorm = normalizeCompareUrl(currentRawUrl);
           var targetNorm = normalizeCompareUrl(targetUrl);
+          var currentSearch = extractSearchFromUrl(currentRawUrl);
+          var currentQueryKey = buildQueryCompareKey(currentSearch.query, currentSearch.searchTab);
 
-          if (autoTriggered && currentNorm === targetNorm) {
-            xNavState.pendingUrl = '';
-            if (xNavState.pendingTimer) {
-              clearTimeout(xNavState.pendingTimer);
-              xNavState.pendingTimer = null;
-            }
+          if (
+            autoTriggered &&
+            (currentNorm === targetNorm ||
+              (isXUrl(currentRawUrl) && targetQueryKey && currentQueryKey === targetQueryKey))
+          ) {
+            clearPendingAutoNav();
             sendResponse({
               ok: true,
               url: targetUrl,
@@ -596,7 +769,15 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
 
           if (autoTriggered && (isTabLoading || sinceLast < AUTO_NAV_COOLDOWN_MS)) {
             var waitMs = Math.max(isTabLoading ? 900 : 0, AUTO_NAV_COOLDOWN_MS - sinceLast + 80);
-            schedulePendingAutoNav(found.tab.id, targetUrl, found.sameWindow, found.inSplitView, waitMs);
+            schedulePendingAutoNav(
+              found.tab.id,
+              targetUrl,
+              searchQuery,
+              searchTab,
+              found.sameWindow,
+              found.inSplitView,
+              waitMs
+            );
             sendResponse({
               ok: true,
               url: targetUrl,
@@ -608,11 +789,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
             return;
           }
 
-          xNavState.pendingUrl = '';
-          if (xNavState.pendingTimer) {
-            clearTimeout(xNavState.pendingTimer);
-            xNavState.pendingTimer = null;
-          }
+          clearPendingAutoNav();
 
           var inSplit = found.inSplitView;
           if (!autoTriggered && !inSplit && sender.tab && typeof sender.tab.id === 'number') {
@@ -623,19 +800,22 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
             }
           }
 
-          await performQueuedXUpdate(found.tab.id, targetUrl, found.sameWindow, inSplit);
-          sendResponse({
-            ok: true,
-            url: targetUrl,
-            reused: true,
-            sameWindow: found.sameWindow,
-            inSplitView: inSplit,
-          });
+          var syncOutcome = await executeXSyncOnExistingTab(
+            found.tab,
+            targetUrl,
+            searchQuery,
+            searchTab,
+            found.sameWindow,
+            inSplit,
+            autoTriggered
+          );
+          sendResponse(syncOutcome);
         } else {
           var createdRes = await createRightSplitOrTab(sender.tab, targetUrl, !autoTriggered);
           if (createdRes.tab && typeof createdRes.tab.id === 'number') {
             xNavState.tabId = createdRes.tab.id;
             xNavState.lastUrl = normalizeCompareUrl(targetUrl);
+            xNavState.lastQueryKey = targetQueryKey;
             xNavState.lastNavAt = Date.now();
           }
           sendResponse({
@@ -656,6 +836,10 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (msg.type === 'DUAL_TABS' || msg.type === 'SPLIT_WINDOWS') {
     (async function () {
       var targetUrl = isAllowedTargetUrl(msg.url) ? String(msg.url).trim() : 'https://x.com';
+      var extracted = extractSearchFromUrl(targetUrl);
+      var searchQuery = normalizeQueryText(msg.query || extracted.query || '');
+      var searchTab = normalizeSearchTabName(msg.searchTab || extracted.searchTab || 'top');
+
       try {
         var found = await findTargetXTab(sender.tab);
         var winId = sender.tab && typeof sender.tab.windowId === 'number' ? sender.tab.windowId : undefined;
@@ -678,15 +862,20 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
           }
 
           var curUrl = found.tab.pendingUrl || found.tab.url || '';
-          var shouldUpdateUrl =
-            !isXUrl(curUrl) || (targetUrl && targetUrl !== 'https://x.com' && normalizeCompareUrl(curUrl) !== normalizeCompareUrl(targetUrl));
-          if (shouldUpdateUrl) {
-            xNavState.tabId = found.tab.id;
-            xNavState.lastUrl = normalizeCompareUrl(targetUrl);
-            xNavState.lastNavAt = Date.now();
-            await chrome.tabs.update(found.tab.id, { url: targetUrl });
+          if (isXUrl(curUrl) && searchQuery) {
+            await executeXSyncOnExistingTab(found.tab, targetUrl, searchQuery, searchTab, true, paired, false);
           } else {
-            xNavState.tabId = found.tab.id;
+            var shouldUpdateUrl =
+              !isXUrl(curUrl) || (targetUrl && targetUrl !== 'https://x.com' && normalizeCompareUrl(curUrl) !== normalizeCompareUrl(targetUrl));
+            if (shouldUpdateUrl) {
+              xNavState.tabId = found.tab.id;
+              xNavState.lastUrl = normalizeCompareUrl(targetUrl);
+              xNavState.lastQueryKey = buildQueryCompareKey(searchQuery, searchTab);
+              xNavState.lastNavAt = Date.now();
+              await chrome.tabs.update(found.tab.id, { url: targetUrl });
+            } else {
+              xNavState.tabId = found.tab.id;
+            }
           }
 
           sendResponse({
@@ -702,6 +891,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
           if (created.tab && typeof created.tab.id === 'number') {
             xNavState.tabId = created.tab.id;
             xNavState.lastUrl = normalizeCompareUrl(targetUrl);
+            xNavState.lastQueryKey = buildQueryCompareKey(searchQuery, searchTab);
             xNavState.lastNavAt = Date.now();
           }
           sendResponse({
@@ -709,7 +899,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
             created: true,
             inSplitView: Boolean(created.inSplitView),
             detail: created.inSplitView
-              ? '已在右侧拆分视图中打开 X 页面，后续搜索将自动在该分屏内打开。'
+              ? '已在右侧拆分视图中打开 X 页面，后续搜索将自动在该分屏内免刷新同步。'
               : '已在当前窗口右侧打开 X 标签页；在标签栏右键「添加到拆分视图」即可并排同步。',
           });
         }
@@ -828,7 +1018,7 @@ async function reinjectOpenTabs() {
         try {
           await chrome.scripting.executeScript({
             target: { tabId: tab.id },
-            files: ['content_x_unblock.js', 'content_x_lexicon.js'],
+            files: ['content_x_unblock.js', 'content_x_lexicon.js', 'content_x_search.js'],
           });
         } catch (e) {}
       }

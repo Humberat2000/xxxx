@@ -29,6 +29,7 @@ import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
 import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
 import { SelectField } from './SelectField';
+import { TemperatureSlider } from './TemperatureSlider';
 
 interface TelegramWorkspaceProps {
   tgStatus: TgStatus;
@@ -77,6 +78,9 @@ interface TelegramWorkspaceProps {
   onDeleteLexiconCategory: (name: string) => Promise<BuiltinLexiconMutationResult>;
   onReorderLexiconCategories: (categories: string[]) => Promise<BuiltinLexiconMutationResult>;
   onOpenTgLogin: () => void;
+  grokTemperature: number;
+  onChangeGrokTemperature: (val: number) => void;
+  onCommitGrokTemperature: (val: number) => void;
 }
 
 export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
@@ -105,6 +109,9 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   onDeleteLexiconCategory,
   onReorderLexiconCategories,
   onOpenTgLogin,
+  grokTemperature,
+  onChangeGrokTemperature,
+  onCommitGrokTemperature,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
 
@@ -567,20 +574,28 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
       {/* Tags + Translator + Media + Limit */}
       <div className="space-y-4">
         <div>
-          <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <label htmlFor="tg-tags-input" className="text-[13px] font-medium text-stone-800 dark:text-stone-200">
               消息标签 / 关键词过滤
             </label>
-            <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer select-none">
-              <input
-                id="tg-opt-tag-or"
-                type="checkbox"
-                checked={form.tagOr}
-                onChange={(e) => onToggleTagOr(e.target.checked)}
-                className="rounded border-stone-300 accent-[#C96442] dark:accent-[#D97757]"
+            <div className="flex flex-wrap items-center gap-3">
+              <TemperatureSlider
+                id="tg-temperature"
+                value={grokTemperature}
+                onChange={onChangeGrokTemperature}
+                onCommit={onCommitGrokTemperature}
               />
-              <span>多标签 OR</span>
-            </label>
+              <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer select-none">
+                <input
+                  id="tg-opt-tag-or"
+                  type="checkbox"
+                  checked={form.tagOr}
+                  onChange={(e) => onToggleTagOr(e.target.checked)}
+                  className="rounded border-stone-300 accent-[#C96442] dark:accent-[#D97757]"
+                />
+                <span>多标签 OR</span>
+              </label>
+            </div>
           </div>
 
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
