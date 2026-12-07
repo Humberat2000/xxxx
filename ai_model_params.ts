@@ -1,5 +1,22 @@
-export type AiReasoningEffort = 'auto' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
-export type AiResponseFormatMode = 'json_object' | 'auto';
+export type AiReasoningEffort =
+  | 'auto'
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export type AiResponseFormatMode = 'json_object' | 'json_schema' | 'auto';
+
+export type ModelVendorGroup =
+  | 'anthropic'
+  | 'deepseek'
+  | 'google'
+  | 'openai'
+  | 'xai'
+  | 'other';
 
 export interface AiModelParams {
   grok_temperature: number;
@@ -12,6 +29,37 @@ export interface AiModelParams {
   grok_response_format: AiResponseFormatMode;
 }
 
+export const DEFAULT_AI_MODELS: string[] = [
+  'claude-fable-5',
+  'claude-fable-5-1',
+  'claude-fable-5-2',
+  'claude-opus-4-6',
+  'claude-opus-4-7',
+  'claude-opus-4-8',
+  'claude-opus-5',
+  'claude-opus-5-5',
+  'claude-sonnet-4-6',
+  'claude-sonnet-5',
+  'claude-sonnet-5-5',
+  'deepseek-v4.1-flash',
+  'deepseek-v4.1-flash-1017',
+  'gemini-4-carbon',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'grok-4.5',
+  'grok-4.6',
+  'grok-4.7',
+];
+
+export const MAX_GLOBAL_TOKENS = 393216;
 export const DEFAULT_GROK_TEMPERATURE = 0.2;
 
 export const DEFAULT_AI_MODEL_PARAMS: AiModelParams = {
@@ -32,7 +80,666 @@ const REASONING_EFFORT_SET = new Set<AiReasoningEffort>([
   'low',
   'medium',
   'high',
+  'xhigh',
+  'max',
 ]);
+
+export function isRemovedMediaModel(modelName: string): boolean {
+  const low = String(modelName || '').trim().toLowerCase();
+  if (!low) return false;
+  return /^(?:gpt-image(?:$|-)|dall-e(?:$|-)|grok-imagine(?:$|-)|sora(?:$|-)|veo(?:$|-)|imagen(?:$|-))/.test(
+    low,
+  );
+}
+
+export interface ModelParamProfile {
+  model: string;
+  vendor: ModelVendorGroup;
+  familyLabel: string;
+  temperature: {
+    visible: boolean;
+    min: number;
+    max: number;
+    step: number;
+    recommended: number;
+    softCap?: number;
+    hint: string;
+  };
+  topP: {
+    visible: boolean;
+    min: number;
+    max: number;
+    step: number;
+    defaultSlider: number;
+    softCap?: number;
+    hint: string;
+  };
+  presencePenalty: {
+    visible: boolean;
+    min: number;
+    max: number;
+    step: number;
+    hint: string;
+  };
+  frequencyPenalty: {
+    visible: boolean;
+    min: number;
+    max: number;
+    step: number;
+    hint: string;
+  };
+  reasoningEffort: {
+    visible: boolean;
+    options: AiReasoningEffort[];
+    effective: AiReasoningEffort;
+    defaultValue: AiReasoningEffort | null;
+    canDisable: boolean;
+    hint: string;
+  };
+  maxTokens: {
+    visible: boolean;
+    min: number;
+    max: number;
+    field: 'max_tokens' | 'max_completion_tokens';
+    hint: string;
+  };
+  seed: {
+    visible: boolean;
+    hint: string;
+  };
+  responseFormat: {
+    visible: boolean;
+    options: AiResponseFormatMode[];
+    effective: AiResponseFormatMode;
+    hint: string;
+  };
+  hiddenSummary: string[];
+}
+
+function resolveEffectiveEffort(
+  rawEffort: AiReasoningEffort | undefined,
+  allowed: AiReasoningEffort[],
+  defaultEffort: AiReasoningEffort | null = null,
+): AiReasoningEffort {
+  const requested = rawEffort && REASONING_EFFORT_SET.has(rawEffort) ? rawEffort : 'auto';
+  if (requested === 'auto') {
+    return defaultEffort ?? (allowed.includes('auto') ? 'auto' : allowed[0] || 'auto');
+  }
+  if (allowed.includes(requested)) return requested;
+
+  // Cross-vendor compatibility fallback mapping per guide
+  if (requested === 'minimal') {
+    if (allowed.includes('low')) return 'low';
+  }
+  if (requested === 'xhigh') {
+    if (allowed.includes('high')) return 'high';
+  }
+  if (requested === 'max') {
+    if (allowed.includes('xhigh')) return 'xhigh';
+    if (allowed.includes('high')) return 'high';
+  }
+  if (requested === 'medium') {
+    if (allowed.includes('high')) return 'high';
+    if (allowed.includes('low')) return 'low';
+  }
+  if (requested === 'none') {
+    return defaultEffort ?? (allowed.includes('auto') ? 'auto' : allowed[0] || 'auto');
+  }
+  return defaultEffort ?? (allowed.includes('auto') ? 'auto' : allowed[0] || 'auto');
+}
+
+function resolveEffectiveResponseFormat(
+  rawFormat: AiResponseFormatMode | undefined,
+  allowed: AiResponseFormatMode[],
+): AiResponseFormatMode {
+  const req = rawFormat || 'json_object';
+  if (allowed.includes(req)) return req;
+  if (req === 'json_object' && allowed.includes('json_schema')) return 'json_schema';
+  if (req === 'json_schema' && allowed.includes('json_object')) return 'json_object';
+  return allowed[0] || 'auto';
+}
+
+export function getModelParamProfile(
+  modelName: string,
+  reasoningEffort: AiReasoningEffort = 'auto',
+  responseFormat: AiResponseFormatMode = 'json_object',
+): ModelParamProfile {
+  const rawModel = String(modelName || '').trim();
+  const low = rawModel.toLowerCase();
+
+  // 1. Anthropic Claude series (11 models)
+  if (low.startsWith('claude-') || low.includes('anthropic')) {
+    const is46 = low === 'claude-opus-4-6' || low === 'claude-sonnet-4-6';
+    const isOpus55 = low === 'claude-opus-5-5';
+    const isSonnet55 = low === 'claude-sonnet-5-5';
+    const isFable = low.startsWith('claude-fable');
+    const isOpus5 = low === 'claude-opus-5';
+
+    let reasoningOptions: AiReasoningEffort[];
+    let defaultEffort: AiReasoningEffort = 'high';
+    let canDisable = true;
+    let reasoningHint = '';
+
+    if (is46) {
+      reasoningOptions = ['none', 'low', 'medium', 'high', 'max'];
+      canDisable = true;
+      reasoningHint = '原生分级：none（关闭思考）/ low / medium / high（默认）/ max（不支持 xhigh）。';
+    } else if (isOpus55) {
+      reasoningOptions = ['low', 'medium', 'high', 'xhigh', 'max'];
+      defaultEffort = 'medium';
+      canDisable = false;
+      reasoningHint = '原生分级：low / medium（默认）/ high / xhigh / max（不可关闭思考）。';
+    } else if (isSonnet55) {
+      reasoningOptions = ['low', 'medium', 'high', 'xhigh', 'max'];
+      canDisable = false;
+      reasoningHint = '原生分级：low / medium / high（默认）/ xhigh / max（不可关闭思考）。';
+    } else if (isFable) {
+      reasoningOptions = ['low', 'medium', 'high', 'xhigh', 'max'];
+      canDisable = false;
+      reasoningHint = '原生分级：low / medium / high（默认）/ xhigh / max（强制思考）。';
+    } else if (isOpus5) {
+      reasoningOptions = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+      canDisable = true;
+      reasoningHint = '原生分级：none（关闭思考）/ low / medium / high（默认）/ xhigh / max。';
+    } else {
+      // claude-opus-4-7, claude-opus-4-8, claude-sonnet-5, or other custom claude
+      reasoningOptions = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+      canDisable = true;
+      reasoningHint = '原生分级：none（关闭思考）/ low / medium / high（默认）/ xhigh / max。';
+    }
+
+    const effectiveEffort = resolveEffectiveEffort(reasoningEffort, reasoningOptions, defaultEffort);
+    const is46ExplicitOff = is46 && effectiveEffort === 'none';
+    const is46Thinking = is46 && ['low', 'medium', 'high', 'max'].includes(effectiveEffort);
+
+    const maxTok = isFable ? 128000 : 300000;
+    const maxTokHint = isFable
+      ? '限制单次最多输出多少内容（约 1 单位 ≈ 0.7 个汉字），上限 128,000，含思考过程。'
+      : '限制单次最多输出长度（普通请求上限 128,000，批处理可达 300,000，含思考过程）；一般留空即可。';
+
+    const rfOptions: AiResponseFormatMode[] = ['json_schema', 'auto'];
+    const effectiveRf = resolveEffectiveResponseFormat(responseFormat, rfOptions);
+
+    const hiddenSummary: string[] = [];
+    if (!is46ExplicitOff) hiddenSummary.push('随机度');
+    if (!is46) hiddenSummary.push('选词范围');
+    hiddenSummary.push('新词倾向', '防重复', '固定种子');
+
+    return {
+      model: rawModel,
+      vendor: 'anthropic',
+      familyLabel: is46 ? 'Claude 4.6' : isFable ? 'Claude Fable 5' : 'Claude 4.7+/5',
+      temperature: {
+        visible: is46ExplicitOff,
+        min: 0,
+        max: 1,
+        step: 0.1,
+        recommended: 0.2,
+        hint: '控制发挥自由度（0~1，越低越稳重精准，翻译推荐 0.2）；仅 Claude 4.6 选 none 时可调。',
+      },
+      topP: {
+        visible: is46,
+        min: is46Thinking ? 0.95 : 0,
+        max: 1,
+        step: is46Thinking ? 0.01 : 0.05,
+        defaultSlider: 1,
+        hint: is46Thinking
+          ? '思考模式下限制从最稳妥的候选词里挑选（仅限 0.95~1.0，默认即可）。'
+          : '关闭思考时限制选词范围（0~1，越低越保守；一般保持默认）。',
+      },
+      presencePenalty: {
+        visible: false,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: 'Claude 系列不支持新词倾向调节。',
+      },
+      frequencyPenalty: {
+        visible: false,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: 'Claude 系列不支持防重复调节。',
+      },
+      reasoningEffort: {
+        visible: true,
+        options: reasoningOptions,
+        effective: effectiveEffort,
+        defaultValue: defaultEffort,
+        canDisable,
+        hint: reasoningHint,
+      },
+      maxTokens: {
+        visible: true,
+        min: 16,
+        max: maxTok,
+        field: 'max_tokens',
+        hint: maxTokHint,
+      },
+      seed: {
+        visible: false,
+        hint: 'Claude 系列不支持固定随机种子。',
+      },
+      responseFormat: {
+        visible: true,
+        options: rfOptions,
+        effective: effectiveRf,
+        hint: '要求 AI 按固定结构返回，方便软件自动解析入库；Claude 仅支持「严格结构化 JSON」或不限制。',
+      },
+      hiddenSummary,
+    };
+  }
+
+  // 2. DeepSeek V4.1 Flash series
+  if (low.startsWith('deepseek-v4.1-flash')) {
+    const reasoningOptions: AiReasoningEffort[] = ['none', 'low', 'high', 'max'];
+    const defaultEffort: AiReasoningEffort = 'high';
+    const effectiveEffort = resolveEffectiveEffort(reasoningEffort, reasoningOptions, defaultEffort);
+    const thinkingActive = effectiveEffort !== 'none';
+    const rfOptions: AiResponseFormatMode[] = ['json_object', 'auto'];
+    const effectiveRf = resolveEffectiveResponseFormat(responseFormat, rfOptions);
+
+    return {
+      model: rawModel,
+      vendor: 'deepseek',
+      familyLabel: 'DeepSeek V4.1 Flash',
+      temperature: {
+        visible: !thinkingActive,
+        min: 0,
+        max: 2,
+        step: 0.1,
+        recommended: 1.0,
+        hint: '控制发挥自由度（0~2，越低越稳重，推荐 0.2~1.0）；仅在设为 none（不思考）时生效。',
+      },
+      topP: {
+        visible: thinkingActive,
+        min: 0.95,
+        max: 1.0,
+        step: 0.01,
+        defaultSlider: 1.0,
+        hint: '思考模式下控制选词保守度（有效范围 0.95~1.0，越接近 1 越丰富，填低会自动按 0.95 处理）。',
+      },
+      presencePenalty: {
+        visible: false,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: 'DeepSeek V4.1 Flash 已取消新词倾向调节。',
+      },
+      frequencyPenalty: {
+        visible: false,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: 'DeepSeek V4.1 Flash 已取消防重复调节。',
+      },
+      reasoningEffort: {
+        visible: true,
+        options: reasoningOptions,
+        effective: effectiveEffort,
+        defaultValue: defaultEffort,
+        canDisable: true,
+        hint: '原生分级：none（关闭思考）/ low / high（默认）/ max；选 none 可开启随机度调节。',
+      },
+      maxTokens: {
+        visible: true,
+        min: 16,
+        max: 393216,
+        field: 'max_tokens',
+        hint: '限制单次最多输出长度（上限 393,216）；留空时系统会按思考状态自动分配充足额度。',
+      },
+      seed: {
+        visible: false,
+        hint: 'DeepSeek 系列不支持固定随机种子。',
+      },
+      responseFormat: {
+        visible: true,
+        options: rfOptions,
+        effective: effectiveRf,
+        hint: '要求 AI 按固定格式输出，方便软件自动解析；选「标准 JSON 格式」即可。',
+      },
+      hiddenSummary: [
+        thinkingActive ? '随机度(仅不思考时可用)' : '选词范围(仅思考时可用)',
+        '新词倾向',
+        '防重复',
+        '固定种子',
+      ],
+    };
+  }
+
+  // 3. Google Gemini 4 series
+  if (low.startsWith('gemini-4')) {
+    const isCarbon = low === 'gemini-4-carbon';
+    const reasoningOptions: AiReasoningEffort[] = isCarbon
+      ? ['low', 'medium', 'high']
+      : ['low', 'medium', 'high', 'xhigh'];
+    const defaultEffort: AiReasoningEffort = isCarbon ? 'medium' : 'high';
+    const effectiveEffort = resolveEffectiveEffort(reasoningEffort, reasoningOptions, defaultEffort);
+    const rfOptions: AiResponseFormatMode[] = ['json_object', 'json_schema', 'auto'];
+    const effectiveRf = resolveEffectiveResponseFormat(responseFormat, rfOptions);
+
+    return {
+      model: rawModel,
+      vendor: 'google',
+      familyLabel: isCarbon ? 'Gemini 4 Carbon' : 'Gemini 4',
+      temperature: {
+        visible: false,
+        min: 0,
+        max: 2,
+        step: 0.1,
+        recommended: 1.0,
+        hint: 'Gemini 4 系列已停用随机度调节。',
+      },
+      topP: {
+        visible: false,
+        min: 0,
+        max: 1,
+        step: 0.05,
+        defaultSlider: 1,
+        hint: 'Gemini 4 系列已停用选词范围调节。',
+      },
+      presencePenalty: {
+        visible: false,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: 'Gemini 4 系列不支持新词倾向调节。',
+      },
+      frequencyPenalty: {
+        visible: false,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: 'Gemini 4 系列不支持防重复调节。',
+      },
+      reasoningEffort: {
+        visible: true,
+        options: reasoningOptions,
+        effective: effectiveEffort,
+        defaultValue: defaultEffort,
+        canDisable: false,
+        hint: isCarbon
+          ? '原生分级（不可关闭）：low / medium（默认）/ high。'
+          : '原生分级（不可关闭）：low / medium / high（默认）/ xhigh。',
+      },
+      maxTokens: {
+        visible: true,
+        min: 16,
+        max: 65536,
+        field: 'max_tokens',
+        hint: '限制单次最多输出长度（上限 65,536，含思考过程）；一般留空由系统自动控制即可。',
+      },
+      seed: {
+        visible: true,
+        hint: '填入任意整数（如 42），能让相同词条每次翻译的结果尽量保持一致；留空则每次随机。',
+      },
+      responseFormat: {
+        visible: true,
+        options: rfOptions,
+        effective: effectiveRf,
+        hint: '要求 AI 按规定 JSON 格式返回，方便软件自动拆词；选「标准 JSON 格式」即可。',
+      },
+      hiddenSummary: ['随机度', '选词范围', '新词倾向', '防重复'],
+    };
+  }
+
+  // 4. OpenAI GPT 5.6 / 6.x series
+  const isOpenAiToggleable =
+    low === 'gpt-5.6-sol' ||
+    low === 'gpt-5.6-terra' ||
+    low === 'gpt-6-sol' ||
+    low === 'gpt-6.1-terra';
+  const isOpenAiMandatory =
+    low === 'gpt-6-astra' ||
+    low === 'gpt-6.1-sol' ||
+    low === 'gpt-6.2-astra' ||
+    low === 'gpt-6.2-sol';
+
+  if (isOpenAiToggleable || isOpenAiMandatory) {
+    const reasoningOptions: AiReasoningEffort[] = isOpenAiToggleable
+      ? ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+      : ['low', 'medium', 'high', 'xhigh', 'max'];
+    const defaultEffort: AiReasoningEffort = 'medium';
+    const effectiveEffort = resolveEffectiveEffort(reasoningEffort, reasoningOptions, defaultEffort);
+    const samplingEnabled = isOpenAiToggleable && effectiveEffort === 'none';
+    const rfOptions: AiResponseFormatMode[] = ['json_object', 'json_schema', 'auto'];
+    const effectiveRf = resolveEffectiveResponseFormat(responseFormat, rfOptions);
+
+    const hiddenSummary: string[] = [];
+    if (!samplingEnabled) {
+      hiddenSummary.push('随机度', '选词范围', '新词倾向', '防重复');
+    }
+    hiddenSummary.push('固定种子(官方已停用)');
+
+    return {
+      model: rawModel,
+      vendor: 'openai',
+      familyLabel: isOpenAiToggleable ? 'OpenAI GPT · 可关思考' : 'OpenAI GPT · 强制思考',
+      temperature: {
+        visible: samplingEnabled,
+        min: 0,
+        max: 2,
+        step: 0.1,
+        recommended: 0.2,
+        hint: '控制发挥自由度（越低越稳重，翻译推荐 0.2）；只有把思考深度设为 none 时才能调节。',
+      },
+      topP: {
+        visible: samplingEnabled,
+        min: 0,
+        max: 1,
+        step: 0.05,
+        defaultSlider: 1,
+        hint: '限制选词候选范围（越低越保守，默认 1.0）；只有设为 none 时才能调节。',
+      },
+      presencePenalty: {
+        visible: samplingEnabled,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: '数值越高越鼓励给出不同风格的译词（-2~2，默认 0）；仅设为 none 时可调。',
+      },
+      frequencyPenalty: {
+        visible: samplingEnabled,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: '数值越高越能减少重复输出同一个词（-2~2，默认 0）；仅设为 none 时可调。',
+      },
+      reasoningEffort: {
+        visible: true,
+        options: reasoningOptions,
+        effective: effectiveEffort,
+        defaultValue: defaultEffort,
+        canDisable: isOpenAiToggleable,
+        hint: isOpenAiToggleable
+          ? '原生分级：none / low / medium（默认）/ high / xhigh / max；选 none 后可调采样参数。'
+          : '原生分级（不可关闭）：low / medium（默认）/ high / xhigh / max。',
+      },
+      maxTokens: {
+        visible: true,
+        min: 16,
+        max: 128000,
+        field: 'max_completion_tokens',
+        hint: '限制单次最多输出长度（上限 128,000，含思考过程）；一般留空由系统自动控制即可。',
+      },
+      seed: {
+        visible: false,
+        hint: 'OpenAI 新模型已停用固定随机种子。',
+      },
+      responseFormat: {
+        visible: true,
+        options: rfOptions,
+        effective: effectiveRf,
+        hint: '要求 AI 按规定 JSON 格式返回，方便软件自动解析入库；选「标准 JSON 格式」即可。',
+      },
+      hiddenSummary,
+    };
+  }
+
+  // 5. xAI / SpaceXSI Grok series
+  if (low === 'grok-4.5' || low === 'grok-4.6' || low === 'grok-4.7' || low.startsWith('grok-4')) {
+    const is45 = low === 'grok-4.5';
+    const reasoningOptions: AiReasoningEffort[] = is45
+      ? ['low', 'medium', 'high']
+      : ['low', 'medium', 'high', 'xhigh'];
+    const defaultEffort: AiReasoningEffort = 'high';
+    const effectiveEffort = resolveEffectiveEffort(reasoningEffort, reasoningOptions, defaultEffort);
+    const rfOptions: AiResponseFormatMode[] = ['json_object', 'json_schema', 'auto'];
+    const effectiveRf = resolveEffectiveResponseFormat(responseFormat, rfOptions);
+
+    return {
+      model: rawModel,
+      vendor: 'xai',
+      familyLabel: is45 ? 'xAI Grok 4.5' : 'xAI Grok 4.6/4.7',
+      temperature: {
+        visible: true,
+        min: 0,
+        max: 2,
+        step: 0.1,
+        recommended: 0.7,
+        softCap: 1.0,
+        hint: '控制发挥自由度：越低越严谨稳定（翻译推荐 0.2~0.7）；调到 1.0 以上会按 1.0 封顶。',
+      },
+      topP: {
+        visible: true,
+        min: 0,
+        max: 1,
+        step: 0.05,
+        defaultSlider: 0.95,
+        softCap: 0.95,
+        hint: '控制选词保守程度（0~1，默认及推荐 0.95）：越低越只选最稳妥的常见词。',
+      },
+      presencePenalty: {
+        visible: false,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: 'Grok 4.5~4.7 不支持新词倾向调节。',
+      },
+      frequencyPenalty: {
+        visible: false,
+        min: -2,
+        max: 2,
+        step: 0.1,
+        hint: 'Grok 4.5~4.7 不支持防重复调节。',
+      },
+      reasoningEffort: {
+        visible: true,
+        options: reasoningOptions,
+        effective: effectiveEffort,
+        defaultValue: defaultEffort,
+        canDisable: false,
+        hint: is45
+          ? '原生分级（不可关闭）：low / medium / high（默认）。'
+          : '原生分级（不可关闭）：low / medium / high（默认）/ xhigh。',
+      },
+      maxTokens: {
+        visible: true,
+        min: 16,
+        max: 128000,
+        field: 'max_tokens',
+        hint: '限制单次最多输出的译文长度（默认上限 128,000，不含思考过程）；一般留空即可。',
+      },
+      seed: {
+        visible: true,
+        hint: '填入任意整数（如 42），能让相同词条每次翻译结果更一致；留空则每次随机。',
+      },
+      responseFormat: {
+        visible: true,
+        options: rfOptions,
+        effective: effectiveRf,
+        hint: '要求 AI 按规定 JSON 格式返回，方便软件自动解析入库；选「标准 JSON 格式」即可。',
+      },
+      hiddenSummary: ['新词倾向', '防重复'],
+    };
+  }
+
+  // 6. Generic fallback for custom / legacy user models
+  const isLegacyOSeries = /^o(?:1|3|4)(?:$|-)/i.test(low);
+  const fallbackReasoningOptions: AiReasoningEffort[] = [
+    'auto',
+    'none',
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ];
+  const effectiveEffort = resolveEffectiveEffort(reasoningEffort, fallbackReasoningOptions);
+  const rfOptions: AiResponseFormatMode[] = ['json_object', 'json_schema', 'auto'];
+  const effectiveRf = resolveEffectiveResponseFormat(responseFormat, rfOptions);
+
+  return {
+    model: rawModel,
+    vendor: low.startsWith('deepseek')
+      ? 'deepseek'
+      : low.startsWith('gemini')
+        ? 'google'
+        : low.startsWith('gpt') || isLegacyOSeries
+          ? 'openai'
+          : low.startsWith('grok')
+            ? 'xai'
+            : 'other',
+    familyLabel: rawModel ? '自定义模型 · 通用模式' : '未选模型 · 通用模式',
+    temperature: {
+      visible: true,
+      min: 0,
+      max: 2,
+      step: 0.1,
+      recommended: DEFAULT_GROK_TEMPERATURE,
+      hint: '控制发挥自由度（0~2）：数值越低翻译越稳重精准（推荐 0.2），过高容易胡乱发挥。',
+    },
+    topP: {
+      visible: true,
+      min: 0,
+      max: 1,
+      step: 0.05,
+      defaultSlider: 1,
+      hint: '控制选词范围（0~1）：越低越只选最稳妥的词；一般保持默认，与随机度二选一微调。',
+    },
+    presencePenalty: {
+      visible: true,
+      min: -2,
+      max: 2,
+      step: 0.1,
+      hint: '控制新词倾向（-2~2）：调高更鼓励给出不同风格的译词，一般保持默认即可。',
+    },
+    frequencyPenalty: {
+      visible: true,
+      min: -2,
+      max: 2,
+      step: 0.1,
+      hint: '控制重复度（-2~2）：调高能减少重复输出同一个词，一般保持默认即可。',
+    },
+    reasoningEffort: {
+      visible: true,
+      options: fallbackReasoningOptions,
+      effective: effectiveEffort,
+      defaultValue: null,
+      canDisable: true,
+      hint: '控制 AI 回答前先想多久；若当前接口不支持思考档位，后台会自动跳过重试。',
+    },
+    maxTokens: {
+      visible: true,
+      min: 16,
+      max: 128000,
+      field: isLegacyOSeries ? 'max_completion_tokens' : 'max_tokens',
+      hint: '限制单次最多输出多少内容（16~128,000）；一般留空不限制即可。',
+    },
+    seed: {
+      visible: true,
+      hint: '填入任意整数（如 42）可让相同输入每次输出更一致；留空则每次随机生成。',
+    },
+    responseFormat: {
+      visible: true,
+      options: rfOptions,
+      effective: effectiveRf,
+      hint: '要求 AI 按固定 JSON 格式输出以便软件解析；若中转站不支持会自动降级兼容。',
+    },
+    hiddenSummary: [],
+  };
+}
 
 export function normalizeGrokTemperature(rawTemp: unknown, strict = false): number {
   if (
@@ -112,12 +819,18 @@ export function normalizeGrokReasoningEffort(
   if (!s) return 'auto';
   if (REASONING_EFFORT_SET.has(s)) return s;
   if (strict) {
-    throw new Error('reasoning_effort 必须是 auto、none、minimal、low、medium 或 high');
+    throw new Error(
+      'reasoning_effort 必须是 auto、none、minimal、low、medium、high、xhigh 或 max',
+    );
   }
   return 'auto';
 }
 
-export function normalizeGrokMaxTokens(rawVal: unknown, strict = false): number | null {
+export function normalizeGrokMaxTokens(
+  rawVal: unknown,
+  strict = false,
+  maxCap = MAX_GLOBAL_TOKENS,
+): number | null {
   if (
     rawVal === undefined ||
     rawVal === null ||
@@ -135,7 +848,7 @@ export function normalizeGrokMaxTokens(rawVal: unknown, strict = false): number 
     return null;
   }
   const rounded = Math.round(num);
-  return Math.min(65536, Math.max(16, rounded));
+  return Math.min(maxCap, Math.max(16, rounded));
 }
 
 export function normalizeGrokSeed(rawVal: unknown, strict = false): number | null {
@@ -165,9 +878,10 @@ export function normalizeGrokResponseFormat(
   if (rawVal === undefined || rawVal === null) return 'json_object';
   const s = String(rawVal).trim().toLowerCase();
   if (!s || s === 'json_object' || s === 'json') return 'json_object';
+  if (s === 'json_schema' || s === 'schema') return 'json_schema';
   if (s === 'auto' || s === 'text' || s === 'none' || s === 'off') return 'auto';
   if (strict) {
-    throw new Error('response_format 必须是 json_object 或 auto');
+    throw new Error('response_format 必须是 json_object、json_schema 或 auto');
   }
   return 'json_object';
 }
@@ -209,50 +923,132 @@ export function normalizeAiModelParams(
   };
 }
 
-export function countCustomizedExtraModelParams(params: Partial<AiModelParams>): number {
+export function countCustomizedExtraModelParams(
+  params: Partial<AiModelParams>,
+  modelName = '',
+): number {
+  const profile = getModelParamProfile(
+    modelName,
+    params.grok_reasoning_effort || 'auto',
+    params.grok_response_format || 'json_object',
+  );
   let count = 0;
-  if (typeof params.grok_top_p === 'number') count += 1;
-  if (typeof params.grok_presence_penalty === 'number') count += 1;
-  if (typeof params.grok_frequency_penalty === 'number') count += 1;
-  if (params.grok_reasoning_effort && params.grok_reasoning_effort !== 'auto') count += 1;
-  if (typeof params.grok_max_tokens === 'number') count += 1;
-  if (typeof params.grok_seed === 'number') count += 1;
-  if (params.grok_response_format && params.grok_response_format !== 'json_object') count += 1;
+  if (
+    profile.temperature.visible &&
+    typeof params.grok_temperature === 'number' &&
+    Number.isFinite(params.grok_temperature)
+  ) {
+    const safeTemp = Math.min(profile.temperature.max, Math.max(profile.temperature.min, params.grok_temperature));
+    if (Math.abs(safeTemp - DEFAULT_GROK_TEMPERATURE) > 1e-6) count += 1;
+  }
+  if (profile.topP.visible && typeof params.grok_top_p === 'number') count += 1;
+  if (profile.presencePenalty.visible && typeof params.grok_presence_penalty === 'number') count += 1;
+  if (profile.frequencyPenalty.visible && typeof params.grok_frequency_penalty === 'number') count += 1;
+  const isReasoningCustomized = profile.reasoningEffort.defaultValue
+    ? profile.reasoningEffort.effective !== profile.reasoningEffort.defaultValue
+    : profile.reasoningEffort.effective !== 'auto';
+  if (profile.reasoningEffort.visible && isReasoningCustomized) count += 1;
+  if (profile.maxTokens.visible && typeof params.grok_max_tokens === 'number') count += 1;
+  if (profile.seed.visible && typeof params.grok_seed === 'number') count += 1;
+  if (profile.responseFormat.visible && profile.responseFormat.effective === 'auto') count += 1;
   return count;
+}
+
+export function buildLexiconJsonSchemaResponseFormat(targetLangs?: string[]): Record<string, unknown> {
+  const langs =
+    Array.isArray(targetLangs) && targetLangs.length > 0
+      ? targetLangs.map((x) => String(x).trim()).filter(Boolean)
+      : ['zh', 'en', 'ja', 'ko'];
+  const properties: Record<string, unknown> = {};
+  for (const lang of langs) {
+    properties[lang] = {
+      type: 'array',
+      items: { type: 'string' },
+    };
+  }
+  return {
+    type: 'json_schema',
+    json_schema: {
+      name: 'lexicon_translations',
+      strict: true,
+      schema: {
+        type: 'object',
+        properties,
+        required: langs,
+        additionalProperties: false,
+      },
+    },
+  };
 }
 
 export function buildChatCompletionsPayload(args: {
   model: string;
   messages: Array<{ role: string; content: string }>;
   params: Partial<AiModelParams>;
+  targetLangs?: string[];
 }): Record<string, unknown> {
   const normalized = normalizeAiModelParams(args.params, DEFAULT_AI_MODEL_PARAMS, false);
+  const profile = getModelParamProfile(
+    args.model,
+    normalized.grok_reasoning_effort,
+    normalized.grok_response_format,
+  );
+
   const payload: Record<string, unknown> = {
     model: args.model,
-    temperature: normalized.grok_temperature,
     messages: args.messages,
   };
-  if (normalized.grok_top_p !== null) {
-    payload.top_p = normalized.grok_top_p;
+
+  if (profile.temperature.visible) {
+    const tempVal = Math.min(profile.temperature.max, Math.max(profile.temperature.min, normalized.grok_temperature));
+    // Claude 4.6 rejects both temperature & top_p specified simultaneously; omit temperature if user explicitly set top_p
+    if (!(profile.vendor === 'anthropic' && profile.topP.visible && normalized.grok_top_p !== null)) {
+      payload.temperature = Math.round(tempVal * 100) / 100;
+    }
   }
-  if (normalized.grok_presence_penalty !== null) {
+
+  if (profile.topP.visible && normalized.grok_top_p !== null) {
+    const topPVal = Math.min(profile.topP.max, Math.max(profile.topP.min, normalized.grok_top_p));
+    payload.top_p = Math.round(topPVal * 100) / 100;
+  }
+
+  if (profile.presencePenalty.visible && normalized.grok_presence_penalty !== null) {
     payload.presence_penalty = normalized.grok_presence_penalty;
   }
-  if (normalized.grok_frequency_penalty !== null) {
+
+  if (profile.frequencyPenalty.visible && normalized.grok_frequency_penalty !== null) {
     payload.frequency_penalty = normalized.grok_frequency_penalty;
   }
-  if (normalized.grok_reasoning_effort !== 'auto') {
-    payload.reasoning_effort = normalized.grok_reasoning_effort;
+
+  const isDefaultReasoning =
+    normalized.grok_reasoning_effort === 'auto' ||
+    (profile.reasoningEffort.defaultValue !== null &&
+      profile.reasoningEffort.effective === profile.reasoningEffort.defaultValue);
+  if (
+    profile.reasoningEffort.visible &&
+    profile.reasoningEffort.effective !== 'auto' &&
+    !isDefaultReasoning
+  ) {
+    payload.reasoning_effort = profile.reasoningEffort.effective;
   }
-  if (normalized.grok_max_tokens !== null) {
-    payload.max_tokens = normalized.grok_max_tokens;
+
+  if (profile.maxTokens.visible && normalized.grok_max_tokens !== null) {
+    const cappedMax = Math.min(profile.maxTokens.max, Math.max(profile.maxTokens.min, normalized.grok_max_tokens));
+    payload[profile.maxTokens.field] = cappedMax;
   }
-  if (normalized.grok_seed !== null) {
+
+  if (profile.seed.visible && normalized.grok_seed !== null) {
     payload.seed = normalized.grok_seed;
   }
-  if (normalized.grok_response_format === 'json_object') {
-    payload.response_format = { type: 'json_object' };
+
+  if (profile.responseFormat.visible) {
+    if (profile.responseFormat.effective === 'json_schema') {
+      payload.response_format = buildLexiconJsonSchemaResponseFormat(args.targetLangs);
+    } else if (profile.responseFormat.effective === 'json_object') {
+      payload.response_format = { type: 'json_object' };
+    }
   }
+
   return payload;
 }
 
@@ -289,6 +1085,7 @@ export function buildNextCompatiblePayload(
     'response_format' in next &&
     (low.includes('response_format') ||
       low.includes('json_object') ||
+      low.includes('json_schema') ||
       low.includes('structured_outputs') ||
       (low.includes('unsupported') && low.includes('format')) ||
       (low.includes('not supported') && low.includes('format')))

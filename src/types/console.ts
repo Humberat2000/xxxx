@@ -70,6 +70,7 @@ export interface HealthData {
   proxy_last_sync_at: string;
   has_token: boolean;
   has_grok_api_key?: boolean;
+  grok_model?: string;
   grok_temperature?: number;
   grok_model_params?: AiModelParams;
   is_windows?: boolean;

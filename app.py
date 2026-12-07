@@ -157,6 +157,7 @@ async def api_health():
         "proxy_last_sync_at": config.proxy_sync_state.get("last_sync_at", ""),
         "has_token": bool(config.user_settings.get("auth_token", "")),
         "has_grok_api_key": bool(config.get_effective_grok_config().get("any_key_configured")),
+        "grok_model": config.get_effective_grok_config().get("model", ""),
         "grok_temperature": config.normalize_grok_temperature(config.user_settings.get("grok_temperature")),
         "grok_model_params": config.normalize_ai_model_params(config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False),
         "is_windows": sys.platform == "win32",

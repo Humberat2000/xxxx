@@ -390,7 +390,6 @@ export function App() {
   const [modelParams, setModelParams] = useState<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
   const modelParamsRef = useRef<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
   modelParamsRef.current = modelParams;
-  const grokTemperature = modelParams.grok_temperature;
   const tempSaveTimerRef = useRef<number | null>(null);
   const tempPendingRef = useRef<boolean>(false);
 
@@ -671,22 +670,6 @@ export function App() {
     setModelParams(reset);
     void persistModelParams(reset);
   }, [persistModelParams]);
-
-  const handleChangeGrokTemperature = useCallback(
-    (nextVal: number) => {
-      const clamped = Math.round(Math.min(2, Math.max(0, nextVal)) * 10) / 10;
-      handleChangeModelParams({ grok_temperature: clamped });
-    },
-    [handleChangeModelParams],
-  );
-
-  const handleCommitGrokTemperature = useCallback(
-    (finalVal: number) => {
-      const clamped = Math.round(Math.min(2, Math.max(0, finalVal)) * 10) / 10;
-      handleCommitModelParams({ grok_temperature: clamped });
-    },
-    [handleCommitModelParams],
-  );
 
   const dispatchTaskSpec = useCallback(
     async (spec: {
@@ -2572,9 +2555,7 @@ export function App() {
             linksLexiconOpen={lexiconPanels.links}
             onToggleLinksLexicon={() => handleToggleLexicon('links')}
             onCloseLinksLexicon={() => handleCloseLexicon('links')}
-            grokTemperature={grokTemperature}
-            onChangeGrokTemperature={handleChangeGrokTemperature}
-            onCommitGrokTemperature={handleCommitGrokTemperature}
+            activeModel={health.grok_model || ''}
             modelParams={modelParams}
             onChangeModelParams={handleChangeModelParams}
             onCommitModelParams={handleCommitModelParams}
@@ -2612,9 +2593,7 @@ export function App() {
             onDeleteLexiconCategory={handleDeleteLexiconCategory}
             onReorderLexiconCategories={handleReorderLexiconCategories}
             onOpenTgLogin={() => setTgAuthOpen(true)}
-            grokTemperature={grokTemperature}
-            onChangeGrokTemperature={handleChangeGrokTemperature}
-            onCommitGrokTemperature={handleCommitGrokTemperature}
+            activeModel={health.grok_model || ''}
             modelParams={modelParams}
             onChangeModelParams={handleChangeModelParams}
             onCommitModelParams={handleCommitModelParams}

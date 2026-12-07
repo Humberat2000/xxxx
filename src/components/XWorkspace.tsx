@@ -39,7 +39,6 @@ import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
 import { ModelParamsPopoverButton } from './ModelParamsControl';
 import { SelectField } from './SelectField';
-import { TemperatureSlider } from './TemperatureSlider';
 
 interface XWorkspaceProps {
   mode: XMode;
@@ -104,9 +103,7 @@ interface XWorkspaceProps {
   linksLexiconOpen: boolean;
   onToggleLinksLexicon: () => void;
   onCloseLinksLexicon: () => void;
-  grokTemperature: number;
-  onChangeGrokTemperature: (val: number) => void;
-  onCommitGrokTemperature: (val: number) => void;
+  activeModel: string;
   modelParams: AiModelParams;
   onChangeModelParams: (patch: Partial<AiModelParams>) => void;
   onCommitModelParams: (patch: Partial<AiModelParams>) => void;
@@ -154,9 +151,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   linksLexiconOpen,
   onToggleLinksLexicon,
   onCloseLinksLexicon,
-  grokTemperature,
-  onChangeGrokTemperature,
-  onCommitGrokTemperature,
+  activeModel,
   modelParams,
   onChangeModelParams,
   onCommitModelParams,
@@ -202,33 +197,43 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
           </h2>
         </div>
 
-        <div className="inline-flex p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800">
-          <button
-            id="tab-search"
-            type="button"
-            onClick={() => onChangeMode('search')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              mode === 'search'
-                ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
-                : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
-            }`}
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>按条件搜着下</span>
-          </button>
-          <button
-            id="tab-links"
-            type="button"
-            onClick={() => onChangeMode('links')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              mode === 'links'
-                ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
-                : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
-            }`}
-          >
-            <Link2 className="w-3.5 h-3.5" />
-            <span>直接贴链接下</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <ModelParamsPopoverButton
+            idPrefix="x"
+            model={activeModel}
+            value={modelParams}
+            onChange={onChangeModelParams}
+            onCommit={onCommitModelParams}
+            onReset={onResetModelParams}
+          />
+          <div className="inline-flex p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800">
+            <button
+              id="tab-search"
+              type="button"
+              onClick={() => onChangeMode('search')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                mode === 'search'
+                  ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                  : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+              }`}
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>按条件搜着下</span>
+            </button>
+            <button
+              id="tab-links"
+              type="button"
+              onClick={() => onChangeMode('links')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                mode === 'links'
+                  ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
+                  : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>直接贴链接下</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -236,35 +241,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
         <div className="space-y-5">
           {/* Keyword + Lexicon / Translator */}
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="mb-2">
               <label htmlFor="search-keyword" className="text-[13px] font-medium text-stone-800 dark:text-stone-200">
                 搜索关键词或 #标签
               </label>
-              <div className="flex flex-wrap items-center gap-3">
-                <TemperatureSlider
-                  id="x-search-temperature"
-                  value={grokTemperature}
-                  onChange={onChangeGrokTemperature}
-                  onCommit={onCommitGrokTemperature}
-                />
-                <ModelParamsPopoverButton
-                  idPrefix="x-search"
-                  value={modelParams}
-                  onChange={onChangeModelParams}
-                  onCommit={onCommitModelParams}
-                  onReset={onResetModelParams}
-                />
-                <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer select-none">
-                  <input
-                    id="opt-keyword-or"
-                    type="checkbox"
-                    checked={searchForm.keywordOr}
-                    onChange={(e) => onToggleSearchKeywordOr(e.target.checked)}
-                    className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
-                  />
-                  <span>多词 OR</span>
-                </label>
-              </div>
             </div>
 
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
@@ -278,6 +258,30 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 entries={lexiconEntries}
                 useOr={searchForm.keywordOr}
               />
+              <button
+                id="opt-keyword-or"
+                type="button"
+                aria-pressed={searchForm.keywordOr}
+                onClick={() => onToggleSearchKeywordOr(!searchForm.keywordOr)}
+                title={
+                  searchForm.keywordOr
+                    ? '当前：多词 OR（满足任意一个词即可；点击切换为 AND）'
+                    : '当前：多词 AND（同时包含所有词；点击切换为多词 OR）'
+                }
+                className={`inline-flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                  searchForm.keywordOr
+                    ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                    : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    searchForm.keywordOr ? 'bg-white' : 'bg-stone-300 dark:bg-stone-600'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>多词 OR</span>
+              </button>
               <button
                 id="btn-toggle-search-lexicon"
                 type="button"
@@ -760,30 +764,15 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             <div className="border-t border-stone-100 dark:border-stone-800 pt-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-stone-800 dark:text-stone-200">二次筛选</span>
-                <div className="flex flex-wrap items-center gap-3">
-                  <TemperatureSlider
-                    id="x-links-temperature"
-                    value={grokTemperature}
-                    onChange={onChangeGrokTemperature}
-                    onCommit={onCommitGrokTemperature}
-                  />
-                  <ModelParamsPopoverButton
-                    idPrefix="x-links"
-                    value={modelParams}
-                    onChange={onChangeModelParams}
-                    onCommit={onCommitModelParams}
-                    onReset={onResetModelParams}
-                  />
-                  <button
-                    id="btn-reset-links-filters"
-                    type="button"
-                    onClick={onResetLinksFilters}
-                    className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>重置筛选</span>
-                  </button>
-                </div>
+                <button
+                  id="btn-reset-links-filters"
+                  type="button"
+                  onClick={onResetLinksFilters}
+                  className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>重置筛选</span>
+                </button>
               </div>
 
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
@@ -797,6 +786,30 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   entries={lexiconEntries}
                   useOr={linksForm.keywordOr}
                 />
+                <button
+                  id="links-opt-keyword-or"
+                  type="button"
+                  aria-pressed={linksForm.keywordOr}
+                  onClick={() => onToggleLinksKeywordOr(!linksForm.keywordOr)}
+                  title={
+                    linksForm.keywordOr
+                      ? '当前：多词 OR（满足任意一个词即可；点击切换为 AND）'
+                      : '当前：多词 AND（同时包含所有词；点击切换为多词 OR）'
+                  }
+                  className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                    linksForm.keywordOr
+                      ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+                      : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      linksForm.keywordOr ? 'bg-white' : 'bg-stone-300 dark:bg-stone-600'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>多词 OR</span>
+                </button>
                 <button
                   id="btn-toggle-links-lexicon"
                   type="button"
@@ -837,16 +850,6 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     <span>清空</span>
                   </button>
                 )}
-                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer shrink-0">
-                  <input
-                    id="links-opt-keyword-or"
-                    type="checkbox"
-                    checked={linksForm.keywordOr}
-                    onChange={(e) => onToggleLinksKeywordOr(e.target.checked)}
-                    className="rounded border-stone-300 accent-[#C96442] dark:accent-[#D97757]"
-                  />
-                  <span>OR</span>
-                </label>
               </div>
 
               <BuiltinLexiconPanel

@@ -5,78 +5,303 @@ import {
   buildNextCompatiblePayload,
   countCustomizedExtraModelParams,
   DEFAULT_AI_MODEL_PARAMS,
+  DEFAULT_AI_MODELS,
+  getModelParamProfile,
+  isRemovedMediaModel,
   normalizeAiModelParams,
 } from './ai_model_params';
 
-test('normalizeAiModelParams clamps bounds and preserves defaults', () => {
+test('DEFAULT_AI_MODELS excludes all image and video models and keeps 27 text/reasoning models', () => {
+  assert.equal(DEFAULT_AI_MODELS.length, 27);
+  for (const m of DEFAULT_AI_MODELS) {
+    assert.equal(isRemovedMediaModel(m), false, `unexpected media model in catalog: ${m}`);
+  }
+  assert.equal(isRemovedMediaModel('gpt-image-2.6-flare'), true);
+  assert.equal(isRemovedMediaModel('grok-imagine-image-2.0'), true);
+  assert.equal(isRemovedMediaModel('grok-imagine-video-1.5'), true);
+});
+
+test('normalizeAiModelParams clamps bounds including xhigh/max, 384K tokens, and json_schema', () => {
   const norm = normalizeAiModelParams({
     grok_temperature: 2.5,
     grok_top_p: 1.4,
     grok_presence_penalty: -3,
     grok_frequency_penalty: 2.8,
-    grok_reasoning_effort: 'HIGH',
-    grok_max_tokens: 4,
+    grok_reasoning_effort: 'XHIGH',
+    grok_max_tokens: 393216,
     grok_seed: 42.9,
-    grok_response_format: 'auto',
+    grok_response_format: 'json_schema',
   });
 
   assert.equal(norm.grok_temperature, 2);
   assert.equal(norm.grok_top_p, 1);
   assert.equal(norm.grok_presence_penalty, -2);
   assert.equal(norm.grok_frequency_penalty, 2);
-  assert.equal(norm.grok_reasoning_effort, 'high');
-  assert.equal(norm.grok_max_tokens, 16);
+  assert.equal(norm.grok_reasoning_effort, 'xhigh');
+  assert.equal(norm.grok_max_tokens, 393216);
   assert.equal(norm.grok_seed, 42);
-  assert.equal(norm.grok_response_format, 'auto');
-  assert.equal(countCustomizedExtraModelParams(norm), 7);
-  assert.equal(countCustomizedExtraModelParams(DEFAULT_AI_MODEL_PARAMS), 0);
+  assert.equal(norm.grok_response_format, 'json_schema');
+
+  const maxEffort = normalizeAiModelParams({ grok_reasoning_effort: 'MAX' });
+  assert.equal(maxEffort.grok_reasoning_effort, 'max');
+  assert.equal(countCustomizedExtraModelParams(DEFAULT_AI_MODEL_PARAMS, 'grok-4.5'), 0);
+  assert.equal(
+    countCustomizedExtraModelParams({ ...DEFAULT_AI_MODEL_PARAMS, grok_temperature: 0.7 }, 'grok-4.5'),
+    1,
+  );
+  assert.equal(
+    countCustomizedExtraModelParams({ ...DEFAULT_AI_MODEL_PARAMS, grok_temperature: 0.7 }, 'gemini-4-hydrogen'),
+    0,
+  );
 });
 
-test('buildChatCompletionsPayload omits unset optional parameters by default', () => {
-  const payload = buildChatCompletionsPayload({
-    model: 'claude-sonnet-5',
-    messages: [{ role: 'user', content: 'hi' }],
-    params: DEFAULT_AI_MODEL_PARAMS,
-  });
+test('Anthropic Claude profiles match 4.6, 4.7+/5, opus-5-5, sonnet-5-5, and fable specs', () => {
+  const p46Auto = getModelParamProfile('claude-opus-4-6', 'auto', 'json_object');
+  assert.deepEqual(p46Auto.reasoningEffort.options, ['none', 'low', 'medium', 'high', 'max']);
+  assert.equal(p46Auto.reasoningEffort.effective, 'high');
+  assert.equal(p46Auto.reasoningEffort.defaultValue, 'high');
+  assert.equal(p46Auto.temperature.visible, false);
+  assert.equal(p46Auto.topP.visible, true);
+  assert.equal(p46Auto.topP.min, 0.95);
+  assert.equal(p46Auto.seed.visible, false);
+  assert.equal(p46Auto.presencePenalty.visible, false);
+  assert.equal(p46Auto.maxTokens.max, 300000);
+  assert.equal(p46Auto.responseFormat.effective, 'json_schema');
 
-  assert.equal(payload.model, 'claude-sonnet-5');
-  assert.equal(payload.temperature, 0.2);
-  assert.deepEqual(payload.response_format, { type: 'json_object' });
-  assert.equal('top_p' in payload, false);
-  assert.equal('presence_penalty' in payload, false);
-  assert.equal('frequency_penalty' in payload, false);
-  assert.equal('reasoning_effort' in payload, false);
-  assert.equal('max_tokens' in payload, false);
-  assert.equal('seed' in payload, false);
-});
+  const p46Off = getModelParamProfile('claude-sonnet-4-6', 'none', 'json_object');
+  assert.equal(p46Off.temperature.visible, true);
+  assert.equal(p46Off.temperature.max, 1);
+  assert.equal(p46Off.topP.visible, true);
+  assert.equal(p46Off.topP.min, 0);
 
-test('buildNextCompatiblePayload handles Claude temperature+top_p conflict and OpenAI o-series fallbacks', () => {
+  const p46Think = getModelParamProfile('claude-opus-4-6', 'high');
+  assert.equal(p46Think.temperature.visible, false);
+  assert.equal(p46Think.topP.visible, true);
+  assert.equal(p46Think.topP.min, 0.95);
+
+  const pOpus55 = getModelParamProfile('claude-opus-5-5', 'none');
+  assert.equal(pOpus55.reasoningEffort.defaultValue, 'medium');
+  assert.equal(pOpus55.reasoningEffort.options.includes('none'), false);
+  assert.equal(pOpus55.reasoningEffort.effective, 'medium');
+  assert.equal(pOpus55.temperature.visible, false);
+
+  const pFable = getModelParamProfile('claude-fable-5-1', 'xhigh');
+  assert.equal(pFable.maxTokens.max, 128000);
+  assert.equal(pFable.reasoningEffort.options.includes('none'), false);
+
   const claudePayload = buildChatCompletionsPayload({
     model: 'claude-sonnet-5',
     messages: [{ role: 'user', content: 'hi' }],
-    params: { ...DEFAULT_AI_MODEL_PARAMS, grok_top_p: 0.9 },
+    params: {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_temperature: 0.5,
+      grok_top_p: 0.9,
+      grok_presence_penalty: 0.4,
+      grok_seed: 99,
+      grok_response_format: 'json_object',
+    },
+    targetLangs: ['en', 'ja', 'ko'],
   });
-  const claudeRetry = buildNextCompatiblePayload(
-    claudePayload,
-    400,
-    '{"error":{"message":"temperature and top_p cannot both be specified for this model"}}',
-  );
-  assert.ok(claudeRetry);
-  assert.deepEqual(claudeRetry.droppedKeys, ['top_p']);
-  assert.equal('top_p' in claudeRetry.nextPayload, false);
-  assert.equal(claudeRetry.nextPayload.temperature, 0.2);
+  assert.equal('temperature' in claudePayload, false);
+  assert.equal('top_p' in claudePayload, false);
+  assert.equal('presence_penalty' in claudePayload, false);
+  assert.equal('seed' in claudePayload, false);
+  assert.equal((claudePayload.response_format as { type: string }).type, 'json_schema');
+});
 
-  const oSeriesPayload = buildChatCompletionsPayload({
-    model: 'o3-mini',
+test('DeepSeek V4.1 Flash swaps temperature vs top_p (0.95~1.0) by thinking state', () => {
+  const thinkProfile = getModelParamProfile('deepseek-v4.1-flash', 'high', 'json_schema');
+  assert.equal(thinkProfile.temperature.visible, false);
+  assert.equal(thinkProfile.topP.visible, true);
+  assert.equal(thinkProfile.topP.min, 0.95);
+  assert.equal(thinkProfile.maxTokens.max, 393216);
+  assert.equal(thinkProfile.responseFormat.effective, 'json_object');
+  assert.equal(thinkProfile.seed.visible, false);
+
+  const thinkPayload = buildChatCompletionsPayload({
+    model: 'deepseek-v4.1-flash-1017',
+    messages: [{ role: 'user', content: 'hi' }],
+    params: {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_temperature: 0.7,
+      grok_top_p: 0.5,
+      grok_max_tokens: 200000,
+      grok_seed: 12,
+      grok_response_format: 'json_schema',
+    },
+  });
+  assert.equal('temperature' in thinkPayload, false);
+  assert.equal(thinkPayload.top_p, 0.95);
+  assert.equal(thinkPayload.max_tokens, 200000);
+  assert.equal('seed' in thinkPayload, false);
+  assert.deepEqual(thinkPayload.response_format, { type: 'json_object' });
+
+  const nonThinkPayload = buildChatCompletionsPayload({
+    model: 'deepseek-v4.1-flash',
+    messages: [{ role: 'user', content: 'hi' }],
+    params: {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_reasoning_effort: 'none',
+      grok_temperature: 1.0,
+      grok_top_p: 0.98,
+    },
+  });
+  assert.equal(nonThinkPayload.reasoning_effort, 'none');
+  assert.equal(nonThinkPayload.temperature, 1);
+  assert.equal('top_p' in nonThinkPayload, false);
+});
+
+test('Gemini 4 hides sampling/penalties, respects carbon vs hydrogen effort tiers, and keeps 64K + seed', () => {
+  const carbon = getModelParamProfile('gemini-4-carbon', 'xhigh');
+  assert.deepEqual(carbon.reasoningEffort.options, ['low', 'medium', 'high']);
+  assert.equal(carbon.reasoningEffort.effective, 'high');
+  assert.equal(carbon.reasoningEffort.defaultValue, 'medium');
+  assert.equal(carbon.temperature.visible, false);
+  assert.equal(carbon.maxTokens.max, 65536);
+  assert.equal(carbon.seed.visible, true);
+
+  const hydro = getModelParamProfile('gemini-4-hydrogen', 'none');
+  assert.deepEqual(hydro.reasoningEffort.options, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(hydro.reasoningEffort.effective, 'high');
+  assert.equal(hydro.reasoningEffort.defaultValue, 'high');
+
+  const gemPayload = buildChatCompletionsPayload({
+    model: 'gemini-4-neon',
+    messages: [{ role: 'user', content: 'hi' }],
+    params: {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_reasoning_effort: 'none',
+      grok_presence_penalty: 0.5,
+      grok_max_tokens: 200000,
+      grok_seed: 7,
+    },
+  });
+  assert.equal('temperature' in gemPayload, false);
+  assert.equal('presence_penalty' in gemPayload, false);
+  assert.equal('reasoning_effort' in gemPayload, false);
+  assert.equal(gemPayload.max_tokens, 65536);
+  assert.equal(gemPayload.seed, 7);
+});
+
+test('OpenAI toggleable vs mandatory groups control sampling visibility and max_completion_tokens', () => {
+  const toggleThinking = getModelParamProfile('gpt-6-sol', 'medium');
+  assert.equal(toggleThinking.temperature.visible, false);
+  assert.equal(toggleThinking.topP.visible, false);
+  assert.equal(toggleThinking.presencePenalty.visible, false);
+  assert.equal(toggleThinking.seed.visible, false);
+  assert.equal(toggleThinking.maxTokens.field, 'max_completion_tokens');
+
+  const toggleOff = getModelParamProfile('gpt-6-sol', 'none');
+  assert.equal(toggleOff.temperature.visible, true);
+  assert.equal(toggleOff.topP.visible, true);
+  assert.equal(toggleOff.presencePenalty.visible, true);
+  assert.equal(toggleOff.frequencyPenalty.visible, true);
+
+  const togglePayload = buildChatCompletionsPayload({
+    model: 'gpt-6-sol',
+    messages: [{ role: 'user', content: 'hi' }],
+    params: {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_reasoning_effort: 'none',
+      grok_temperature: 0.4,
+      grok_presence_penalty: 0.2,
+      grok_max_tokens: 4096,
+      grok_seed: 123,
+    },
+  });
+  assert.equal(togglePayload.temperature, 0.4);
+  assert.equal(togglePayload.presence_penalty, 0.2);
+  assert.equal(togglePayload.max_completion_tokens, 4096);
+  assert.equal('max_tokens' in togglePayload, false);
+  assert.equal('seed' in togglePayload, false);
+
+  const mandatoryPayload = buildChatCompletionsPayload({
+    model: 'gpt-6.2-astra',
+    messages: [{ role: 'user', content: 'hi' }],
+    params: {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_reasoning_effort: 'none',
+      grok_temperature: 0.4,
+      grok_top_p: 0.9,
+      grok_max_tokens: 2048,
+    },
+  });
+  assert.equal('reasoning_effort' in mandatoryPayload, false);
+  assert.equal('temperature' in mandatoryPayload, false);
+  assert.equal('top_p' in mandatoryPayload, false);
+  assert.equal(mandatoryPayload.max_completion_tokens, 2048);
+});
+
+test('xAI Grok models hide penalties, disallow none effort, and add xhigh on 4.6/4.7', () => {
+  const g45 = getModelParamProfile('grok-4.5', 'xhigh');
+  assert.deepEqual(g45.reasoningEffort.options, ['low', 'medium', 'high']);
+  assert.equal(g45.reasoningEffort.effective, 'high');
+  assert.equal(g45.reasoningEffort.defaultValue, 'high');
+  assert.equal(g45.temperature.visible, true);
+  assert.equal(g45.topP.visible, true);
+  assert.equal(g45.presencePenalty.visible, false);
+  assert.equal(g45.frequencyPenalty.visible, false);
+  assert.equal(g45.seed.visible, true);
+
+  const g47 = getModelParamProfile('grok-4.7', 'xhigh');
+  assert.deepEqual(g47.reasoningEffort.options, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(g47.reasoningEffort.effective, 'xhigh');
+
+  const g45Payload = buildChatCompletionsPayload({
+    model: 'grok-4.5',
+    messages: [{ role: 'user', content: 'hi' }],
+    params: {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_reasoning_effort: 'none',
+      grok_presence_penalty: 0.5,
+      grok_frequency_penalty: 0.5,
+      grok_seed: 77,
+    },
+  });
+  assert.equal(g45Payload.temperature, 0.2);
+  assert.equal(g45Payload.seed, 77);
+  assert.equal('reasoning_effort' in g45Payload, false);
+  assert.equal('presence_penalty' in g45Payload, false);
+  assert.equal('frequency_penalty' in g45Payload, false);
+
+  // Explicit default ('high' on grok-4.5) counts as 0 and omits reasoning_effort
+  assert.equal(
+    countCustomizedExtraModelParams({ ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: 'high' }, 'grok-4.5'),
+    0,
+  );
+  // Explicit non-default ('low' on grok-4.5, 'xhigh' on gemini-4-hydrogen) counts as 1 and sends effort
+  assert.equal(
+    countCustomizedExtraModelParams({ ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: 'low' }, 'grok-4.5'),
+    1,
+  );
+  const g45Low = buildChatCompletionsPayload({
+    model: 'grok-4.5',
+    messages: [{ role: 'user', content: 'hi' }],
+    params: { ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: 'low' },
+  });
+  assert.equal(g45Low.reasoning_effort, 'low');
+
+  const gemCarbonDefault = getModelParamProfile('gemini-4-carbon', 'auto');
+  assert.equal(gemCarbonDefault.reasoningEffort.effective, 'medium');
+  assert.equal(
+    countCustomizedExtraModelParams({ ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: 'medium' }, 'gemini-4-carbon'),
+    0,
+  );
+});
+
+test('buildNextCompatiblePayload strips unsupported params and falls back gracefully on 400/422', () => {
+  const customPayload = buildChatCompletionsPayload({
+    model: 'custom-o-model',
     messages: [{ role: 'user', content: 'hi' }],
     params: {
       ...DEFAULT_AI_MODEL_PARAMS,
       grok_max_tokens: 512,
       grok_reasoning_effort: 'low',
+      grok_seed: 123,
     },
   });
   const step1 = buildNextCompatiblePayload(
-    oSeriesPayload,
+    customPayload,
     400,
     "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
   );
@@ -87,38 +312,19 @@ test('buildNextCompatiblePayload handles Claude temperature+top_p conflict and O
   const step2 = buildNextCompatiblePayload(
     step1.nextPayload,
     400,
-    "Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.",
-  );
-  assert.ok(step2);
-  assert.equal('temperature' in step2.nextPayload, false);
-});
-
-test('buildNextCompatiblePayload strips reasoning_effort or generic unsupported params cleanly', () => {
-  const payload = buildChatCompletionsPayload({
-    model: 'deepseek-chat',
-    messages: [{ role: 'user', content: 'hi' }],
-    params: {
-      ...DEFAULT_AI_MODEL_PARAMS,
-      grok_reasoning_effort: 'low',
-      grok_seed: 123,
-    },
-  });
-  const step1 = buildNextCompatiblePayload(
-    payload,
-    400,
     'Unknown parameter: reasoning_effort',
   );
-  assert.ok(step1);
-  assert.deepEqual(step1.droppedKeys, ['reasoning_effort']);
-  assert.equal('reasoning_effort' in step1.nextPayload, false);
-  assert.equal(step1.nextPayload.seed, 123);
+  assert.ok(step2);
+  assert.deepEqual(step2.droppedKeys, ['reasoning_effort']);
+  assert.equal('reasoning_effort' in step2.nextPayload, false);
+  assert.equal(step2.nextPayload.seed, 123);
 
-  const step2 = buildNextCompatiblePayload(
-    step1.nextPayload,
+  const step3 = buildNextCompatiblePayload(
+    step2.nextPayload,
     422,
     'Extra inputs are not permitted / invalid parameter',
   );
-  assert.ok(step2);
-  assert.deepEqual(step2.droppedKeys, ['seed']);
-  assert.equal('seed' in step2.nextPayload, false);
+  assert.ok(step3);
+  assert.deepEqual(step3.droppedKeys, ['seed']);
+  assert.equal('seed' in step3.nextPayload, false);
 });

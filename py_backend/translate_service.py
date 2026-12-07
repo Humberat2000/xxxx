@@ -402,30 +402,262 @@ _FALLBACK_DROP_ORDER = (
 )
 
 
+def _resolve_effective_effort(
+    raw_effort: str,
+    allowed: List[str],
+    default_effort: Optional[str] = None,
+) -> str:
+    req = (raw_effort or "auto").strip().lower()
+    if req == "auto":
+        return default_effort or ("auto" if "auto" in allowed else (allowed[0] if allowed else "auto"))
+    if req in allowed:
+        return req
+    if req == "minimal" and "low" in allowed:
+        return "low"
+    if req == "xhigh" and "high" in allowed:
+        return "high"
+    if req == "max":
+        if "xhigh" in allowed:
+            return "xhigh"
+        if "high" in allowed:
+            return "high"
+    if req == "medium":
+        if "high" in allowed:
+            return "high"
+        if "low" in allowed:
+            return "low"
+    return default_effort or ("auto" if "auto" in allowed else (allowed[0] if allowed else "auto"))
+
+
+def _resolve_effective_response_format(raw_fmt: str, allowed: List[str]) -> str:
+    req = (raw_fmt or "json_object").strip().lower()
+    if req in allowed:
+        return req
+    if req == "json_object" and "json_schema" in allowed:
+        return "json_schema"
+    if req == "json_schema" and "json_object" in allowed:
+        return "json_object"
+    return allowed[0] if allowed else "auto"
+
+
+def _build_lexicon_json_schema_response_format(target_langs: Optional[List[str]]) -> Dict[str, Any]:
+    langs = [str(x).strip() for x in (target_langs or []) if str(x).strip()] or ["zh", "en", "ja", "ko"]
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "lexicon_translations",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    lang: {"type": "array", "items": {"type": "string"}}
+                    for lang in langs
+                },
+                "required": langs,
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _get_model_payload_rules(model: str, raw_effort: str, raw_fmt: str) -> Dict[str, Any]:
+    low = str(model or "").strip().lower()
+
+    if low.startswith("claude-") or "anthropic" in low:
+        is_46 = low in {"claude-opus-4-6", "claude-sonnet-4-6"}
+        is_opus55 = low == "claude-opus-5-5"
+        is_sonnet55 = low == "claude-sonnet-5-5"
+        is_fable = low.startswith("claude-fable")
+        default_eff = "medium" if is_opus55 else "high"
+        if is_46:
+            r_opts = ["none", "low", "medium", "high", "max"]
+        elif is_opus55 or is_sonnet55 or is_fable:
+            r_opts = ["low", "medium", "high", "xhigh", "max"]
+        else:
+            r_opts = ["none", "low", "medium", "high", "xhigh", "max"]
+        eff = _resolve_effective_effort(raw_effort, r_opts, default_eff)
+        is_46_off = is_46 and eff == "none"
+        is_46_think = is_46 and eff in {"low", "medium", "high", "max"}
+        rf_opts = ["json_schema", "auto"]
+        return {
+            "vendor": "anthropic",
+            "temp_visible": is_46_off,
+            "temp_min": 0.0,
+            "temp_max": 1.0,
+            "top_p_visible": is_46,
+            "top_p_min": 0.95 if is_46_think else 0.0,
+            "top_p_max": 1.0,
+            "penalties_visible": False,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 128000 if is_fable else 300000,
+            "max_tokens_field": "max_tokens",
+            "seed_visible": False,
+            "rf_effective": _resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    if low.startswith("deepseek-v4.1-flash"):
+        r_opts = ["none", "low", "high", "max"]
+        default_eff = "high"
+        eff = _resolve_effective_effort(raw_effort, r_opts, default_eff)
+        thinking = eff != "none"
+        rf_opts = ["json_object", "auto"]
+        return {
+            "vendor": "deepseek",
+            "temp_visible": not thinking,
+            "temp_min": 0.0,
+            "temp_max": 2.0,
+            "top_p_visible": thinking,
+            "top_p_min": 0.95,
+            "top_p_max": 1.0,
+            "penalties_visible": False,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 393216,
+            "max_tokens_field": "max_tokens",
+            "seed_visible": False,
+            "rf_effective": _resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    if low.startswith("gemini-4"):
+        is_carbon = low == "gemini-4-carbon"
+        r_opts = ["low", "medium", "high"] if is_carbon else ["low", "medium", "high", "xhigh"]
+        default_eff = "medium" if is_carbon else "high"
+        eff = _resolve_effective_effort(raw_effort, r_opts, default_eff)
+        rf_opts = ["json_object", "json_schema", "auto"]
+        return {
+            "vendor": "google",
+            "temp_visible": False,
+            "temp_min": 0.0,
+            "temp_max": 2.0,
+            "top_p_visible": False,
+            "top_p_min": 0.0,
+            "top_p_max": 1.0,
+            "penalties_visible": False,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 65536,
+            "max_tokens_field": "max_tokens",
+            "seed_visible": True,
+            "rf_effective": _resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    openai_toggle = low in {"gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-sol", "gpt-6.1-terra"}
+    openai_mandatory = low in {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"}
+    if openai_toggle or openai_mandatory:
+        r_opts = (
+            ["none", "low", "medium", "high", "xhigh", "max"]
+            if openai_toggle
+            else ["low", "medium", "high", "xhigh", "max"]
+        )
+        default_eff = "medium"
+        eff = _resolve_effective_effort(raw_effort, r_opts, default_eff)
+        sampling = openai_toggle and eff == "none"
+        rf_opts = ["json_object", "json_schema", "auto"]
+        return {
+            "vendor": "openai",
+            "temp_visible": sampling,
+            "temp_min": 0.0,
+            "temp_max": 2.0,
+            "top_p_visible": sampling,
+            "top_p_min": 0.0,
+            "top_p_max": 1.0,
+            "penalties_visible": sampling,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 128000,
+            "max_tokens_field": "max_completion_tokens",
+            "seed_visible": False,
+            "rf_effective": _resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    if low in {"grok-4.5", "grok-4.6", "grok-4.7"} or low.startswith("grok-4"):
+        r_opts = ["low", "medium", "high"] if low == "grok-4.5" else ["low", "medium", "high", "xhigh"]
+        default_eff = "high"
+        eff = _resolve_effective_effort(raw_effort, r_opts, default_eff)
+        rf_opts = ["json_object", "json_schema", "auto"]
+        return {
+            "vendor": "xai",
+            "temp_visible": True,
+            "temp_min": 0.0,
+            "temp_max": 2.0,
+            "top_p_visible": True,
+            "top_p_min": 0.0,
+            "top_p_max": 1.0,
+            "penalties_visible": False,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 128000,
+            "max_tokens_field": "max_tokens",
+            "seed_visible": True,
+            "rf_effective": _resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    is_legacy_o = bool(re.match(r"^o(?:1|3|4)(?:$|-)", low))
+    r_opts = ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    eff = _resolve_effective_effort(raw_effort, r_opts, None)
+    rf_opts = ["json_object", "json_schema", "auto"]
+    return {
+        "vendor": "other",
+        "temp_visible": True,
+        "temp_min": 0.0,
+        "temp_max": 2.0,
+        "top_p_visible": True,
+        "top_p_min": 0.0,
+        "top_p_max": 1.0,
+        "penalties_visible": True,
+        "reasoning_effective": eff,
+        "reasoning_default": None,
+        "max_tokens_max": 128000,
+        "max_tokens_field": "max_completion_tokens" if is_legacy_o else "max_tokens",
+        "seed_visible": True,
+        "rf_effective": _resolve_effective_response_format(raw_fmt, rf_opts),
+    }
+
+
 def _build_chat_completions_payload(
     model: str,
     messages: List[Dict[str, str]],
     params: Optional[Dict[str, Any]],
+    target_langs: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     normalized = normalize_ai_model_params(params, DEFAULT_AI_MODEL_PARAMS, strict=False)
+    rules = _get_model_payload_rules(
+        model,
+        normalized["grok_reasoning_effort"],
+        normalized["grok_response_format"],
+    )
     payload: Dict[str, Any] = {
         "model": model,
-        "temperature": normalized["grok_temperature"],
         "messages": messages,
     }
-    if normalized["grok_top_p"] is not None:
-        payload["top_p"] = normalized["grok_top_p"]
-    if normalized["grok_presence_penalty"] is not None:
+    if rules["temp_visible"]:
+        if not (rules["vendor"] == "anthropic" and rules["top_p_visible"] and normalized["grok_top_p"] is not None):
+            t_val = min(rules["temp_max"], max(rules["temp_min"], float(normalized["grok_temperature"])))
+            payload["temperature"] = round(t_val, 2)
+    if rules["top_p_visible"] and normalized["grok_top_p"] is not None:
+        p_val = min(rules["top_p_max"], max(rules["top_p_min"], float(normalized["grok_top_p"])))
+        payload["top_p"] = round(p_val, 2)
+    if rules["penalties_visible"] and normalized["grok_presence_penalty"] is not None:
         payload["presence_penalty"] = normalized["grok_presence_penalty"]
-    if normalized["grok_frequency_penalty"] is not None:
+    if rules["penalties_visible"] and normalized["grok_frequency_penalty"] is not None:
         payload["frequency_penalty"] = normalized["grok_frequency_penalty"]
-    if normalized["grok_reasoning_effort"] != "auto":
-        payload["reasoning_effort"] = normalized["grok_reasoning_effort"]
+    is_default_reasoning = (
+        normalized["grok_reasoning_effort"] == "auto"
+        or (
+            rules.get("reasoning_default") is not None
+            and rules["reasoning_effective"] == rules.get("reasoning_default")
+        )
+    )
+    if rules["reasoning_effective"] != "auto" and not is_default_reasoning:
+        payload["reasoning_effort"] = rules["reasoning_effective"]
     if normalized["grok_max_tokens"] is not None:
-        payload["max_tokens"] = normalized["grok_max_tokens"]
-    if normalized["grok_seed"] is not None:
+        payload[rules["max_tokens_field"]] = min(rules["max_tokens_max"], max(16, int(normalized["grok_max_tokens"])))
+    if rules["seed_visible"] and normalized["grok_seed"] is not None:
         payload["seed"] = normalized["grok_seed"]
-    if normalized["grok_response_format"] == "json_object":
+    if rules["rf_effective"] == "json_schema":
+        payload["response_format"] = _build_lexicon_json_schema_response_format(target_langs)
+    elif rules["rf_effective"] == "json_object":
         payload["response_format"] = {"type": "json_object"}
     return payload
 
@@ -449,6 +681,7 @@ def _build_next_compatible_payload(
     if "response_format" in nxt and (
         "response_format" in low
         or "json_object" in low
+        or "json_schema" in low
         or "structured_outputs" in low
         or ("unsupported" in low and "format" in low)
         or ("not supported" in low and "format" in low)
@@ -602,6 +835,7 @@ def _translate_batch_with_grok_sync(
             {"role": "user", "content": user_prompt},
         ],
         params=model_params,
+        target_langs=target_langs,
     )
     headers = {"Authorization": f"Bearer {api_key}"}
 

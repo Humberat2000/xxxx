@@ -105,18 +105,19 @@ export const SelectField: React.FC<SelectFieldProps> = ({
     const onDocKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         setOpen(false);
         triggerRef.current?.focus();
       }
     };
 
     document.addEventListener('mousedown', onOutsideMouseDown);
-    document.addEventListener('keydown', onDocKeyDown);
+    document.addEventListener('keydown', onDocKeyDown, true);
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
     return () => {
       document.removeEventListener('mousedown', onOutsideMouseDown);
-      document.removeEventListener('keydown', onDocKeyDown);
+      document.removeEventListener('keydown', onDocKeyDown, true);
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };

@@ -27,6 +27,8 @@ import {
   buildChatCompletionsPayload,
   buildNextCompatiblePayload,
   DEFAULT_AI_MODEL_PARAMS,
+  DEFAULT_AI_MODELS,
+  isRemovedMediaModel,
   normalizeAiModelParams,
   normalizeGrokTemperature,
   type AiModelParams,
@@ -66,47 +68,6 @@ const DEFAULT_GROK_API_BASE = 'https://fuelapi.top/v1';
 const DEFAULT_GROK_MODEL = 'grok-4.5';
 const GROK_API_TIMEOUT_MS = 45000;
 const PROXY_PRECHECK_TIMEOUT_MS = 1200;
-
-const DEFAULT_AI_MODELS: string[] = [
-  'claude-fable-5',
-  'claude-fable-5-1',
-  'claude-fable-5-2',
-  'claude-opus-4-6',
-  'claude-opus-4-7',
-  'claude-opus-4-8',
-  'claude-opus-5',
-  'claude-opus-5-5',
-  'claude-sonnet-4-6',
-  'claude-sonnet-5',
-  'claude-sonnet-5-5',
-  'deepseek-v4.1-flash',
-  'deepseek-v4.1-flash-1017',
-  'gemini-4-carbon',
-  'gemini-4-hydrogen',
-  'gemini-4-neon',
-  'gpt-5.6-sol',
-  'gpt-5.6-terra',
-  'gpt-6-astra',
-  'gpt-6-sol',
-  'gpt-6.1-sol',
-  'gpt-6.1-terra',
-  'gpt-6.2-astra',
-  'gpt-6.2-sol',
-  'gpt-image-2',
-  'gpt-image-2.5',
-  'gpt-image-2.5-flare',
-  'gpt-image-2.5-sunburst',
-  'gpt-image-2.6',
-  'gpt-image-2.6-flare',
-  'gpt-image-2.6-sunburst',
-  'grok-4.5',
-  'grok-4.6',
-  'grok-4.7',
-  'grok-imagine-image',
-  'grok-imagine-image-2.0',
-  'grok-imagine-video',
-  'grok-imagine-video-1.5',
-];
 
 interface AiApiKeyEntry {
   id: string;
@@ -346,7 +307,7 @@ function normalizeAiModels(rawModels: unknown, fallbackToDefault = true): string
     } catch {
       continue;
     }
-    if (!cleaned) continue;
+    if (!cleaned || isRemovedMediaModel(cleaned)) continue;
     const key = cleaned.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -437,7 +398,7 @@ function normalizeAiApiGroups(
         } catch {
           continue;
         }
-        if (!mClean) continue;
+        if (!mClean || isRemovedMediaModel(mClean)) continue;
         const mLow = mClean.toLowerCase();
         if (seenBoundModels.has(mLow)) continue;
         seenBoundModels.add(mLow);
@@ -1498,6 +1459,7 @@ async function createServer() {
       proxy_last_sync_at: proxySyncState.last_sync_at,
       has_token: Boolean(userSettings.auth_token),
       has_grok_api_key: Boolean(getEffectiveGrokConfig().anyKeyConfigured),
+      grok_model: getEffectiveGrokConfig().model,
       grok_temperature: normalizeGrokTemperature(userSettings.grok_temperature),
       grok_model_params: normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
       is_windows: process.platform === 'win32',
@@ -2660,6 +2622,7 @@ async function createServer() {
         { role: 'user', content: userPrompt },
       ],
       params: cfg.modelParams,
+      targetLangs,
     });
     const headers = { Authorization: `Bearer ${cfg.apiKey}` };
 

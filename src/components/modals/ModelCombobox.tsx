@@ -2,6 +2,10 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Cpu, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
 
+import { DEFAULT_AI_MODELS } from '../../../ai_model_params';
+
+export { DEFAULT_AI_MODELS };
+
 export type ModelVendorId = 'anthropic' | 'deepseek' | 'google' | 'openai' | 'xai' | 'other';
 
 export interface ModelCatalogGroup {
@@ -11,47 +15,6 @@ export interface ModelCatalogGroup {
   aliases: string[];
   models: string[];
 }
-
-export const DEFAULT_AI_MODELS: string[] = [
-  'claude-fable-5',
-  'claude-fable-5-1',
-  'claude-fable-5-2',
-  'claude-opus-4-6',
-  'claude-opus-4-7',
-  'claude-opus-4-8',
-  'claude-opus-5',
-  'claude-opus-5-5',
-  'claude-sonnet-4-6',
-  'claude-sonnet-5',
-  'claude-sonnet-5-5',
-  'deepseek-v4.1-flash',
-  'deepseek-v4.1-flash-1017',
-  'gemini-4-carbon',
-  'gemini-4-hydrogen',
-  'gemini-4-neon',
-  'gpt-5.6-sol',
-  'gpt-5.6-terra',
-  'gpt-6-astra',
-  'gpt-6-sol',
-  'gpt-6.1-sol',
-  'gpt-6.1-terra',
-  'gpt-6.2-astra',
-  'gpt-6.2-sol',
-  'gpt-image-2',
-  'gpt-image-2.5',
-  'gpt-image-2.5-flare',
-  'gpt-image-2.5-sunburst',
-  'gpt-image-2.6',
-  'gpt-image-2.6-flare',
-  'gpt-image-2.6-sunburst',
-  'grok-4.5',
-  'grok-4.6',
-  'grok-4.7',
-  'grok-imagine-image',
-  'grok-imagine-image-2.0',
-  'grok-imagine-video',
-  'grok-imagine-video-1.5',
-];
 
 const VENDOR_META: Array<{
   vendor: ModelVendorId;
@@ -340,19 +303,20 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
 
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.stopPropagation();
         setOpen(false);
         setSearchQuery('');
       }
     };
 
     document.addEventListener('mousedown', onOutsideMouseDown);
-    document.addEventListener('keydown', onEsc);
+    document.addEventListener('keydown', onEsc, true);
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener('mousedown', onOutsideMouseDown);
-      document.removeEventListener('keydown', onEsc);
+      document.removeEventListener('keydown', onEsc, true);
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
@@ -583,16 +547,19 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
       update();
     };
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
     };
 
     document.addEventListener('mousedown', onOutsideMouseDown);
-    document.addEventListener('keydown', onEsc);
+    document.addEventListener('keydown', onEsc, true);
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
     return () => {
       document.removeEventListener('mousedown', onOutsideMouseDown);
-      document.removeEventListener('keydown', onEsc);
+      document.removeEventListener('keydown', onEsc, true);
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };

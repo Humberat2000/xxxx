@@ -18,13 +18,14 @@ import {
 import {
   countCustomizedExtraModelParams,
   DEFAULT_AI_MODEL_PARAMS,
+  getModelParamProfile,
+  isRemovedMediaModel,
   normalizeAiModelParams,
   type AiModelParams,
 } from '../../../ai_model_params';
 import { consoleApi, formatApiError } from '../../api/client';
 import type { AiApiGroup, AiApiGroupSavePayload, SettingsData } from '../../types/console';
 import { ModelParamsEditorFields } from '../ModelParamsControl';
-import { TemperatureSlider } from '../TemperatureSlider';
 import { DEFAULT_AI_MODELS, detectModelVendor, KeyModelBindingPicker, ModelCombobox, VendorIcon } from './ModelCombobox';
 
 interface SettingsModalProps {
@@ -105,7 +106,9 @@ function mapGroupsToDrafts(groups: AiApiGroup[]): ApiGroupDraft[] {
             api_key_masked: k.api_key_masked || '',
             clear_api_key: false,
             show_key: false,
-            bound_models: Array.isArray(k.bound_models) ? k.bound_models : [],
+            bound_models: Array.isArray(k.bound_models)
+              ? k.bound_models.filter((m) => !isRemovedMediaModel(m))
+              : [],
           }))
         : [createEmptyKeySlot(1)],
   }));
@@ -140,7 +143,9 @@ function buildGroupsFromSettings(data: Partial<SettingsData>): ApiGroupDraft[] {
         api_key_masked: k.api_key_masked || '',
         clear_api_key: false,
         show_key: false,
-        bound_models: Array.isArray(k.bound_models) ? k.bound_models : [],
+        bound_models: Array.isArray(k.bound_models)
+          ? k.bound_models.filter((m) => !isRemovedMediaModel(m))
+          : [],
       });
     });
     if (grouped.length > 0) return grouped;
@@ -159,7 +164,7 @@ function buildGroupsFromSettings(data: Partial<SettingsData>): ApiGroupDraft[] {
           api_key_masked: data.grok_api_key_masked || '',
           clear_api_key: false,
           show_key: false,
-          bound_models: data.grok_model ? [data.grok_model] : [],
+          bound_models: data.grok_model && !isRemovedMediaModel(data.grok_model) ? [data.grok_model] : [],
         },
       ],
     },
@@ -262,12 +267,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setGrokUseProxy(Boolean(data.grok_use_proxy));
         const loadedParams = normalizeAiModelParams(data, DEFAULT_AI_MODEL_PARAMS, false);
         setModelParams(loadedParams);
-        setShowExtraModelParams(countCustomizedExtraModelParams(loadedParams) > 0);
         const fallbackPrompt = data.default_grok_system_prompt || data.grok_system_prompt || '';
         setDefaultSystemPrompt(fallbackPrompt);
         setGrokSystemPrompt(data.grok_system_prompt || fallbackPrompt);
 
-        const serverModels = Array.isArray(data.ai_models) ? data.ai_models : DEFAULT_AI_MODELS;
+        const rawServerModels = Array.isArray(data.ai_models) ? data.ai_models : DEFAULT_AI_MODELS;
+        const serverModels = rawServerModels.filter((m) => !isRemovedMediaModel(m));
         setAiModels(serverModels);
 
         const nextGroups = buildGroupsFromSettings(data);
@@ -275,9 +280,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         const boundList = collectBoundModels(nextGroups);
         const serverModel = (data.grok_model || '').trim();
-        const serverModelBound = serverModel && boundList.some((m) => m.toLowerCase() === serverModel.toLowerCase());
+        const serverModelBound =
+          serverModel &&
+          !isRemovedMediaModel(serverModel) &&
+          boundList.some((m) => m.toLowerCase() === serverModel.toLowerCase());
         const resolvedActiveModel = serverModelBound ? serverModel : boundList[0] || '';
         setGrokModel(resolvedActiveModel);
+        setShowExtraModelParams(countCustomizedExtraModelParams(loadedParams, resolvedActiveModel) > 0);
 
         let activeGroupId = nextGroups[0]?.id || 'group-1';
         let activeKeyId = nextGroups[0]?.keys[0]?.id || 'key-1';
@@ -962,68 +971,80 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-xs text-stone-500 dark:text-stone-400">
-                      翻译发散度（0.0 稳定严谨 · 2.0 创意发散，前台也可直接拖动）
-                    </span>
-                    <TemperatureSlider
-                      id="cfg-grok-temperature"
-                      value={modelParams.grok_temperature}
-                      onChange={(nextTemp) =>
-                        setModelParams((prev) => ({ ...prev, grok_temperature: nextTemp }))
-                      }
-                    />
-                  </div>
+                  {(() => {
+                    const activeProfile = getModelParamProfile(
+                      grokModel,
+                      modelParams.grok_reasoning_effort,
+                      modelParams.grok_response_format,
+                    );
+                    const customizedExtraCount = countCustomizedExtraModelParams(modelParams, grokModel);
+                    const visibleExtraKeys = [
+                      activeProfile.reasoningEffort.visible ? 'reasoning_effort' : null,
+                      activeProfile.temperature.visible ? 'temperature' : null,
+                      activeProfile.topP.visible ? 'top_p' : null,
+                      activeProfile.presencePenalty.visible ? 'presence_penalty' : null,
+                      activeProfile.frequencyPenalty.visible ? 'frequency_penalty' : null,
+                      activeProfile.maxTokens.visible ? activeProfile.maxTokens.field : null,
+                      activeProfile.seed.visible ? 'seed' : null,
+                      activeProfile.responseFormat.visible ? 'response_format' : null,
+                    ].filter(Boolean);
 
-                  <div className="pt-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        id="cfg-toggle-extra-model-params"
-                        type="button"
-                        aria-expanded={showExtraModelParams}
-                        onClick={() => setShowExtraModelParams((v) => !v)}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-stone-300 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
-                      >
-                        {showExtraModelParams ? (
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5" />
+                    return (
+                      <div className="pt-2">
+                        <div className="flex items-center justify-between gap-3">
+                          <button
+                            id="cfg-toggle-extra-model-params"
+                            type="button"
+                            aria-expanded={showExtraModelParams}
+                            title={`当前模型可调参数：${visibleExtraKeys.join(' / ')}`}
+                            onClick={() => setShowExtraModelParams((v) => !v)}
+                            className="inline-flex items-center gap-1.5 min-w-0 text-xs font-medium text-stone-700 dark:text-stone-300 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer text-left"
+                          >
+                            {showExtraModelParams ? (
+                              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span className="truncate">
+                              模型参数调节（{activeProfile.familyLabel} · 当前可调 {visibleExtraKeys.length} 项）
+                            </span>
+                              {customizedExtraCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#C96442]/12 dark:bg-[#D97757]/18 text-[11px] font-mono text-[#C96442] dark:text-[#D97757] shrink-0">
+                                  已调 {customizedExtraCount} 项
+                                </span>
+                              )}
+                            </button>
+
+                            {showExtraModelParams && (
+                              <button
+                                id="cfg-reset-model-params"
+                                type="button"
+                                onClick={() => setModelParams({ ...DEFAULT_AI_MODEL_PARAMS })}
+                                className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer shrink-0 whitespace-nowrap"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>恢复全部默认</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {showExtraModelParams && (
+                            <div className="mt-3 rounded-xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#181715] p-3.5">
+                              <ModelParamsEditorFields
+                                idPrefix="cfg"
+                                model={grokModel}
+                                value={modelParams}
+                                onChange={(patch) =>
+                                  setModelParams((prev) =>
+                                    normalizeAiModelParams({ ...prev, ...patch }, prev, false),
+                                  )
+                                }
+                              />
+                          </div>
                         )}
-                        <span>高级推理参数（top_p / 惩罚系数 / 思考深度 / token 上限 / seed）</span>
-                        {countCustomizedExtraModelParams(modelParams) > 0 && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#C96442]/12 dark:bg-[#D97757]/18 text-[11px] font-mono text-[#C96442] dark:text-[#D97757]">
-                            已调 {countCustomizedExtraModelParams(modelParams)} 项
-                          </span>
-                        )}
-                      </button>
-
-                      {showExtraModelParams && (
-                        <button
-                          id="cfg-reset-model-params"
-                          type="button"
-                          onClick={() => setModelParams({ ...DEFAULT_AI_MODEL_PARAMS })}
-                          className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>恢复全部默认</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {showExtraModelParams && (
-                      <div className="mt-3 rounded-xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#181715] p-3.5">
-                        <ModelParamsEditorFields
-                          idPrefix="cfg"
-                          value={modelParams}
-                          onChange={(patch) =>
-                            setModelParams((prev) =>
-                              normalizeAiModelParams({ ...prev, ...patch }, prev, false),
-                            )
-                          }
-                        />
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()}
                 </div>
 
                 {/* API Endpoint Groups */}

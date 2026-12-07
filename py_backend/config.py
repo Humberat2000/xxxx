@@ -73,7 +73,19 @@ DEFAULT_AI_MODEL_PARAMS: Dict[str, Any] = {
     "grok_response_format": "json_object",
 }
 
-_REASONING_EFFORT_SET = {"auto", "none", "minimal", "low", "medium", "high"}
+MAX_GLOBAL_TOKENS = 393216
+_REASONING_EFFORT_SET = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
+_REMOVED_MEDIA_MODEL_RE = re.compile(
+    r"^(?:gpt-image(?:$|-)|dall-e(?:$|-)|grok-imagine(?:$|-)|sora(?:$|-)|veo(?:$|-)|imagen(?:$|-))",
+    re.I,
+)
+
+
+def is_removed_media_model(model_name: str) -> bool:
+    low = str(model_name or "").strip().lower()
+    if not low:
+        return False
+    return bool(_REMOVED_MEDIA_MODEL_RE.match(low))
 
 
 def normalize_grok_temperature(raw_temp: Any, strict: bool = False) -> float:
@@ -144,11 +156,11 @@ def normalize_grok_reasoning_effort(raw_val: Any, strict: bool = False) -> str:
     if s in _REASONING_EFFORT_SET:
         return s
     if strict:
-        raise ValueError("reasoning_effort 必须是 auto、none、minimal、low、medium 或 high")
+        raise ValueError("reasoning_effort 必须是 auto、none、minimal、low、medium、high、xhigh 或 max")
     return "auto"
 
 
-def normalize_grok_max_tokens(raw_val: Any, strict: bool = False) -> Optional[int]:
+def normalize_grok_max_tokens(raw_val: Any, strict: bool = False, max_cap: int = MAX_GLOBAL_TOKENS) -> Optional[int]:
     if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
         return None
     if isinstance(raw_val, bool):
@@ -165,7 +177,7 @@ def normalize_grok_max_tokens(raw_val: Any, strict: bool = False) -> Optional[in
         if strict:
             raise ValueError("max_tokens 必须是大于 0 的整数")
         return None
-    return min(65536, max(16, int(round(num))))
+    return min(max_cap, max(16, int(round(num))))
 
 
 def normalize_grok_seed(raw_val: Any, strict: bool = False) -> Optional[int]:
@@ -194,10 +206,12 @@ def normalize_grok_response_format(raw_val: Any, strict: bool = False) -> str:
     s = str(raw_val).strip().lower()
     if not s or s in {"json_object", "json"}:
         return "json_object"
+    if s in {"json_schema", "schema"}:
+        return "json_schema"
     if s in {"auto", "text", "none", "off"}:
         return "auto"
     if strict:
-        raise ValueError("response_format 必须是 json_object 或 auto")
+        raise ValueError("response_format 必须是 json_object、json_schema 或 auto")
     return "json_object"
 
 
@@ -276,20 +290,9 @@ DEFAULT_AI_MODELS = [
     "gpt-6.1-terra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
-    "gpt-image-2",
-    "gpt-image-2.5",
-    "gpt-image-2.5-flare",
-    "gpt-image-2.5-sunburst",
-    "gpt-image-2.6",
-    "gpt-image-2.6-flare",
-    "gpt-image-2.6-sunburst",
     "grok-4.5",
     "grok-4.6",
     "grok-4.7",
-    "grok-imagine-image",
-    "grok-imagine-image-2.0",
-    "grok-imagine-video",
-    "grok-imagine-video-1.5",
 ]
 
 
@@ -408,7 +411,7 @@ def normalize_ai_models(raw_models: Any, fallback_to_default: bool = True) -> li
             cleaned = normalize_grok_model(str(item or ""))
         except ValueError:
             continue
-        if not cleaned:
+        if not cleaned or is_removed_media_model(cleaned):
             continue
         key = cleaned.lower()
         if key in seen:
@@ -494,7 +497,7 @@ def normalize_ai_api_groups(
                     m_clean = normalize_grok_model(str(bm or ""))
                 except ValueError:
                     continue
-                if not m_clean:
+                if not m_clean or is_removed_media_model(m_clean):
                     continue
                 m_low = m_clean.lower()
                 if m_low in seen_bound_models:
