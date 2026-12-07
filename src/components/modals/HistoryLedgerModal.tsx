@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Database, FileText, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { consoleApi, formatApiError } from '../../api/client';
 import type { HistoryEntry } from '../../types/console';
@@ -16,29 +16,35 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({ open, on
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [armedClearAll, setArmedClearAll] = useState(false);
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+  const loadSeqRef = useRef(0);
 
-  const loadHistory = useCallback(
-    async (q = search) => {
-      setLoading(true);
-      setError('');
-      try {
-        const res = await consoleApi.getHistory(q.trim());
-        setEntries(res.entries || []);
-        setTotal(res.total || 0);
-        onChanged(res.total || 0);
-      } catch (err) {
-        setError(formatApiError(err, '读取去重记录失败'));
-      } finally {
+  const loadHistory = useCallback(async (q: string) => {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await consoleApi.getHistory(q.trim());
+      if (seq !== loadSeqRef.current) return;
+      setEntries(res.entries || []);
+      setTotal(res.total || 0);
+      onChangedRef.current(res.total || 0);
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      setError(formatApiError(err, '读取去重记录失败'));
+    } finally {
+      if (seq === loadSeqRef.current) {
         setLoading(false);
       }
-    },
-    [search, onChanged],
-  );
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
+    setSearch('');
     setArmedClearAll(false);
-    loadHistory('');
+    void loadHistory('');
   }, [open, loadHistory]);
 
   if (!open) return null;

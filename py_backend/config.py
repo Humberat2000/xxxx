@@ -62,6 +62,20 @@ def normalize_grok_system_prompt(raw_prompt: Any) -> str:
     return val
 
 
+DEFAULT_AI_MODEL_PARAMS: Dict[str, Any] = {
+    "grok_temperature": DEFAULT_GROK_TEMPERATURE,
+    "grok_top_p": None,
+    "grok_presence_penalty": None,
+    "grok_frequency_penalty": None,
+    "grok_reasoning_effort": "auto",
+    "grok_max_tokens": None,
+    "grok_seed": None,
+    "grok_response_format": "json_object",
+}
+
+_REASONING_EFFORT_SET = {"auto", "none", "minimal", "low", "medium", "high"}
+
+
 def normalize_grok_temperature(raw_temp: Any, strict: bool = False) -> float:
     if raw_temp is None or isinstance(raw_temp, bool) or (isinstance(raw_temp, str) and not raw_temp.strip()):
         if strict:
@@ -79,6 +93,163 @@ def normalize_grok_temperature(raw_temp: Any, strict: bool = False) -> float:
         return DEFAULT_GROK_TEMPERATURE
     clamped = max(0.0, min(2.0, num))
     return round(clamped, 2)
+
+
+def normalize_grok_top_p(raw_val: Any, strict: bool = False) -> Optional[float]:
+    if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+        return None
+    if isinstance(raw_val, bool):
+        if strict:
+            raise ValueError("top_p 参数无效")
+        return None
+    try:
+        num = float(raw_val)
+    except Exception:
+        if strict:
+            raise ValueError("top_p 必须是 0.0 ~ 1.0 之间的数字")
+        return None
+    if not math.isfinite(num):
+        if strict:
+            raise ValueError("top_p 必须是 0.0 ~ 1.0 之间的数字")
+        return None
+    return round(max(0.0, min(1.0, num)), 2)
+
+
+def normalize_grok_penalty(raw_val: Any, strict: bool = False, field_name: str = "penalty") -> Optional[float]:
+    if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+        return None
+    if isinstance(raw_val, bool):
+        if strict:
+            raise ValueError(f"{field_name} 参数无效")
+        return None
+    try:
+        num = float(raw_val)
+    except Exception:
+        if strict:
+            raise ValueError(f"{field_name} 必须是 -2.0 ~ 2.0 之间的数字")
+        return None
+    if not math.isfinite(num):
+        if strict:
+            raise ValueError(f"{field_name} 必须是 -2.0 ~ 2.0 之间的数字")
+        return None
+    return round(max(-2.0, min(2.0, num)), 2)
+
+
+def normalize_grok_reasoning_effort(raw_val: Any, strict: bool = False) -> str:
+    if raw_val is None:
+        return "auto"
+    s = str(raw_val).strip().lower()
+    if not s:
+        return "auto"
+    if s in _REASONING_EFFORT_SET:
+        return s
+    if strict:
+        raise ValueError("reasoning_effort 必须是 auto、none、minimal、low、medium 或 high")
+    return "auto"
+
+
+def normalize_grok_max_tokens(raw_val: Any, strict: bool = False) -> Optional[int]:
+    if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+        return None
+    if isinstance(raw_val, bool):
+        if strict:
+            raise ValueError("max_tokens 参数无效")
+        return None
+    try:
+        num = float(raw_val)
+    except Exception:
+        if strict:
+            raise ValueError("max_tokens 必须是大于 0 的整数")
+        return None
+    if not math.isfinite(num) or num <= 0:
+        if strict:
+            raise ValueError("max_tokens 必须是大于 0 的整数")
+        return None
+    return min(65536, max(16, int(round(num))))
+
+
+def normalize_grok_seed(raw_val: Any, strict: bool = False) -> Optional[int]:
+    if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+        return None
+    if isinstance(raw_val, bool):
+        if strict:
+            raise ValueError("seed 参数无效")
+        return None
+    try:
+        num = float(raw_val)
+    except Exception:
+        if strict:
+            raise ValueError("seed 必须是非负整数")
+        return None
+    if not math.isfinite(num) or num < 0:
+        if strict:
+            raise ValueError("seed 必须是非负整数")
+        return None
+    return min(2147483647, max(0, int(math.floor(num))))
+
+
+def normalize_grok_response_format(raw_val: Any, strict: bool = False) -> str:
+    if raw_val is None:
+        return "json_object"
+    s = str(raw_val).strip().lower()
+    if not s or s in {"json_object", "json"}:
+        return "json_object"
+    if s in {"auto", "text", "none", "off"}:
+        return "auto"
+    if strict:
+        raise ValueError("response_format 必须是 json_object 或 auto")
+    return "json_object"
+
+
+def normalize_ai_model_params(
+    raw: Optional[Dict[str, Any]],
+    fallback: Optional[Dict[str, Any]] = None,
+    strict: bool = False,
+) -> Dict[str, Any]:
+    fb = fallback if isinstance(fallback, dict) else DEFAULT_AI_MODEL_PARAMS
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "grok_temperature": (
+            normalize_grok_temperature(src.get("grok_temperature"), strict=strict)
+            if "grok_temperature" in src
+            else normalize_grok_temperature(fb.get("grok_temperature"))
+        ),
+        "grok_top_p": (
+            normalize_grok_top_p(src.get("grok_top_p"), strict=strict)
+            if "grok_top_p" in src
+            else normalize_grok_top_p(fb.get("grok_top_p"))
+        ),
+        "grok_presence_penalty": (
+            normalize_grok_penalty(src.get("grok_presence_penalty"), strict=strict, field_name="presence_penalty")
+            if "grok_presence_penalty" in src
+            else normalize_grok_penalty(fb.get("grok_presence_penalty"), field_name="presence_penalty")
+        ),
+        "grok_frequency_penalty": (
+            normalize_grok_penalty(src.get("grok_frequency_penalty"), strict=strict, field_name="frequency_penalty")
+            if "grok_frequency_penalty" in src
+            else normalize_grok_penalty(fb.get("grok_frequency_penalty"), field_name="frequency_penalty")
+        ),
+        "grok_reasoning_effort": (
+            normalize_grok_reasoning_effort(src.get("grok_reasoning_effort"), strict=strict)
+            if "grok_reasoning_effort" in src
+            else normalize_grok_reasoning_effort(fb.get("grok_reasoning_effort"))
+        ),
+        "grok_max_tokens": (
+            normalize_grok_max_tokens(src.get("grok_max_tokens"), strict=strict)
+            if "grok_max_tokens" in src
+            else normalize_grok_max_tokens(fb.get("grok_max_tokens"))
+        ),
+        "grok_seed": (
+            normalize_grok_seed(src.get("grok_seed"), strict=strict)
+            if "grok_seed" in src
+            else normalize_grok_seed(fb.get("grok_seed"))
+        ),
+        "grok_response_format": (
+            normalize_grok_response_format(src.get("grok_response_format"), strict=strict)
+            if "grok_response_format" in src
+            else normalize_grok_response_format(fb.get("grok_response_format"))
+        ),
+    }
 
 DEFAULT_AI_MODELS = [
     "claude-fable-5",
@@ -136,8 +307,9 @@ HISTORY_TXT_PATH = get_runtime_root() / "downloaded_history.txt"
 HISTORY_HEADER = "# 全局下载去重台账 | 格式: 文件名 | 平台:ID | 来源链接 | 时间"
 
 MEDIA_EXTENSIONS = {
-    ".jpg", ".jpeg", ".png", ".webp", ".gif",
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".jfif", ".bmp", ".heic",
     ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ts", ".flv", ".wmv",
+    ".3gp", ".ogv", ".gifv", ".m3u8", ".mpd",
 }
 DEFAULT_SIZES = ["orig", "4096x4096", "large", "medium"]
 PORT = int(os.environ.get("PORT", "8765"))
@@ -509,7 +681,7 @@ def load_user_settings() -> Dict[str, Any]:
         "grok_api_key": "",
         "grok_model": "",
         "grok_use_proxy": False,
-        "grok_temperature": DEFAULT_GROK_TEMPERATURE,
+        **DEFAULT_AI_MODEL_PARAMS,
         "grok_system_prompt": "",
         "ai_models": list(DEFAULT_AI_MODELS),
         "ai_api_groups": default_groups,
@@ -549,6 +721,7 @@ def load_user_settings() -> Dict[str, Any]:
                 )
                 ai_api_keys = flatten_ai_api_groups(ai_api_groups)
                 p_base, p_key = _pick_primary_pair(ai_api_groups, model_name)
+                model_params = normalize_ai_model_params(data, DEFAULT_AI_MODEL_PARAMS, strict=False)
                 return {
                     "auth_token": str(data.get("auth_token") or "").strip(),
                     "proxy": str(data.get("proxy") or "").strip(),
@@ -557,7 +730,7 @@ def load_user_settings() -> Dict[str, Any]:
                     "grok_api_key": p_key or legacy_key,
                     "grok_model": model_name,
                     "grok_use_proxy": bool(data.get("grok_use_proxy", False)),
-                    "grok_temperature": normalize_grok_temperature(data.get("grok_temperature")),
+                    **model_params,
                     "grok_system_prompt": system_prompt,
                     "ai_models": ai_models,
                     "ai_api_groups": ai_api_groups,
@@ -598,6 +771,7 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
     p_base, p_key = _pick_primary_pair(ai_api_groups, model_name)
     synced_base = p_base if has_structured else (api_base or p_base)
     synced_key = p_key if has_structured else (str(settings.get("grok_api_key") or "").strip() or p_key)
+    model_params = normalize_ai_model_params(settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
     payload = {
         "auth_token": str(settings.get("auth_token") or "").strip(),
         "proxy": str(settings.get("proxy") or "").strip(),
@@ -606,7 +780,7 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
         "grok_api_key": synced_key,
         "grok_model": model_name,
         "grok_use_proxy": bool(settings.get("grok_use_proxy", False)),
-        "grok_temperature": normalize_grok_temperature(settings.get("grok_temperature")),
+        **model_params,
         "grok_system_prompt": system_prompt,
         "ai_models": ai_models,
         "ai_api_groups": ai_api_groups,
@@ -665,12 +839,14 @@ def get_effective_grok_config(target_model: str = "") -> Dict[str, Any]:
         for k in (grp.get("keys") or [])
     ) or bool(str(user_settings.get("grok_api_key") or "").strip() or env_key)
 
+    model_params = normalize_ai_model_params(user_settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
     return {
         "api_base": api_base,
         "api_key": saved_key,
         "model": model,
         "use_proxy": use_proxy,
-        "temperature": normalize_grok_temperature(user_settings.get("grok_temperature")),
+        "temperature": model_params["grok_temperature"],
+        "model_params": model_params,
         "system_prompt": str(user_settings.get("grok_system_prompt") or "").strip() or DEFAULT_GROK_SYSTEM_PROMPT,
         "group_id": str(chosen_group.get("id") or ""),
         "group_name": str(chosen_group.get("name") or "API 组 1"),
@@ -897,6 +1073,7 @@ def export_user_settings_bundle(include_secrets: bool = False) -> Dict[str, Any]
             "api_base": str(grp.get("api_base") or ""),
             "keys": exported_keys,
         })
+    model_params = normalize_ai_model_params(user_settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
     return {
         "auth_token": str(user_settings.get("auth_token") or "").strip() if include_secrets else "",
         "proxy": str(user_settings.get("proxy") or "").strip(),
@@ -905,7 +1082,7 @@ def export_user_settings_bundle(include_secrets: bool = False) -> Dict[str, Any]
         "grok_api_key": str(user_settings.get("grok_api_key") or "").strip() if include_secrets else "",
         "grok_model": str(user_settings.get("grok_model") or "").strip(),
         "grok_use_proxy": bool(user_settings.get("grok_use_proxy", False)),
-        "grok_temperature": normalize_grok_temperature(user_settings.get("grok_temperature")),
+        **model_params,
         "grok_system_prompt": str(user_settings.get("grok_system_prompt") or "").strip(),
         "ai_models": list(user_settings.get("ai_models") if isinstance(user_settings.get("ai_models"), list) else DEFAULT_AI_MODELS),
         "ai_api_groups": exported_groups,
@@ -938,11 +1115,8 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
         if "grok_use_proxy" in raw_settings
         else bool(user_settings.get("grok_use_proxy", False))
     )
-    grok_temperature = (
-        normalize_grok_temperature(raw_settings.get("grok_temperature"))
-        if "grok_temperature" in raw_settings
-        else normalize_grok_temperature(user_settings.get("grok_temperature"))
-    )
+    current_model_params = normalize_ai_model_params(user_settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
+    next_model_params = normalize_ai_model_params(raw_settings, current_model_params, strict=False)
     grok_system_prompt = (
         normalize_grok_system_prompt(raw_settings.get("grok_system_prompt"))
         if "grok_system_prompt" in raw_settings
@@ -998,7 +1172,7 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
     user_settings["grok_api_key"] = p_key or imported_legacy_key
     user_settings["grok_model"] = grok_model
     user_settings["grok_use_proxy"] = grok_use_proxy
-    user_settings["grok_temperature"] = grok_temperature
+    user_settings.update(next_model_params)
     user_settings["grok_system_prompt"] = grok_system_prompt
     user_settings["ai_models"] = ai_models
     user_settings["ai_api_groups"] = ai_api_groups

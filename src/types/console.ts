@@ -1,3 +1,11 @@
+import type {
+  AiModelParams,
+  AiReasoningEffort,
+  AiResponseFormatMode,
+} from '../../ai_model_params';
+
+export type { AiModelParams, AiReasoningEffort, AiResponseFormatMode };
+
 export type Platform = 'x' | 'telegram';
 export type XMode = 'search' | 'links';
 export type SearchTab = 'top' | 'live' | 'media' | 'list';
@@ -63,6 +71,7 @@ export interface HealthData {
   has_token: boolean;
   has_grok_api_key?: boolean;
   grok_temperature?: number;
+  grok_model_params?: AiModelParams;
   is_windows?: boolean;
   history_count?: number;
   history_path?: string;
@@ -111,6 +120,13 @@ export interface SettingsData {
   grok_model?: string;
   grok_use_proxy?: boolean;
   grok_temperature?: number;
+  grok_top_p?: number | null;
+  grok_presence_penalty?: number | null;
+  grok_frequency_penalty?: number | null;
+  grok_reasoning_effort?: AiReasoningEffort;
+  grok_max_tokens?: number | null;
+  grok_seed?: number | null;
+  grok_response_format?: AiResponseFormatMode;
   grok_system_prompt?: string;
   default_grok_system_prompt?: string;
   grok_system_prompt_customized?: boolean;
@@ -408,7 +424,7 @@ export interface BackupImportResult {
     mode: 'merge' | 'overwrite';
     settings?: { proxy_updated?: boolean; models_count?: number; groups_count?: number };
     builtin_lexicon?: { categoriesCount?: number; entriesCount?: number; importedCount?: number };
-    custom_lexicon?: { importedCount?: number; totalCount?: number };
+    custom_lexicon?: { importedCount?: number; totalCount?: number; imported?: number; total?: number };
   };
 }
 
@@ -416,11 +432,15 @@ export interface RecentSearchEntry {
   query: string;
   label: string;
   keyword: string;
+  keywordOr?: boolean;
   author: string;
   since: string;
   until: string;
   minFaves: string;
   media: string;
+  excludeVideos?: boolean;
+  repliesMode?: ReplyPolicy;
+  retweetsMode?: RetweetPolicy;
   langs: string[];
   tab: SearchTab;
 }

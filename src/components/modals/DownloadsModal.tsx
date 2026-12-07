@@ -24,7 +24,7 @@ interface DownloadsModalProps {
   onClose: () => void;
 }
 
-type KindFilter = 'all' | 'image' | 'video' | 'text' | 'json';
+type KindFilter = 'all' | 'image' | 'video' | 'text' | 'json' | 'other';
 type SortMode = 'mtime_desc' | 'mtime_asc' | 'size_desc' | 'name_asc';
 type ViewMode = 'list' | 'grid';
 
@@ -175,9 +175,10 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
 
   if (!open) return null;
 
-  const mediaUrl = currentFile
+  const downloadUrl = currentFile
     ? `/api/downloads/file?path=${encodeURIComponent(currentFile.relPath)}&dir=${encodeURIComponent(outputDir)}`
     : '';
+  const mediaUrl = downloadUrl ? `${downloadUrl}&inline=1` : '';
 
   const toggleCheckedPath = (relPath: string) => {
     setArmedBatchDelete(false);
@@ -258,6 +259,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
     { value: 'video', label: '视频' },
     { value: 'text', label: '文本' },
     { value: 'json', label: 'JSON' },
+    { value: 'other', label: '其他文件' },
   ];
 
   const sortOptions = [
@@ -498,7 +500,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                 {visibleFiles.map((f) => {
                   const active = f.relPath === selectedPath;
                   const checked = checkedSet.has(f.relPath);
-                  const thumbUrl = `/api/downloads/file?path=${encodeURIComponent(f.relPath)}&dir=${encodeURIComponent(outputDir)}`;
+                  const thumbUrl = `/api/downloads/file?path=${encodeURIComponent(f.relPath)}&dir=${encodeURIComponent(outputDir)}&inline=1`;
                   return (
                     <div
                       key={f.relPath}
@@ -584,10 +586,32 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                       controls
                       className="max-w-full max-h-full rounded-lg shadow-sm"
                     />
-                  ) : (
+                  ) : currentFile.kind === 'text' || currentFile.kind === 'json' ? (
                     <pre className="ui-scroll w-full h-full overflow-auto p-4 rounded-lg bg-white dark:bg-[#1C1B19] border border-stone-200 dark:border-stone-800 text-xs font-mono text-stone-800 dark:text-stone-200 whitespace-pre-wrap">
                       {textLoading ? '正在加载文本...' : textPreview || '（空白文件）'}
                     </pre>
+                  ) : (
+                    <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#1C1B19] border border-stone-200 dark:border-stone-800 p-6 text-center space-y-3 shadow-xs">
+                      <FileText className="w-10 h-10 text-stone-400 mx-auto" />
+                      <div className="space-y-1">
+                        <p className="text-sm font-medium text-stone-900 dark:text-stone-100 break-all">
+                          {currentFile.name}
+                        </p>
+                        <p className="text-xs font-mono text-stone-500 dark:text-stone-400 break-all">
+                          {formatBytes(currentFile.size)} · {currentFile.relPath}
+                        </p>
+                      </div>
+                      <p className="text-xs text-stone-500 dark:text-stone-400">
+                        该文件为非图片/视频/纯文本格式，不支持直接预览内容。
+                      </p>
+                      <a
+                        href={downloadUrl}
+                        download={currentFile.name}
+                        className="inline-flex items-center justify-center h-8 px-4 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-medium transition-colors"
+                      >
+                        下载此文件
+                      </a>
+                    </div>
                   )}
                 </div>
 

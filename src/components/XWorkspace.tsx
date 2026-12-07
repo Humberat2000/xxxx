@@ -13,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  AiModelParams,
   BuiltinLexiconEntry,
   BuiltinLexiconMutationResult,
   BuiltinLexiconUpdatePayload,
@@ -36,6 +37,7 @@ import {
 import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
 import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
+import { ModelParamsPopoverButton } from './ModelParamsControl';
 import { SelectField } from './SelectField';
 import { TemperatureSlider } from './TemperatureSlider';
 
@@ -105,6 +107,10 @@ interface XWorkspaceProps {
   grokTemperature: number;
   onChangeGrokTemperature: (val: number) => void;
   onCommitGrokTemperature: (val: number) => void;
+  modelParams: AiModelParams;
+  onChangeModelParams: (patch: Partial<AiModelParams>) => void;
+  onCommitModelParams: (patch: Partial<AiModelParams>) => void;
+  onResetModelParams: () => void;
 }
 
 export const XWorkspace: React.FC<XWorkspaceProps> = ({
@@ -151,6 +157,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   grokTemperature,
   onChangeGrokTemperature,
   onCommitGrokTemperature,
+  modelParams,
+  onChangeModelParams,
+  onCommitModelParams,
+  onResetModelParams,
 }) => {
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
   const [showLinksFilter, setShowLinksFilter] = useState(false);
@@ -236,6 +246,13 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   value={grokTemperature}
                   onChange={onChangeGrokTemperature}
                   onCommit={onCommitGrokTemperature}
+                />
+                <ModelParamsPopoverButton
+                  idPrefix="x-search"
+                  value={modelParams}
+                  onChange={onChangeModelParams}
+                  onCommit={onCommitModelParams}
+                  onReset={onResetModelParams}
                 />
                 <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer select-none">
                   <input
@@ -586,7 +603,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               <div className="flex flex-wrap items-center gap-3">
                 <label
                   className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300 cursor-pointer select-none"
-                  title="停止输入/点选标签约 1.8 秒后，自动填入右侧 X 搜索框并切换标签（免刷新防风控）"
+                  title="停止输入/点选标签约 2.2 秒后，自动填入右侧 X 搜索框并切换标签（免刷新防风控）"
                 >
                   <input
                     id="opt-auto-sync-search"
@@ -749,6 +766,13 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     value={grokTemperature}
                     onChange={onChangeGrokTemperature}
                     onCommit={onCommitGrokTemperature}
+                  />
+                  <ModelParamsPopoverButton
+                    idPrefix="x-links"
+                    value={modelParams}
+                    onChange={onChangeModelParams}
+                    onCommit={onCommitModelParams}
+                    onReset={onResetModelParams}
                   />
                   <button
                     id="btn-reset-links-filters"

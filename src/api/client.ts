@@ -3,6 +3,9 @@ import type {
   AiApiGroupSavePayload,
   AiApiKeySavePayload,
   AiApiKeySlot,
+  AiModelParams,
+  AiReasoningEffort,
+  AiResponseFormatMode,
   BackupExportBundle,
   BackupImportResult,
   BuiltinLexiconEntry,
@@ -114,6 +117,13 @@ export const consoleApi = {
     grok_model?: string;
     grok_use_proxy?: boolean;
     grok_temperature?: number;
+    grok_top_p?: number | null;
+    grok_presence_penalty?: number | null;
+    grok_frequency_penalty?: number | null;
+    grok_reasoning_effort?: AiReasoningEffort;
+    grok_max_tokens?: number | null;
+    grok_seed?: number | null;
+    grok_response_format?: AiResponseFormatMode;
     grok_system_prompt?: string;
     ai_models?: string[];
     ai_api_keys?: AiApiKeySavePayload[];
@@ -129,6 +139,13 @@ export const consoleApi = {
       grok_model?: string;
       grok_use_proxy?: boolean;
       grok_temperature?: number;
+      grok_top_p?: number | null;
+      grok_presence_penalty?: number | null;
+      grok_frequency_penalty?: number | null;
+      grok_reasoning_effort?: AiReasoningEffort;
+      grok_max_tokens?: number | null;
+      grok_seed?: number | null;
+      grok_response_format?: AiResponseFormatMode;
       grok_system_prompt?: string;
       default_grok_system_prompt?: string;
       grok_system_prompt_customized?: boolean;
@@ -143,10 +160,16 @@ export const consoleApi = {
       body: JSON.stringify(payload),
     }),
   saveGrokTemperature: (temperature: number) =>
-    apiJson<{ ok: boolean; grok_temperature: number }>('/api/settings/temperature', {
+    apiJson<{ ok: boolean; grok_temperature: number; model_params?: AiModelParams }>('/api/settings/temperature', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ grok_temperature: temperature }),
+    }),
+  saveModelParams: (params: Partial<AiModelParams>) =>
+    apiJson<{ ok: boolean; grok_temperature: number; model_params: AiModelParams }>('/api/settings/model-params', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
     }),
   probeSystemProxy: (apply = true) =>
     apiJson<{ enabled: boolean; proxy: string; detail: string; applied?: boolean }>(

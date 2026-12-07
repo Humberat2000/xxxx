@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import re
 import threading
 import time
@@ -374,17 +375,21 @@ def classify_tg_media(msg: Any) -> Tuple[Optional[str], str]:
                 return "video", "mp4"
         mime = str(getattr(doc, "mime_type", "") or "").lower()
         if mime.startswith("video/"):
-            ext = mime.split("/", 1)[1] or "mp4"
+            raw_sub = mime.split("/", 1)[1].split(";", 1)[0].strip()
+            ext_map = {"quicktime": "mov", "x-matroska": "mkv", "x-msvideo": "avi", "x-flv": "flv"}
+            ext = ext_map.get(raw_sub, raw_sub) or "mp4"
             return "video", ext
         if mime.startswith("image/"):
-            ext = mime.split("/", 1)[1].replace("jpeg", "jpg") or "jpg"
+            raw_sub = mime.split("/", 1)[1].split(";", 1)[0].strip()
+            ext_map = {"jpeg": "jpg", "x-icon": "ico", "heif": "heic"}
+            ext = ext_map.get(raw_sub, raw_sub) or "jpg"
             return "photo", ext
         for attr in getattr(doc, "attributes", []) or []:
             if isinstance(attr, tl_types.DocumentAttributeFilename):
                 fn = str(getattr(attr, "file_name", "") or "").lower()
-                if fn.endswith((".mp4", ".mov", ".m4v", ".webm", ".mkv")):
+                if fn.endswith((".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ts", ".flv", ".wmv", ".3gp", ".ogv", ".gifv")):
                     return "video", fn.rsplit(".", 1)[1]
-                if fn.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                if fn.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".jfif", ".bmp", ".heic")):
                     return "photo", fn.rsplit(".", 1)[1]
     return None, ""
 
@@ -452,7 +457,7 @@ def build_tg_filename(
     )
     out = re.sub(r"\{date(?::[^}]*)?\}", date_str, out)
     out = config.sanitize_filename_part(out)
-    if ext and not out.lower().endswith(f".{ext.lower()}") and "." not in out:
+    if ext and not re.search(r"\.(?:jpg|jpeg|png|webp|gif|avif|jfif|bmp|heic|mp4|mov|m4v|webm|mkv|avi|ts|flv|wmv|3gp|ogv|gifv)$", out, re.I):
         out = f"{out}.{ext}"
     return out
 
@@ -885,7 +890,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                         if type_filter == "channel" and not is_broadcast:
                             continue
                         chat_obj = getattr(m, "chat", None)
-                        cid = str(getattr(m, "chat_id", None) or getattr(chat_obj, "id", "") or "")
+                        cid = tg_mgr._extract_peer_id_safe(chat_obj) or str(getattr(m, "chat_id", None) or getattr(chat_obj, "id", "") or "")
                         if not cid:
                             continue
                         dlg_meta = next((d for d in tg_mgr.dialogs if d["id"] == cid), None)
@@ -938,19 +943,21 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                                 pass
             else:
                 task_manager.append_log(f"未填写标签：开始遍历已加群组与频道（共 {len(target_dialog_ids)} 个对话，{limit_desc}）...")
-                for did in target_dialog_ids:
+                for idx_d, did in enumerate(target_dialog_ids):
                     if stop_ev.is_set() or (message_limit > 0 and len(collected) >= message_limit):
                         break
-                    rem = (message_limit - len(collected)) if message_limit > 0 else None
+                    rem_dialogs = max(1, len(target_dialog_ids) - idx_d)
+                    rem = max(1, math.ceil((message_limit - len(collected)) / rem_dialogs)) if message_limit > 0 else None
                     dlg = next((d for d in tg_mgr.dialogs if d["id"] == did), None)
                     ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
                     await scan_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem)
         elif source_mode == "dialog" and dialog_scope in ("folder", "multi"):
             task_manager.append_log(f"正在检索{target_label}内的 {len(target_dialog_ids)} 个群组/频道（{limit_desc}）...")
-            for did in target_dialog_ids:
+            for idx_d, did in enumerate(target_dialog_ids):
                 if stop_ev.is_set() or (message_limit > 0 and len(collected) >= message_limit):
                     break
-                rem = (message_limit - len(collected)) if message_limit > 0 else None
+                rem_dialogs = max(1, len(target_dialog_ids) - idx_d)
+                rem = max(1, math.ceil((message_limit - len(collected)) / rem_dialogs)) if message_limit > 0 else None
                 dlg = next((d for d in tg_mgr.dialogs if d["id"] == did), None)
                 try:
                     ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
@@ -962,7 +969,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             ent = tg_mgr.entity_map.get(str(target_query)) if source_mode == "dialog" else None
             if ent is None:
                 ent = await client.get_entity(target_query)
-            cid = str(getattr(ent, "id", target_query))
+            cid = tg_mgr._extract_peer_id_safe(ent) or str(getattr(ent, "id", target_query))
             ctitle = str(getattr(ent, "title", None) or getattr(ent, "username", None) or target_label)
             cuser = str(getattr(ent, "username", None) or "")
             if explicit_message_ids:
@@ -1035,7 +1042,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             mid = int(msg.id)
             akey = f"{cid}_{mid}"
             murl = build_tg_msg_link(cuser, cid, mid)
-            check_global_hist = use_archive or skip_by_name
+            check_global_hist = use_archive
 
             if check_global_hist and (akey in global_hist["tg_keys"] or akey in arch_keys):
                 task_manager.append_log(f"# 消息 #{mid} 命中全局去重记录，跳过 {murl}", "skip", "skipped")
@@ -1045,9 +1052,10 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             ts = int(msg.date.timestamp()) if getattr(msg, "date", None) else 0
             orig_fn = _extract_orig_filename(msg)
             fname = build_tg_filename(filename_tpl, mid, 1, ext, ctitle, sender_label, ts, orig_filename=orig_fn, media_kind=kind)
-            fstem = Path(fname).stem.lower()
+            fstem_orig = Path(fname).stem
+            fstem = fstem_orig.lower()
 
-            if check_global_hist and fstem in global_hist["stems"]:
+            if check_global_hist and fstem in global_hist["tg_stems"]:
                 task_manager.append_log(f"# {fname} 命中全局去重记录，跳过 {murl}", "skip", "skipped")
                 continue
 
@@ -1118,7 +1126,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                 )
 
                 if caption_mode == "txt":
-                    txt_path = target_save_dir / f"{fstem}.txt"
+                    txt_path = target_save_dir / f"{fstem_orig}.txt"
                     date_iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts else ""
                     txt_body = f"群组: {ctitle}\n消息ID: {mid}\n时间: {date_iso}\n链接: {murl}\n\n{text}"
                     txt_path.write_text(txt_body, encoding="utf-8")
@@ -1131,7 +1139,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                         }
                     )
                 elif caption_mode == "json":
-                    json_path = target_save_dir / f"{fstem}.json"
+                    json_path = target_save_dir / f"{fstem_orig}.json"
                     json_body = json.dumps(
                         {
                             "chat_id": cid,
@@ -1160,6 +1168,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     arch_keys.add(akey)
                     global_hist["tg_keys"].add(akey)
                     global_hist["stems"].add(fstem)
+                    global_hist["tg_stems"].add(fstem)
                     append_history_entry(fname, f"tg:{akey}", murl)
 
                 saved_count += 1

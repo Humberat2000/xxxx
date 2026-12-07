@@ -85,6 +85,19 @@ export class TaskManager {
   private stats: TaskStats = { downloaded: 0, skipped: 0, errors: 0 };
   private exitCode: number | null = null;
   private artifacts: DownloadedFileItem[] = [];
+  private activeCleanup?: () => void;
+
+  private runActiveCleanup(): void {
+    const fn = this.activeCleanup;
+    this.activeCleanup = undefined;
+    if (fn) {
+      try {
+        fn();
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  }
 
   public isRunning(): boolean {
     return this.status === 'running';
@@ -122,6 +135,7 @@ export class TaskManager {
     targetSummary = '',
     outputDir = '',
   ): void {
+    this.runActiveCleanup();
     this.clearSimTimers();
     this.abortController = new AbortController();
     this.status = 'running';
@@ -162,11 +176,13 @@ export class TaskManager {
     onDownloadedLine?: (line: string) => void,
     targetSummary = '',
     outputDir = '',
+    onCleanup?: () => void,
   ): void {
     if (this.isRunning()) {
       throw new Error('当前已有任务正在运行，请先停止或等待其完成');
     }
     this.reset(taskType, 'x', displayCmd, targetSummary, outputDir);
+    this.activeCleanup = onCleanup;
     if (displayCmd) {
       this.appendLog(`执行命令: ${displayCmd}`, 'cmd');
     }
@@ -175,13 +191,23 @@ export class TaskManager {
     }
 
     const [exe, ...args] = cmd;
-    const proc = spawn(exe, args, {
-      cwd,
-      detached: process.platform !== 'win32',
-      windowsHide: true,
-      env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    let proc: ChildProcess;
+    try {
+      proc = spawn(exe, args, {
+        cwd,
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+        env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (spawnErr) {
+      this.runActiveCleanup();
+      this.exitCode = 1;
+      this.status = 'error';
+      this.appendLog(`进程启动异常: ${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}`, 'error', 'errors');
+      this.persistFinish('error', 1);
+      throw spawnErr;
+    }
     this.process = proc;
 
     const handleChunk = (chunk: Buffer) => {
@@ -206,6 +232,7 @@ export class TaskManager {
     proc.on('close', (code) => {
       const wasStopped = this.status === 'stopped';
       this.process = null;
+      this.runActiveCleanup();
       this.exitCode = code ?? 0;
       if (!wasStopped) {
         this.status = this.exitCode === 0 ? 'completed' : 'error';
@@ -222,6 +249,7 @@ export class TaskManager {
 
     proc.on('error', (err) => {
       this.process = null;
+      this.runActiveCleanup();
       this.exitCode = 1;
       this.status = 'error';
       this.appendLog(`进程启动异常: ${err.message}`, 'error', 'errors');
@@ -352,11 +380,13 @@ export class TaskManager {
       } catch {
         // ignore
       }
+      this.runActiveCleanup();
       this.exitCode = 130;
       this.appendLog('任务已由用户手动停止（已强制结束后台进程树）。', 'warn');
       this.persistFinish('stopped', 130);
       return true;
     }
+    this.runActiveCleanup();
     this.exitCode = 130;
     this.appendLog('任务已由用户手动停止。', 'warn');
     this.persistFinish('stopped', 130);

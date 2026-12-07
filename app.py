@@ -158,6 +158,7 @@ async def api_health():
         "has_token": bool(config.user_settings.get("auth_token", "")),
         "has_grok_api_key": bool(config.get_effective_grok_config().get("any_key_configured")),
         "grok_temperature": config.normalize_grok_temperature(config.user_settings.get("grok_temperature")),
+        "grok_model_params": config.normalize_ai_model_params(config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False),
         "is_windows": sys.platform == "win32",
         "history_count": hist["total"],
         "history_path": hist["path"],
@@ -277,6 +278,11 @@ async def api_get_settings():
     if not isinstance(ai_models, list):
         ai_models = list(config.DEFAULT_AI_MODELS)
     custom_prompt = str(config.user_settings.get("grok_system_prompt") or "").strip()
+    model_params = (
+        grok_cfg.get("model_params")
+        if isinstance(grok_cfg.get("model_params"), dict)
+        else config.normalize_ai_model_params(config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False)
+    )
     return {
         "auth_token": config.user_settings.get("auth_token", ""),
         "proxy": config.user_settings.get("proxy", ""),
@@ -285,6 +291,7 @@ async def api_get_settings():
         "grok_model": grok_cfg["model"],
         "grok_use_proxy": bool(grok_cfg["use_proxy"]),
         "grok_temperature": config.normalize_grok_temperature(grok_cfg.get("temperature")),
+        **model_params,
         "grok_system_prompt": custom_prompt or config.DEFAULT_GROK_SYSTEM_PROMPT,
         "default_grok_system_prompt": config.DEFAULT_GROK_SYSTEM_PROMPT,
         "grok_system_prompt_customized": bool(custom_prompt),
@@ -322,10 +329,11 @@ async def api_save_settings(req: Request):
             if "grok_use_proxy" in body
             else bool(config.user_settings.get("grok_use_proxy", False))
         )
-        grok_temperature = (
-            config.normalize_grok_temperature(body.get("grok_temperature"), strict=True)
-            if "grok_temperature" in body
-            else config.normalize_grok_temperature(config.user_settings.get("grok_temperature"))
+        current_model_params = config.normalize_ai_model_params(
+            config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False
+        )
+        next_model_params = config.normalize_ai_model_params(
+            body if isinstance(body, dict) else {}, current_model_params, strict=True
         )
         grok_system_prompt = (
             config.normalize_grok_system_prompt(body.get("grok_system_prompt"))
@@ -384,10 +392,29 @@ async def api_save_settings(req: Request):
                 legacy_key=grok_api_key,
                 legacy_model=grok_model,
             )
-            if ai_api_groups:
-                ai_api_groups[0]["api_base"] = grok_api_base
-                if ai_api_groups[0].get("keys"):
-                    ai_api_groups[0]["keys"][0]["api_key"] = grok_api_key
+            has_scalar_api_mutation = ("grok_api_base" in body) or ("grok_api_key" in body) or bool(body.get("clear_grok_api_key"))
+            if has_scalar_api_mutation and ai_api_groups:
+                model_low = grok_model.strip().lower()
+                target_group = ai_api_groups[0]
+                target_key = target_group["keys"][0] if target_group.get("keys") else None
+                if model_low:
+                    found = False
+                    for grp in ai_api_groups:
+                        for k_slot in (grp.get("keys") or []):
+                            if any(str(m or "").strip().lower() == model_low for m in (k_slot.get("bound_models") or [])):
+                                target_group = grp
+                                target_key = k_slot
+                                found = True
+                                break
+                        if found:
+                            break
+                if "grok_api_base" in body:
+                    target_group["api_base"] = grok_api_base
+                if target_key is not None and (bool(body.get("clear_grok_api_key")) or ("grok_api_key" in body)):
+                    target_key["api_key"] = grok_api_key
+            p_base, p_key = config._pick_primary_pair(ai_api_groups, grok_model)
+            grok_api_base = p_base or grok_api_base
+            grok_api_key = p_key
             ai_api_keys = config.flatten_ai_api_groups(ai_api_groups)
 
         config.user_settings["auth_token"] = auth_token
@@ -397,7 +424,7 @@ async def api_save_settings(req: Request):
         config.user_settings["grok_api_key"] = grok_api_key
         config.user_settings["grok_model"] = grok_model
         config.user_settings["grok_use_proxy"] = grok_use_proxy
-        config.user_settings["grok_temperature"] = grok_temperature
+        config.user_settings.update(next_model_params)
         config.user_settings["grok_system_prompt"] = grok_system_prompt
         config.user_settings["ai_models"] = ai_models
         config.user_settings["ai_api_groups"] = ai_api_groups
@@ -420,7 +447,7 @@ async def api_save_settings(req: Request):
             "grok_api_base": effective_cfg.get("api_base", grok_api_base),
             "grok_model": grok_model,
             "grok_use_proxy": grok_use_proxy,
-            "grok_temperature": grok_temperature,
+            **next_model_params,
             "grok_system_prompt": grok_system_prompt or config.DEFAULT_GROK_SYSTEM_PROMPT,
             "default_grok_system_prompt": config.DEFAULT_GROK_SYSTEM_PROMPT,
             "grok_system_prompt_customized": bool(grok_system_prompt),
@@ -444,7 +471,35 @@ async def api_save_temperature(req: Request):
         config.user_settings["grok_temperature"] = grok_temperature
         config.save_user_settings(config.user_settings)
         clear_translate_cache()
-        return {"ok": True, "grok_temperature": grok_temperature}
+        return {
+            "ok": True,
+            "grok_temperature": grok_temperature,
+            "model_params": config.normalize_ai_model_params(
+                config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False
+            ),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/settings/model-params")
+async def api_save_model_params(req: Request):
+    body = await req.json()
+    try:
+        current_params = config.normalize_ai_model_params(
+            config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False
+        )
+        next_params = config.normalize_ai_model_params(
+            body if isinstance(body, dict) else {}, current_params, strict=True
+        )
+        config.user_settings.update(next_params)
+        config.save_user_settings(config.user_settings)
+        clear_translate_cache()
+        return {
+            "ok": True,
+            "grok_temperature": next_params["grok_temperature"],
+            "model_params": next_params,
+        }
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -728,7 +783,11 @@ async def api_backup_import(req: Request):
 @app.get("/api/downloads/file")
 async def api_downloads_file(path: str = Query(""), dir: str = Query(""), inline: str = Query("0")):
     target = resolve_safe_download_target(path, dir)
-    safe_inline_exts = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".mov", ".m4v", ".webm", ".txt", ".json"}
+    safe_inline_exts = {
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".jfif", ".bmp", ".heic",
+        ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".ogv",
+        ".txt", ".json",
+    }
     if inline == "1" and target.suffix.lower() in safe_inline_exts:
         return FileResponse(target, headers={"X-Content-Type-Options": "nosniff"})
     return FileResponse(target, filename=target.name, headers={"X-Content-Type-Options": "nosniff"})

@@ -17,6 +17,10 @@ const MEDIA_EXTENSIONS = new Set([
   '.png',
   '.webp',
   '.gif',
+  '.avif',
+  '.jfif',
+  '.bmp',
+  '.heic',
   '.mp4',
   '.mov',
   '.m4v',
@@ -26,6 +30,11 @@ const MEDIA_EXTENSIONS = new Set([
   '.ts',
   '.flv',
   '.wmv',
+  '.3gp',
+  '.ogv',
+  '.gifv',
+  '.m3u8',
+  '.mpd',
 ]);
 
 export interface HistoryEntry {
@@ -44,6 +53,8 @@ export interface HistoryIndex {
   dbPath: string;
   entries: HistoryEntry[];
   stems: Set<string>;
+  xStems: Set<string>;
+  tgStems: Set<string>;
   xPairKeys: Set<string>;
   xTweetIds: Set<string>;
   tgKeys: Set<string>;
@@ -265,11 +276,12 @@ export function loadHistoryIndex(): HistoryIndex {
   const filePath = getHistoryFilePath();
   const dbPath = getDbFilePath();
   const rows = db
-    .prepare('SELECT id, filename, stem, platform_id, x_pair_key, x_tweet_id, tg_key, url, created_at FROM history_records ORDER BY id ASC')
+    .prepare('SELECT id, filename, stem, platform, platform_id, x_pair_key, x_tweet_id, tg_key, url, created_at FROM history_records ORDER BY id ASC')
     .all() as Array<{
     id: number;
     filename: string;
     stem: string;
+    platform: string;
     platform_id: string;
     x_pair_key: string;
     x_tweet_id: string;
@@ -280,6 +292,8 @@ export function loadHistoryIndex(): HistoryIndex {
 
   const entries: HistoryEntry[] = [];
   const stems = new Set<string>();
+  const xStems = new Set<string>();
+  const tgStems = new Set<string>();
   const xPairKeys = new Set<string>();
   const xTweetIds = new Set<string>();
   const tgKeys = new Set<string>();
@@ -296,7 +310,11 @@ export function loadHistoryIndex(): HistoryIndex {
       timestamp: r.created_at,
       raw,
     });
-    if (r.stem) stems.add(r.stem);
+    if (r.stem) {
+      stems.add(r.stem);
+      if (r.platform === 'telegram' || r.platform_id.startsWith('tg:')) tgStems.add(r.stem);
+      else xStems.add(r.stem);
+    }
     if (r.url) urls.add(r.url);
     if (r.tg_key) tgKeys.add(r.tg_key);
     if (r.x_pair_key) xPairKeys.add(r.x_pair_key);
@@ -309,6 +327,8 @@ export function loadHistoryIndex(): HistoryIndex {
     dbPath,
     entries,
     stems,
+    xStems,
+    tgStems,
     xPairKeys,
     xTweetIds,
     tgKeys,
@@ -375,7 +395,9 @@ export function appendHistoryEntry(params: {
     if (hitTg) return false;
   }
   if (parsed.stem) {
-    const hitStem = db.prepare('SELECT 1 FROM history_records WHERE stem = ? LIMIT 1').get(parsed.stem);
+    const hitStem = db
+      .prepare('SELECT 1 FROM history_records WHERE stem = ? AND platform = ? LIMIT 1')
+      .get(parsed.stem, parsed.platform);
     if (hitStem) return false;
   }
 
@@ -823,7 +845,7 @@ export function replaceCustomLexiconEntries(
     updated_at?: string;
   }>,
   mode: 'merge' | 'overwrite' = 'merge',
-): { imported: number; total: number } {
+): { imported: number; total: number; importedCount: number; totalCount: number } {
   const db = getDb();
   const now = formatNowTimestamp();
   let imported = 0;
@@ -874,7 +896,8 @@ export function replaceCustomLexiconEntries(
   }
 
   const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM custom_lexicon').get() as { cnt: number } | undefined;
-  return { imported, total: Number(cntRow?.cnt || 0) };
+  const total = Number(cntRow?.cnt || 0);
+  return { imported, total, importedCount: imported, totalCount: total };
 }
 
 

@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -21,6 +22,12 @@ def tokenize_boolean_query(raw_input: Optional[str]) -> List[Tuple[str, str]]:
             tokens.append(("RPAREN", ")"))
             i += 1
             continue
+        if ch == "-" and i + 1 < n and s[i + 1] not in (" ", "\t", "\n", "\r", ",", "，", ")"):
+            rest = s[i + 1 :]
+            if not re.match(r"^(?:filter:|lang:|from:|to:|min_faves:|min_retweets:|min_replies:|since:|until:)", rest, re.I):
+                tokens.append(("NOT", "-"))
+                i += 1
+                continue
         if ch == '"':
             j = i + 1
             while j < n and s[j] != '"':
@@ -45,6 +52,8 @@ def tokenize_boolean_query(raw_input: Optional[str]) -> List[Tuple[str, str]]:
                 tokens.append(("OR", "OR"))
             elif up == "AND":
                 tokens.append(("AND", "AND"))
+            elif word == "NOT":
+                tokens.append(("NOT", "NOT"))
             else:
                 tokens.append(("TERM", word))
         i = j
@@ -61,12 +70,31 @@ def parse_boolean_query_ast(raw_input: Optional[str], default_logic: str = "and"
     pos = 0
     n = len(tokens)
 
-    def make_group(kind: str, items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    def make_group(kind: str, items: List[Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+        valid = [it for it in items if it]
+        if not valid:
+            return None
+
+        if kind == "or":
+            positives: List[Dict[str, Any]] = []
+            negatives: List[Dict[str, Any]] = []
+            for it in valid:
+                if it.get("type") == "not":
+                    negatives.append(it)
+                elif it.get("type") == "or":
+                    positives.extend(it.get("children") or [])
+                else:
+                    positives.append(it)
+            if negatives and positives:
+                pos_node: Dict[str, Any] = positives[0] if len(positives) == 1 else {"type": "or", "children": positives}
+                return {"type": "and", "children": [pos_node, *negatives]}
+            if negatives and not positives:
+                return negatives[0] if len(negatives) == 1 else {"type": "and", "children": negatives}
+            return positives[0] if len(positives) == 1 else {"type": "or", "children": positives}
+
         flat: List[Dict[str, Any]] = []
-        for it in items:
-            if not it:
-                continue
-            if it["type"] == kind:
+        for it in valid:
+            if it["type"] == "and":
                 flat.extend(it["children"])
             else:
                 flat.append(it)
@@ -84,7 +112,7 @@ def parse_boolean_query_ast(raw_input: Optional[str], default_logic: str = "and"
         return parse_or()
 
     def parse_or() -> Optional[Dict[str, Any]]:
-        items: List[Dict[str, Any]] = []
+        items: List[Optional[Dict[str, Any]]] = []
         first = parse_and()
         if first:
             items.append(first)
@@ -96,7 +124,7 @@ def parse_boolean_query_ast(raw_input: Optional[str], default_logic: str = "and"
         return make_group("or", items)
 
     def parse_and() -> Optional[Dict[str, Any]]:
-        items: List[Dict[str, Any]] = []
+        items: List[Optional[Dict[str, Any]]] = []
         explicit_and = False
         first = parse_primary()
         if first:
@@ -125,6 +153,10 @@ def parse_boolean_query_ast(raw_input: Optional[str], default_logic: str = "and"
         if pos >= n:
             return None
         kind, val = tokens[pos]
+        if kind == "NOT":
+            pos += 1
+            inner = parse_primary()
+            return {"type": "not", "child": inner} if inner else None
         if kind == "LPAREN":
             pos += 1
             inner = parse_expr()
@@ -139,7 +171,7 @@ def parse_boolean_query_ast(raw_input: Optional[str], default_logic: str = "and"
         pos += 1
         return None
 
-    top_parts: List[Dict[str, Any]] = []
+    top_parts: List[Optional[Dict[str, Any]]] = []
     while pos < n:
         if tokens[pos][0] == "RPAREN":
             pos += 1
@@ -159,6 +191,9 @@ def compile_gallery_dl_content_expr(node: Optional[Dict[str, Any]]) -> str:
     if ntype == "term":
         val = str(node.get("value") or "").lower()
         return f"({repr(val)} in (content or '').lower())" if val else ""
+    if ntype == "not":
+        inner = compile_gallery_dl_content_expr(node.get("child"))
+        return f"(not {inner})" if inner else ""
     children = [compile_gallery_dl_content_expr(c) for c in (node.get("children") or [])]
     children = [c for c in children if c]
     if not children:
@@ -175,6 +210,8 @@ def extract_tg_search_queries(node: Optional[Dict[str, Any]], max_queries: int =
 
     def expand(cur: Dict[str, Any]) -> List[List[str]]:
         ctype = cur.get("type")
+        if ctype == "not":
+            return []
         if ctype == "term":
             v = str(cur.get("value") or "").strip()
             return [[v]] if v else []
@@ -184,7 +221,7 @@ def extract_tg_search_queries(node: Optional[Dict[str, Any]], max_queries: int =
             for ch in children:
                 out.extend(expand(ch))
             return out
-        child_groups = [expand(ch) for ch in children]
+        child_groups = [expand(ch) for ch in children if ch.get("type") != "not"]
         child_groups = [cg for cg in child_groups if cg]
         if not child_groups:
             return []
@@ -223,14 +260,15 @@ def eval_boolean_query_ast(text: str, node: Optional[Dict[str, Any]]) -> bool:
     if not node:
         return True
     norm = (text or "").lower()
-    if not norm:
-        return False
 
     def walk(cur: Dict[str, Any]) -> bool:
         ctype = cur.get("type")
         if ctype == "term":
             v = str(cur.get("value") or "").lower()
             return (v in norm) if v else True
+        if ctype == "not":
+            child = cur.get("child")
+            return (not walk(child)) if child else True
         children = cur.get("children") or []
         if not children:
             return True
@@ -243,7 +281,18 @@ def eval_boolean_query_ast(text: str, node: Optional[Dict[str, Any]]) -> bool:
 
 def split_query_terms_preserve_quotes(raw_input: Optional[str]) -> List[str]:
     tokens = tokenize_boolean_query(raw_input)
-    return [val for kind, val in tokens if kind == "TERM" and val]
+    out: List[str] = []
+    skip_next = False
+    for kind, val in tokens:
+        if kind == "NOT":
+            skip_next = True
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        if kind == "TERM" and val:
+            out.append(val)
+    return out
 
 
 def parse_tg_tags(raw_input: Optional[str]) -> List[str]:

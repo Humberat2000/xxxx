@@ -179,11 +179,13 @@ def load_history_index() -> Dict[str, Any]:
     with _db_lock:
         conn = _get_conn()
         rows = conn.execute(
-            "SELECT id, filename, stem, platform_id, x_pair_key, x_tweet_id, tg_key, url, created_at FROM history_records ORDER BY id ASC"
+            "SELECT id, filename, stem, platform, platform_id, x_pair_key, x_tweet_id, tg_key, url, created_at FROM history_records ORDER BY id ASC"
         ).fetchall()
 
     entries: List[Dict[str, Any]] = []
     stems: set = set()
+    x_stems: set = set()
+    tg_stems: set = set()
     x_pair_keys: set = set()
     x_tweet_ids: set = set()
     tg_keys: set = set()
@@ -192,6 +194,7 @@ def load_history_index() -> Dict[str, Any]:
     for idx, r in enumerate(rows):
         fname = r["filename"]
         pid = r["platform_id"]
+        plat = r["platform"]
         url = r["url"]
         ts = r["created_at"]
         raw = f"{fname} | {pid} | {url} | {ts}"
@@ -206,6 +209,10 @@ def load_history_index() -> Dict[str, Any]:
         })
         if r["stem"]:
             stems.add(r["stem"])
+            if plat == "telegram":
+                tg_stems.add(r["stem"])
+            else:
+                x_stems.add(r["stem"])
         if url:
             urls.add(url)
         if r["tg_key"]:
@@ -221,6 +228,8 @@ def load_history_index() -> Dict[str, Any]:
         "db_path": str(DB_PATH),
         "entries": entries,
         "stems": stems,
+        "x_stems": x_stems,
+        "tg_stems": tg_stems,
         "x_pair_keys": x_pair_keys,
         "x_tweet_ids": x_tweet_ids,
         "tg_keys": tg_keys,
@@ -245,7 +254,10 @@ def append_history_entry(filename: str, platform_id: str, url: str = "", timesta
             if hit:
                 return False
         if stem:
-            hit_stem = conn.execute("SELECT 1 FROM history_records WHERE stem = ? LIMIT 1", (stem,)).fetchone()
+            hit_stem = conn.execute(
+                "SELECT 1 FROM history_records WHERE stem = ? AND platform = ? LIMIT 1",
+                (stem, platform),
+            ).fetchone()
             if hit_stem:
                 return False
 
@@ -646,5 +658,11 @@ def replace_custom_lexicon_entries(entries: List[Dict[str, Any]], mode: str = "m
             imported += 1
         conn.commit()
         cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM custom_lexicon").fetchone()
-        return {"imported": imported, "total": int(cnt_row["cnt"]) if cnt_row else 0}
+        total_cnt = int(cnt_row["cnt"]) if cnt_row else 0
+        return {
+            "imported": imported,
+            "total": total_cnt,
+            "importedCount": imported,
+            "totalCount": total_cnt,
+        }
 

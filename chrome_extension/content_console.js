@@ -175,6 +175,7 @@
           type: 'LEXICON_UPDATED',
           entries: Array.isArray(msg.entries) ? msg.entries : [],
           zhWords: Array.isArray(msg.zhWords) ? msg.zhWords : [],
+          categories: Array.isArray(msg.categories) ? msg.categories : [],
           word: msg.word || '',
           displayZh: msg.displayZh || '',
           existed: Boolean(msg.existed),

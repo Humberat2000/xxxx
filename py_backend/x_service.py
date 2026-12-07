@@ -170,7 +170,8 @@ def build_gallery_dl_filter_expr(payload: Dict[str, Any], dedup: Optional[Dict[s
     if payload.get("mode") == "links":
         lkw = str(payload.get("links_keyword") or "").strip()
         if lkw:
-            lkw_ast = parse_boolean_query_ast(lkw, "or" if re.search(r"\bOR\b", lkw, re.I) else "and")
+            use_or = bool(payload.get("links_keyword_or")) if "links_keyword_or" in payload else bool(re.search(r"\bOR\b", lkw, re.I))
+            lkw_ast = parse_boolean_query_ast(lkw, "or" if use_or else "and")
             lkw_expr = compile_gallery_dl_content_expr(lkw_ast)
             if lkw_expr:
                 clauses.append(lkw_expr)
@@ -485,7 +486,7 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
         token_screen_name = ""
         token_status = "未填写 auth_token"
 
-    ok = bool(x_probe["reachable"] or api_probe["reachable"])
+    ok = bool(x_probe["reachable"] and (not grok_base or api_probe["reachable"]))
     api_mode_label = "代理" if api_probe_proxy else "直连"
     api_summary = (
         "未配置翻译 API 地址"
@@ -534,11 +535,11 @@ def start_x_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     use_archive = bool(payload.get("use_archive", True))
     skip_by_name = bool(payload.get("skip_existing_by_name", True))
     no_skip = bool(payload.get("no_skip", False))
-    hist = load_history_index()
-    folder_idx = scan_folder_media_index(resolved_dir) if skip_by_name else {"count": 0, "stems": set(), "x_pair_keys": set(), "x_tweet_ids": set()}
+    hist = load_history_index() if (use_archive and not no_skip) else {"total": 0, "x_pair_keys": set(), "x_tweet_ids": set()}
+    folder_idx = scan_folder_media_index(resolved_dir) if (skip_by_name and not no_skip) else {"count": 0, "stems": set(), "x_pair_keys": set(), "x_tweet_ids": set()}
     merged_pairs: set = set()
     merged_ids: set = set()
-    if (use_archive or skip_by_name) and not no_skip:
+    if use_archive and not no_skip:
         merged_pairs.update(hist["x_pair_keys"])
         merged_ids.update(hist["x_tweet_ids"])
     if skip_by_name and not no_skip:
@@ -551,8 +552,18 @@ def start_x_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
         {"x_pair_keys": merged_pairs, "x_tweet_ids": merged_ids},
     )
     tmp_dir = Path(tempfile.mkdtemp(prefix="gdl-run-"))
+    if os.name != "nt":
+        try:
+            os.chmod(tmp_dir, 0o700)
+        except Exception:
+            pass
     cfg_path = tmp_dir / "runtime_config.json"
     cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    if os.name != "nt":
+        try:
+            os.chmod(cfg_path, 0o600)
+        except Exception:
+            pass
 
     cmd = build_cli_args(bin_path, payload, config.user_settings, urls, str(resolved_dir))
     display_cmd = " ".join(cmd)
@@ -561,12 +572,21 @@ def start_x_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     if "runtime_urls.txt" in cmd:
         urls_path = tmp_dir / "runtime_urls.txt"
         urls_path.write_text("\n".join(urls) + "\n", encoding="utf-8")
+        if os.name != "nt":
+            try:
+                os.chmod(urls_path, 0o600)
+            except Exception:
+                pass
         cmd[cmd.index("runtime_urls.txt")] = str(urls_path)
 
     pre_logs: List[str] = []
-    if (use_archive or skip_by_name) and not no_skip:
-        extra = f"与保存目录已有媒体（{folder_idx['count']} 个）" if skip_by_name else ""
-        pre_logs.append(f"已加载全局去重记录（{hist['total']} 条）{extra}，命中将自动跳过。")
+    if not no_skip and (use_archive or skip_by_name):
+        parts_dedup: List[str] = []
+        if use_archive:
+            parts_dedup.append(f"全局去重记录（{hist['total']} 条）")
+        if skip_by_name:
+            parts_dedup.append(f"保存目录已有媒体（{folder_idx['count']} 个）")
+        pre_logs.append(f"已加载{'与'.join(parts_dedup)}，命中将自动跳过。")
 
     task_type = "simulate" if payload.get("simulate") else "download"
     is_sim = bool(payload.get("simulate"))

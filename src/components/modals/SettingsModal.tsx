@@ -15,8 +15,15 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  countCustomizedExtraModelParams,
+  DEFAULT_AI_MODEL_PARAMS,
+  normalizeAiModelParams,
+  type AiModelParams,
+} from '../../../ai_model_params';
 import { consoleApi, formatApiError } from '../../api/client';
 import type { AiApiGroup, AiApiGroupSavePayload, SettingsData } from '../../types/console';
+import { ModelParamsEditorFields } from '../ModelParamsControl';
 import { TemperatureSlider } from '../TemperatureSlider';
 import { DEFAULT_AI_MODELS, detectModelVendor, KeyModelBindingPicker, ModelCombobox, VendorIcon } from './ModelCombobox';
 
@@ -215,7 +222,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [grokModel, setGrokModel] = useState('');
   const [grokUseProxy, setGrokUseProxy] = useState(false);
-  const [grokTemperature, setGrokTemperature] = useState(0.2);
+  const [modelParams, setModelParams] = useState<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
+  const [showExtraModelParams, setShowExtraModelParams] = useState(false);
   const [grokSystemPrompt, setGrokSystemPrompt] = useState('');
   const [defaultSystemPrompt, setDefaultSystemPrompt] = useState('');
 
@@ -252,11 +260,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setProxy(data.proxy || '');
         setProxyMode(data.proxy_mode === 'manual' ? 'manual' : 'auto');
         setGrokUseProxy(Boolean(data.grok_use_proxy));
-        setGrokTemperature(
-          typeof data.grok_temperature === 'number' && Number.isFinite(data.grok_temperature)
-            ? data.grok_temperature
-            : 0.2,
-        );
+        const loadedParams = normalizeAiModelParams(data, DEFAULT_AI_MODEL_PARAMS, false);
+        setModelParams(loadedParams);
+        setShowExtraModelParams(countCustomizedExtraModelParams(loadedParams) > 0);
         const fallbackPrompt = data.default_grok_system_prompt || data.grok_system_prompt || '';
         setDefaultSystemPrompt(fallbackPrompt);
         setGrokSystemPrompt(data.grok_system_prompt || fallbackPrompt);
@@ -657,7 +663,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         summaryParts.push(`内置词库 ${imp.builtin_lexicon.entriesCount ?? 0} 词`);
       }
       if (imp.custom_lexicon) {
-        summaryParts.push(`自定义词条 ${imp.custom_lexicon.importedCount ?? 0} 条`);
+        const customCnt = imp.custom_lexicon.importedCount ?? imp.custom_lexicon.imported ?? 0;
+        summaryParts.push(`自定义词条 ${customCnt} 条`);
       }
       await loadSettingsIntoForm();
       onBackupImported?.();
@@ -699,15 +706,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         grok_api_base: primaryGroup?.api_base.trim() || '',
         grok_model: grokModel.trim(),
         grok_use_proxy: grokUseProxy,
-        grok_temperature: grokTemperature,
+        ...modelParams,
         grok_system_prompt: grokSystemPrompt.trim(),
         ai_models: aiModels,
         ai_api_groups: groupsPayload,
       });
 
-      if (typeof res.grok_temperature === 'number' && Number.isFinite(res.grok_temperature)) {
-        setGrokTemperature(res.grok_temperature);
-      }
+      setModelParams(normalizeAiModelParams(res, modelParams, false));
 
       if (typeof res.default_grok_system_prompt === 'string') {
         setDefaultSystemPrompt(res.default_grok_system_prompt);
@@ -963,9 +968,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                     <TemperatureSlider
                       id="cfg-grok-temperature"
-                      value={grokTemperature}
-                      onChange={setGrokTemperature}
+                      value={modelParams.grok_temperature}
+                      onChange={(nextTemp) =>
+                        setModelParams((prev) => ({ ...prev, grok_temperature: nextTemp }))
+                      }
                     />
+                  </div>
+
+                  <div className="pt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        id="cfg-toggle-extra-model-params"
+                        type="button"
+                        aria-expanded={showExtraModelParams}
+                        onClick={() => setShowExtraModelParams((v) => !v)}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-stone-300 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
+                      >
+                        {showExtraModelParams ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                        <span>高级推理参数（top_p / 惩罚系数 / 思考深度 / token 上限 / seed）</span>
+                        {countCustomizedExtraModelParams(modelParams) > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#C96442]/12 dark:bg-[#D97757]/18 text-[11px] font-mono text-[#C96442] dark:text-[#D97757]">
+                            已调 {countCustomizedExtraModelParams(modelParams)} 项
+                          </span>
+                        )}
+                      </button>
+
+                      {showExtraModelParams && (
+                        <button
+                          id="cfg-reset-model-params"
+                          type="button"
+                          onClick={() => setModelParams({ ...DEFAULT_AI_MODEL_PARAMS })}
+                          className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>恢复全部默认</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {showExtraModelParams && (
+                      <div className="mt-3 rounded-xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#181715] p-3.5">
+                        <ModelParamsEditorFields
+                          idPrefix="cfg"
+                          value={modelParams}
+                          onChange={(patch) =>
+                            setModelParams((prev) =>
+                              normalizeAiModelParams({ ...prev, ...patch }, prev, false),
+                            )
+                          }
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
 

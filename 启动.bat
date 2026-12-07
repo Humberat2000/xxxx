@@ -47,17 +47,27 @@ if %errorlevel%==0 (
         echo [首次运行] 正在安装前端依赖 ^(npm install^)...
         call npm install
         if not !errorlevel!==0 (
-          echo [错误] npm install 失败，请检查上方报错信息或网络连接。
-          pause
-          exit /b 1
+          echo [重试] 正在尝试兼容模式 ^(npm install --legacy-peer-deps^)...
+          call npm install --legacy-peer-deps
+          if not !errorlevel!==0 (
+            echo [错误] npm install 失败，请检查上方报错信息或网络连接。
+            pause
+            exit /b 1
+          )
         )
       )
+      set "HAD_DIST=0"
+      if exist "%~dp0dist\index.html" set "HAD_DIST=1"
       echo [构建] 检测到前端需要构建或源码已更新，正在执行 npm run build...
       call npm run build
       if not !errorlevel!==0 (
-        echo [错误] 前端构建失败，请检查上方报错信息。
-        pause
-        exit /b 1
+        if "!HAD_DIST!"=="1" (
+          echo [警告] 前端重新构建失败，将沿用现有的 dist\index.html 继续启动服务。
+        ) else (
+          echo [错误] 前端构建失败且缺少 dist\index.html，请检查上方报错信息。
+          pause
+          exit /b 1
+        )
       )
     ) else if not exist "%~dp0dist\index.html" (
       echo [错误] 缺少前端构建目录 dist\index.html，且未检测到 Node.js / npm，无法自动构建。
@@ -105,9 +115,13 @@ if %errorlevel%==0 (
     echo [首次运行] 正在安装 Node.js 依赖 ^(npm install^)...
     call npm install
     if not !errorlevel!==0 (
-      echo [错误] npm install 失败，请检查上方报错信息或网络连接。
-      pause
-      exit /b 1
+      echo [重试] 正在尝试兼容模式 ^(npm install --legacy-peer-deps^)...
+      call npm install --legacy-peer-deps
+      if not !errorlevel!==0 (
+        echo [错误] npm install 失败，请检查上方报错信息或网络连接。
+        pause
+        exit /b 1
+      )
     )
   )
 

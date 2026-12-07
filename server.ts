@@ -22,7 +22,19 @@ import {
   scanFolderMediaIndex,
   upsertCustomLexiconEntry,
 } from './history_ledger.ts';
+import { compileGalleryDlContentExpr, parseBooleanQueryAst } from './boolean_query.ts';
 import {
+  buildChatCompletionsPayload,
+  buildNextCompatiblePayload,
+  DEFAULT_AI_MODEL_PARAMS,
+  normalizeAiModelParams,
+  normalizeGrokTemperature,
+  type AiModelParams,
+  type AiReasoningEffort,
+  type AiResponseFormatMode,
+} from './ai_model_params.ts';
+import {
+  configureTgProxyProvider,
   getTgDialogsCached,
   getTgFoldersCached,
   getTgStatus,
@@ -141,9 +153,7 @@ const DEFAULT_GROK_SYSTEM_PROMPT = `你是一个多语言社交平台内容识�
 示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
 示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}`;
 
-const DEFAULT_GROK_TEMPERATURE = 0.2;
-
-interface UserSettings {
+interface UserSettings extends AiModelParams {
   auth_token: string;
   proxy: string;
   proxy_mode: 'auto' | 'manual';
@@ -151,7 +161,6 @@ interface UserSettings {
   grok_api_key: string;
   grok_model: string;
   grok_use_proxy: boolean;
-  grok_temperature: number;
   grok_system_prompt: string;
   ai_models: string[];
   ai_api_groups: AiApiGroupEntry[];
@@ -175,6 +184,7 @@ interface RunTaskPayload {
   urls?: string[];
   batch_mode?: boolean;
   links_keyword?: string;
+  links_keyword_or?: boolean;
   links_langs?: string[];
   links_media_filter?: string;
   links_exclude_replies?: boolean;
@@ -322,28 +332,6 @@ function normalizeGrokSystemPrompt(rawPrompt: unknown): string {
   return val;
 }
 
-function normalizeGrokTemperature(rawTemp: unknown, strict = false): number {
-  if (
-    rawTemp === undefined ||
-    rawTemp === null ||
-    typeof rawTemp === 'boolean' ||
-    (typeof rawTemp === 'string' && !rawTemp.trim())
-  ) {
-    if (strict) {
-      throw new Error('temperature 参数无效');
-    }
-    return DEFAULT_GROK_TEMPERATURE;
-  }
-  const num = typeof rawTemp === 'number' ? rawTemp : Number(String(rawTemp).trim());
-  if (!Number.isFinite(num)) {
-    if (strict) {
-      throw new Error('temperature 必须是 0.0 ~ 2.0 之间的数字');
-    }
-    return DEFAULT_GROK_TEMPERATURE;
-  }
-  const clamped = Math.min(2, Math.max(0, num));
-  return Math.round(clamped * 100) / 100;
-}
 
 function normalizeAiModels(rawModels: unknown, fallbackToDefault = true): string[] {
   if (!Array.isArray(rawModels)) {
@@ -668,7 +656,7 @@ function loadLocalUserSettings(): UserSettings {
     grok_api_key: '',
     grok_model: '',
     grok_use_proxy: false,
-    grok_temperature: DEFAULT_GROK_TEMPERATURE,
+    ...DEFAULT_AI_MODEL_PARAMS,
     grok_system_prompt: '',
     ai_models: [...DEFAULT_AI_MODELS],
     ai_api_groups: defaultGroups,
@@ -708,6 +696,7 @@ function loadLocalUserSettings(): UserSettings {
       });
       const aiApiKeys = flattenAiApiGroups(aiApiGroups);
       const primary = pickPrimaryPair(aiApiGroups, model);
+      const modelParams = normalizeAiModelParams(parsed, DEFAULT_AI_MODEL_PARAMS, false);
       return {
         auth_token: String(parsed.auth_token || '').trim(),
         proxy: String(parsed.proxy || '').trim(),
@@ -716,7 +705,7 @@ function loadLocalUserSettings(): UserSettings {
         grok_api_key: primary.apiKey || legacyKey,
         grok_model: model,
         grok_use_proxy: Boolean(parsed.grok_use_proxy),
-        grok_temperature: normalizeGrokTemperature(parsed.grok_temperature),
+        ...modelParams,
         grok_system_prompt: systemPrompt,
         ai_models: aiModels,
         ai_api_groups: aiApiGroups,
@@ -766,6 +755,7 @@ function saveLocalUserSettings(next: UserSettings): void {
     const syncedKey = hasStructured
       ? primary.apiKey
       : String(next.grok_api_key || '').trim() || primary.apiKey;
+    const modelParams = normalizeAiModelParams(next, DEFAULT_AI_MODEL_PARAMS, false);
     const payload: UserSettings = {
       auth_token: String(next.auth_token || '').trim(),
       proxy: String(next.proxy || '').trim(),
@@ -774,7 +764,7 @@ function saveLocalUserSettings(next: UserSettings): void {
       grok_api_key: syncedKey,
       grok_model: model,
       grok_use_proxy: Boolean(next.grok_use_proxy),
-      grok_temperature: normalizeGrokTemperature(next.grok_temperature),
+      ...modelParams,
       grok_system_prompt: systemPrompt,
       ai_models: aiModels,
       ai_api_groups: aiApiGroups,
@@ -840,13 +830,15 @@ function getEffectiveGrokConfig(targetModel = '') {
     Boolean(String(userSettings.grok_api_key || '').trim() || envKey);
 
   const systemPrompt = String(userSettings.grok_system_prompt || '').trim() || DEFAULT_GROK_SYSTEM_PROMPT;
+  const modelParams = normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false);
 
   return {
     apiBase,
     apiKey: savedKey,
     model,
     useProxy,
-    temperature: normalizeGrokTemperature(userSettings.grok_temperature),
+    temperature: modelParams.grok_temperature,
+    modelParams,
     systemPrompt,
     groupId: matchedGroup?.id || '',
     groupName: matchedGroup?.name || 'API 组 1',
@@ -1196,158 +1188,6 @@ function resolveEffectiveMediaMode(payload: RunTaskPayload): { imagesOnly: boole
   return { imagesOnly: false, videosOnly: false };
 }
 
-type BooleanQueryNode =
-  | { type: 'term'; value: string }
-  | { type: 'and' | 'or'; children: BooleanQueryNode[] };
-
-function tokenizeBooleanQuery(rawInput: string | undefined): Array<{ kind: 'LPAREN' | 'RPAREN' | 'OR' | 'AND' | 'TERM'; value: string }> {
-  const s = (rawInput || '').trim();
-  if (!s) return [];
-  const tokens: Array<{ kind: 'LPAREN' | 'RPAREN' | 'OR' | 'AND' | 'TERM'; value: string }> = [];
-  let i = 0;
-  const n = s.length;
-  while (i < n) {
-    const ch = s[i];
-    if (/\s/.test(ch) || ch === ',' || ch === '，') {
-      i += 1;
-      continue;
-    }
-    if (ch === '(') {
-      tokens.push({ kind: 'LPAREN', value: '(' });
-      i += 1;
-      continue;
-    }
-    if (ch === ')') {
-      tokens.push({ kind: 'RPAREN', value: ')' });
-      i += 1;
-      continue;
-    }
-    if (ch === '"') {
-      let j = i + 1;
-      while (j < n && s[j] !== '"') j += 1;
-      const val = s.slice(i + 1, j).trim();
-      if (val) tokens.push({ kind: 'TERM', value: val });
-      i = j < n ? j + 1 : n;
-      continue;
-    }
-    let j = i;
-    while (
-      j < n &&
-      !/\s/.test(s[j]) &&
-      s[j] !== ',' &&
-      s[j] !== '，' &&
-      s[j] !== '(' &&
-      s[j] !== ')' &&
-      s[j] !== '"' &&
-      !(j > i && s[j] === '#')
-    ) {
-      j += 1;
-    }
-    const word = s.slice(i, j).trim();
-    if (word) {
-      const up = word.toUpperCase();
-      if (up === 'OR') tokens.push({ kind: 'OR', value: 'OR' });
-      else if (up === 'AND') tokens.push({ kind: 'AND', value: 'AND' });
-      else tokens.push({ kind: 'TERM', value: word });
-    }
-    i = j;
-  }
-  return tokens;
-}
-
-function parseBooleanQueryAst(rawInput: string | undefined, defaultLogic: 'and' | 'or' = 'and'): BooleanQueryNode | null {
-  const tokens = tokenizeBooleanQuery(rawInput);
-  if (!tokens.length) return null;
-  const hasExplicitOr = tokens.some((t) => t.kind === 'OR');
-  const lparenCount = tokens.filter((t) => t.kind === 'LPAREN').length;
-  const implicitOp: 'and' | 'or' = defaultLogic === 'or' && !hasExplicitOr && lparenCount <= 1 ? 'or' : 'and';
-  let pos = 0;
-
-  const makeGroup = (kind: 'and' | 'or', items: Array<BooleanQueryNode | null>): BooleanQueryNode | null => {
-    const flat: BooleanQueryNode[] = [];
-    for (const it of items) {
-      if (!it) continue;
-      if (it.type === kind) flat.push(...it.children);
-      else flat.push(it);
-    }
-    if (!flat.length) return null;
-    if (flat.length === 1) return flat[0];
-    return { type: kind, children: flat };
-  };
-
-  const parsePrimary = (): BooleanQueryNode | null => {
-    if (pos >= tokens.length) return null;
-    const tok = tokens[pos];
-    if (tok.kind === 'LPAREN') {
-      pos += 1;
-      const inner = parseOr();
-      if (pos < tokens.length && tokens[pos].kind === 'RPAREN') pos += 1;
-      return inner;
-    }
-    if (tok.kind === 'TERM') {
-      pos += 1;
-      return { type: 'term', value: tok.value };
-    }
-    if (tok.kind === 'RPAREN') return null;
-    pos += 1;
-    return null;
-  };
-
-  const parseAnd = (): BooleanQueryNode | null => {
-    const items: Array<BooleanQueryNode | null> = [];
-    let explicitAnd = false;
-    items.push(parsePrimary());
-    while (pos < tokens.length) {
-      const k = tokens[pos].kind;
-      if (k === 'OR' || k === 'RPAREN') break;
-      if (k === 'AND') {
-        explicitAnd = true;
-        pos += 1;
-        items.push(parsePrimary());
-        continue;
-      }
-      const nxt = parsePrimary();
-      if (nxt) items.push(nxt);
-      else break;
-    }
-    return makeGroup(explicitAnd ? 'and' : implicitOp, items);
-  };
-
-  const parseOr = (): BooleanQueryNode | null => {
-    const items: Array<BooleanQueryNode | null> = [];
-    items.push(parseAnd());
-    while (pos < tokens.length && tokens[pos].kind === 'OR') {
-      pos += 1;
-      items.push(parseAnd());
-    }
-    return makeGroup('or', items);
-  };
-
-  const top: Array<BooleanQueryNode | null> = [];
-  while (pos < tokens.length) {
-    if (tokens[pos].kind === 'RPAREN') {
-      pos += 1;
-      continue;
-    }
-    const sub = parseOr();
-    if (sub) top.push(sub);
-    else pos += 1;
-  }
-  return makeGroup(implicitOp, top);
-}
-
-function compileGalleryDlContentExpr(node: BooleanQueryNode | null): string {
-  if (!node) return '';
-  if (node.type === 'term') {
-    const v = node.value.toLowerCase();
-    return v ? `(${JSON.stringify(v)} in (content or '').lower())` : '';
-  }
-  const parts = node.children.map((c) => compileGalleryDlContentExpr(c)).filter(Boolean);
-  if (!parts.length) return '';
-  if (parts.length === 1) return parts[0];
-  return `(${parts.join(node.type === 'or' ? ' or ' : ' and ')})`;
-}
-
 function buildGalleryDlFilterExpr(
   payload: RunTaskPayload,
   dedup?: { xPairKeys: Set<string>; xTweetIds: Set<string> },
@@ -1362,7 +1202,15 @@ function buildGalleryDlFilterExpr(
   if (payload.mode === 'links') {
     const lkw = (payload.links_keyword || '').trim();
     if (lkw) {
-      const lkwAst = parseBooleanQueryAst(lkw, /\bOR\b/i.test(lkw) ? 'or' : 'and');
+      const lkwDefaultLogic: 'and' | 'or' =
+        typeof payload.links_keyword_or === 'boolean'
+          ? payload.links_keyword_or
+            ? 'or'
+            : 'and'
+          : /\bOR\b/i.test(lkw)
+            ? 'or'
+            : 'and';
+      const lkwAst = parseBooleanQueryAst(lkw, lkwDefaultLogic);
       const lkwExpr = compileGalleryDlContentExpr(lkwAst);
       if (lkwExpr) {
         clauses.push(lkwExpr);
@@ -1651,6 +1499,7 @@ async function createServer() {
       has_token: Boolean(userSettings.auth_token),
       has_grok_api_key: Boolean(getEffectiveGrokConfig().anyKeyConfigured),
       grok_temperature: normalizeGrokTemperature(userSettings.grok_temperature),
+      grok_model_params: normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
       is_windows: process.platform === 'win32',
       history_count: hist.total,
       history_path: IS_CLOUD_SANDBOX ? 'downloaded_history.txt' : hist.path,
@@ -1987,7 +1836,7 @@ async function createServer() {
       const [xProbe, apiProbe, tokenCheck] = await Promise.all([xProbePromise, apiProbePromise, tokenCheckPromise]);
 
       const tokenStatus = tokenCheck.statusText;
-      const ok = xProbe.reachable || apiProbe.reachable;
+      const ok = xProbe.reachable && (!grokBase || apiProbe.reachable);
       const apiModeLabel = apiProbeProxy ? '代理' : '直连';
       const parts: string[] = [];
       parts.push(
@@ -2034,7 +1883,7 @@ async function createServer() {
       grok_api_base: grokCfg.apiBase,
       grok_model: grokCfg.model,
       grok_use_proxy: grokCfg.useProxy,
-      grok_temperature: grokCfg.temperature,
+      ...grokCfg.modelParams,
       grok_system_prompt: customPrompt || DEFAULT_GROK_SYSTEM_PROMPT,
       default_grok_system_prompt: DEFAULT_GROK_SYSTEM_PROMPT,
       grok_system_prompt_customized: Boolean(customPrompt),
@@ -2069,10 +1918,12 @@ async function createServer() {
       );
       const grokUseProxy =
         req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : Boolean(userSettings.grok_use_proxy);
-      const grokTemperature =
-        req.body && 'grok_temperature' in req.body
-          ? normalizeGrokTemperature(req.body.grok_temperature, true)
-          : normalizeGrokTemperature(userSettings.grok_temperature);
+      const currentModelParams = normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false);
+      const nextModelParams = normalizeAiModelParams(
+        (req.body || {}) as Partial<Record<string, unknown>>,
+        currentModelParams,
+        true,
+      );
       const grokSystemPrompt =
         req.body?.grok_system_prompt !== undefined
           ? normalizeGrokSystemPrompt(req.body.grok_system_prompt)
@@ -2120,6 +1971,9 @@ async function createServer() {
         grokApiBase = primary.apiBase || grokApiBase;
         grokApiKey = primary.apiKey;
       } else {
+        const hasScalarApiEdit =
+          req.body != null &&
+          ('grok_api_base' in req.body || 'grok_api_key' in req.body || 'clear_grok_api_key' in req.body);
         if (req.body?.clear_grok_api_key) {
           grokApiKey = '';
         } else if (typeof req.body?.grok_api_key === 'string' && req.body.grok_api_key.trim()) {
@@ -2133,12 +1987,26 @@ async function createServer() {
           legacyKey: grokApiKey,
           legacyModel: grokModel,
         });
-        if (aiApiGroups[0]) {
-          aiApiGroups[0].api_base = grokApiBase;
-          if (aiApiGroups[0].keys[0]) {
-            aiApiGroups[0].keys[0].api_key = grokApiKey;
+        if (hasScalarApiEdit && aiApiGroups.length > 0) {
+          let targetGroupIdx = aiApiGroups.findIndex((g) =>
+            g.keys.some((k) => k.bound_models.includes(grokModel)),
+          );
+          if (targetGroupIdx === -1) targetGroupIdx = 0;
+          const targetGrp = aiApiGroups[targetGroupIdx];
+          if ('grok_api_base' in req.body) {
+            targetGrp.api_base = grokApiBase;
+          }
+          if ('grok_api_key' in req.body || 'clear_grok_api_key' in req.body) {
+            let targetKeyIdx = targetGrp.keys.findIndex((k) => k.bound_models.includes(grokModel));
+            if (targetKeyIdx === -1) targetKeyIdx = 0;
+            if (targetGrp.keys[targetKeyIdx]) {
+              targetGrp.keys[targetKeyIdx].api_key = grokApiKey;
+            }
           }
         }
+        const primary = pickPrimaryPair(aiApiGroups, grokModel);
+        grokApiBase = primary.apiBase || grokApiBase;
+        grokApiKey = primary.apiKey;
       }
       const aiApiKeys = flattenAiApiGroups(aiApiGroups);
 
@@ -2150,7 +2018,7 @@ async function createServer() {
         grok_api_key: grokApiKey,
         grok_model: grokModel,
         grok_use_proxy: grokUseProxy,
-        grok_temperature: grokTemperature,
+        ...nextModelParams,
         grok_system_prompt: grokSystemPrompt,
         ai_models: aiModels,
         ai_api_groups: aiApiGroups,
@@ -2174,7 +2042,7 @@ async function createServer() {
         grok_api_base: effectiveCfg.apiBase || grokApiBase,
         grok_model: grokModel,
         grok_use_proxy: grokUseProxy,
-        grok_temperature: grokTemperature,
+        ...nextModelParams,
         grok_system_prompt: grokSystemPrompt || DEFAULT_GROK_SYSTEM_PROMPT,
         default_grok_system_prompt: DEFAULT_GROK_SYSTEM_PROMPT,
         grok_system_prompt_customized: Boolean(grokSystemPrompt),
@@ -2201,7 +2069,35 @@ async function createServer() {
       };
       saveLocalUserSettings(userSettings);
       translateCache.clear();
-      res.json({ ok: true, grok_temperature: grokTemperature });
+      res.json({
+        ok: true,
+        grok_temperature: grokTemperature,
+        model_params: normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
+      });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/settings/model-params', (req: Request, res: Response) => {
+    try {
+      const currentParams = normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false);
+      const nextParams = normalizeAiModelParams(
+        (req.body || {}) as Partial<Record<string, unknown>>,
+        currentParams,
+        true,
+      );
+      userSettings = {
+        ...userSettings,
+        ...nextParams,
+      };
+      saveLocalUserSettings(userSettings);
+      translateCache.clear();
+      res.json({
+        ok: true,
+        grok_temperature: nextParams.grok_temperature,
+        model_params: nextParams,
+      });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
     }
@@ -2663,18 +2559,6 @@ async function createServer() {
     return chosen ? `HTTP ${status}: ${chosen}` : `HTTP ${status}`;
   }
 
-  function shouldRetryWithoutResponseFormat(status: number, rawBody: string): boolean {
-    if (status !== 400) return false;
-    const low = (rawBody || '').toLowerCase();
-    return (
-      low.includes('response_format') ||
-      low.includes('json_object') ||
-      low.includes('structured_outputs') ||
-      (low.includes('unsupported') && low.includes('format')) ||
-      (low.includes('not supported') && low.includes('format'))
-    );
-  }
-
   function cleanGrokJsonResults(
     rawContent: string,
     sourceWord: string,
@@ -2769,15 +2653,14 @@ async function createServer() {
     const userPrompt = `源词: ${word} | 源语言: ${sourceLang} | 目标语言: ${targetLangs.join(', ')}`;
 
     const systemPrompt = String(cfg.systemPrompt || '').trim() || GROK_SYSTEM_PROMPT;
-    const basePayload: Record<string, unknown> = {
+    const basePayload = buildChatCompletionsPayload({
       model: cfg.model,
-      temperature: normalizeGrokTemperature(cfg.temperature),
-      response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ],
-    };
+      params: cfg.modelParams,
+    });
     const headers = { Authorization: `Bearer ${cfg.apiKey}` };
 
     const proxyCandidates = cfg.useProxy
@@ -2807,14 +2690,16 @@ async function createServer() {
 
       let resp: { status: number; text: string };
       try {
-        resp = await httpPostJsonWithOptionalProxy(endpoint, headers, basePayload, pxy, GROK_API_TIMEOUT_MS);
-        if (shouldRetryWithoutResponseFormat(resp.status, resp.text)) {
+        let activePayload = basePayload;
+        resp = await httpPostJsonWithOptionalProxy(endpoint, headers, activePayload, pxy, GROK_API_TIMEOUT_MS);
+        for (let retryStep = 0; retryStep < 6; retryStep++) {
+          const compat = buildNextCompatiblePayload(activePayload, resp.status, resp.text);
+          if (!compat) break;
           console.warn(
-            `[Grok API] HTTP 400 不支持 response_format，自动降级重试 (${routeLabel}) endpoint=${endpoint} body=${resp.text}`,
+            `[Grok API] HTTP ${resp.status} 不支持参数 [${compat.droppedKeys.join(', ')}]，自动降级重试 (${routeLabel}) endpoint=${endpoint}`,
           );
-          const fallbackPayload = { ...basePayload };
-          delete fallbackPayload.response_format;
-          resp = await httpPostJsonWithOptionalProxy(endpoint, headers, fallbackPayload, pxy, GROK_API_TIMEOUT_MS);
+          activePayload = compat.nextPayload;
+          resp = await httpPostJsonWithOptionalProxy(endpoint, headers, activePayload, pxy, GROK_API_TIMEOUT_MS);
         }
       } catch (err) {
         if (isTimeoutOrAbortError(err)) {
@@ -2960,8 +2845,13 @@ async function createServer() {
         filteredTargets.push(code);
       }
     }
+    const distinctSourceLangs = new Set(parsedTerms.map((t) => t.source_lang));
     const targets: TranslateLangCode[] =
-      filteredTargets.length > 0 ? filteredTargets : TRANSLATE_LANG_ORDER.filter((l) => l !== primarySourceLang);
+      filteredTargets.length > 0
+        ? filteredTargets
+        : distinctSourceLangs.size > 1
+          ? [...TRANSLATE_LANG_ORDER]
+          : TRANSLATE_LANG_ORDER.filter((l) => l !== primarySourceLang);
 
     const dedupeTerms = (items: string[]) => {
       const seen = new Set<string>();
@@ -3807,11 +3697,14 @@ async function createServer() {
 
     const useArchive = payload.use_archive ?? true;
     const skipByName = payload.skip_existing_by_name ?? true;
-    const hist = loadHistoryIndex();
-    const folderIdx = skipByName ? scanFolderMediaIndex(resolvedDir) : { count: 0, stems: new Set<string>(), xPairKeys: new Set<string>(), xTweetIds: new Set<string>() };
+    const hist = useArchive && !payload.no_skip ? loadHistoryIndex() : null;
+    const folderIdx =
+      skipByName && !payload.no_skip
+        ? scanFolderMediaIndex(resolvedDir)
+        : { count: 0, stems: new Set<string>(), xPairKeys: new Set<string>(), xTweetIds: new Set<string>() };
     const mergedXPairKeys = new Set<string>();
     const mergedXTweetIds = new Set<string>();
-    if ((useArchive || skipByName) && !payload.no_skip) {
+    if (hist) {
       hist.xPairKeys.forEach((k) => mergedXPairKeys.add(k));
       hist.xTweetIds.forEach((k) => mergedXTweetIds.add(k));
     }
@@ -3830,39 +3723,60 @@ async function createServer() {
     const displayCmd = cmd.join(' ');
     const taskType = payload.simulate ? 'simulate' : 'download';
     const preLogs: string[] = [];
-    if (useArchive || skipByName) {
-      preLogs.push(
-        `已加载全局去重文本（${hist.total} 条记录）${skipByName ? `与保存目录已有媒体（${folderIdx.count} 个）` : ''}，命中将自动跳过。`,
-      );
+    if (!payload.no_skip && (useArchive || skipByName)) {
+      const notes: string[] = [];
+      if (hist) notes.push(`全局去重文本（${hist.total} 条记录）`);
+      if (skipByName) notes.push(`保存目录已有媒体（${folderIdx.count} 个）`);
+      if (notes.length > 0) {
+        preLogs.push(`已加载${notes.join('与')}，命中将自动跳过。`);
+      }
     }
 
     try {
       if (bin) {
         fs.mkdirSync(resolvedDir, { recursive: true });
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdl-run-'));
-        const cfgPath = path.join(tmpDir, 'runtime_config.json');
-        fs.writeFileSync(cfgPath, JSON.stringify(configData, null, 2), 'utf-8');
-        const realCmd = buildCliPreview(bin, payload, userSettings, urls, resolvedDir);
-        const cfgIdx = realCmd.indexOf('runtime_config.json');
-        if (cfgIdx !== -1) realCmd[cfgIdx] = cfgPath;
-        if (payload.batch_mode || urls.length > 1) {
-          const urlsPath = path.join(tmpDir, 'runtime_urls.txt');
-          fs.writeFileSync(urlsPath, `${urls.join('\n')}\n`, 'utf-8');
-          const urlIdx = realCmd.indexOf('runtime_urls.txt');
-          if (urlIdx !== -1) realCmd[urlIdx] = urlsPath;
+        try {
+          if (process.platform !== 'win32') fs.chmodSync(tmpDir, 0o700);
+          const cfgPath = path.join(tmpDir, 'runtime_config.json');
+          fs.writeFileSync(cfgPath, JSON.stringify(configData, null, 2), { encoding: 'utf-8', mode: 0o600 });
+          const realCmd = buildCliPreview(bin, payload, userSettings, urls, resolvedDir);
+          const cfgIdx = realCmd.indexOf('runtime_config.json');
+          if (cfgIdx !== -1) realCmd[cfgIdx] = cfgPath;
+          if (payload.batch_mode || urls.length > 1) {
+            const urlsPath = path.join(tmpDir, 'runtime_urls.txt');
+            fs.writeFileSync(urlsPath, `${urls.join('\n')}\n`, { encoding: 'utf-8', mode: 0o600 });
+            const urlIdx = realCmd.indexOf('runtime_urls.txt');
+            if (urlIdx !== -1) realCmd[urlIdx] = urlsPath;
+          }
+          const targetSummary = urls.length === 1 ? urls[0] : `${urls[0]} (+${urls.length - 1})`;
+          const cleanupTmpDir = () => {
+            try {
+              fs.rmSync(tmpDir, { recursive: true, force: true });
+            } catch {
+              // ignore temp cleanup failure
+            }
+          };
+          taskManager.startRealProcess(
+            realCmd,
+            taskType,
+            Boolean(payload.simulate),
+            displayCmd,
+            preLogs,
+            process.cwd(),
+            !payload.simulate && useArchive ? (line) => { recordXDownloadLine(line); } : undefined,
+            targetSummary,
+            resolvedDir,
+            cleanupTmpDir,
+          );
+        } catch (runErr) {
+          try {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          } catch {
+            // ignore temp cleanup failure
+          }
+          throw runErr;
         }
-        const targetSummary = urls.length === 1 ? urls[0] : `${urls[0]} (+${urls.length - 1})`;
-        taskManager.startRealProcess(
-          realCmd,
-          taskType,
-          Boolean(payload.simulate),
-          displayCmd,
-          preLogs,
-          process.cwd(),
-          !payload.simulate && useArchive ? (line) => { recordXDownloadLine(line); } : undefined,
-          targetSummary,
-          resolvedDir,
-        );
       } else {
         const targetSummary = urls.length === 1 ? urls[0] : `${urls[0]} (+${urls.length - 1})`;
         const steps = buildSimulatedSteps(payload, urls, displayDir, configData, userSettings);
@@ -4181,7 +4095,7 @@ async function createServer() {
         grok_api_key: includeSecrets ? String(userSettings.grok_api_key || '').trim() : '',
         grok_model: String(userSettings.grok_model || '').trim(),
         grok_use_proxy: Boolean(userSettings.grok_use_proxy),
-        grok_temperature: normalizeGrokTemperature(userSettings.grok_temperature),
+        ...normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
         grok_system_prompt: String(userSettings.grok_system_prompt || '').trim(),
         ai_models: Array.isArray(userSettings.ai_models) ? [...userSettings.ai_models] : [...DEFAULT_AI_MODELS],
         ai_api_groups: groups,
@@ -4233,10 +4147,11 @@ async function createServer() {
           String('grok_model' in rs ? rs.grok_model : userSettings.grok_model),
         );
         const grokUseProxy = 'grok_use_proxy' in rs ? Boolean(rs.grok_use_proxy) : userSettings.grok_use_proxy;
-        const grokTemperature =
-          'grok_temperature' in rs
-            ? normalizeGrokTemperature(rs.grok_temperature)
-            : normalizeGrokTemperature(userSettings.grok_temperature);
+        const importedModelParams = normalizeAiModelParams(
+          rs as Partial<Record<string, unknown>>,
+          normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
+          false,
+        );
         const grokSystemPrompt =
           'grok_system_prompt' in rs
             ? normalizeGrokSystemPrompt(rs.grok_system_prompt)
@@ -4291,7 +4206,7 @@ async function createServer() {
           grok_api_key: primary.apiKey || importedLegacyKey,
           grok_model: grokModel,
           grok_use_proxy: grokUseProxy,
-          grok_temperature: grokTemperature,
+          ...importedModelParams,
           grok_system_prompt: grokSystemPrompt,
           ai_models: aiModels,
           ai_api_groups: aiApiGroups,
@@ -4432,7 +4347,11 @@ async function createServer() {
       }
       res.setHeader('X-Content-Type-Options', 'nosniff');
       const ext = path.extname(fullPath).toLowerCase();
-      const safeInlineExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.mov', '.m4v', '.webm', '.txt', '.json']);
+      const safeInlineExts = new Set([
+        '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.jfif', '.bmp', '.heic',
+        '.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi', '.3gp', '.ogv',
+        '.txt', '.json',
+      ]);
       if (inline && safeInlineExts.has(ext)) {
         res.sendFile(fullPath);
         return;
@@ -4486,7 +4405,12 @@ async function createServer() {
     });
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const distIndexPath = path.resolve(__dirname, 'dist', 'index.html');
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.npm_lifecycle_event === 'start' && fs.existsSync(distIndexPath));
+
+  if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -4517,6 +4441,7 @@ async function createServer() {
     });
   }
 
+  configureTgProxyProvider(() => userSettings.proxy);
   autoSyncSystemProxy({ forceProbe: true });
   await restoreTgSessionFromDisk();
   app.listen(PORT, HOST, () => {

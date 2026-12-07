@@ -261,7 +261,7 @@ function formatNowTime() {
   return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
 }
 
-var AUTO_NAV_COOLDOWN_MS = 1400;
+var AUTO_NAV_COOLDOWN_MS = 2000;
 var xNavState = {
   tabId: null,
   lastUrl: '',
@@ -589,11 +589,14 @@ async function executeXSyncOnExistingTab(tab, targetUrl, query, searchTab, sameW
       };
     }
 
-    if (inPageRes && inPageRes.blocked && autoTriggered) {
+    if (autoTriggered) {
       return {
         ok: false,
-        blocked: true,
-        error: '右侧 X 需要登录或完成验证，已暂停自动同步（未刷新页面）',
+        blocked: Boolean(inPageRes && inPageRes.blocked),
+        error:
+          inPageRes && inPageRes.blocked
+            ? '右侧 X 需要登录或完成验证，已暂停自动同步（未刷新页面）'
+            : '未定位到右侧 X 搜索框，已跳过整页刷新以免触发风控（可手动点「在 X 打开」）',
       };
     }
   }

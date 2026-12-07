@@ -22,7 +22,7 @@ import type {
   BuiltinLexiconUpdatePayload,
   TranslateLangCode,
 } from '../types/console';
-import { isWordInQuery, toggleKeywordInQuery, TRANSLATE_LANG_LABEL } from '../utils/xQuery';
+import { isWordInQuery, toggleKeywordInQueryWithMeta, TRANSLATE_LANG_LABEL } from '../utils/xQuery';
 import { SelectField } from './SelectField';
 
 type LexiconSortBy = 'default' | 'name' | 'clicks';
@@ -95,6 +95,7 @@ function parseSynonymInput(raw: string): string[] {
 
 interface WordItem {
   word: string;
+  aliases: string[];
   orderIndex: number;
   category: string;
   clicks: number;
@@ -172,6 +173,20 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
   const draggingCategoryRef = useRef<string | null>(null);
   const dragRafRef = useRef<number | null>(null);
 
+  const clearAllDragState = React.useCallback(() => {
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    draggingWordRef.current = null;
+    draggingCategoryRef.current = null;
+    setDraggingWord(null);
+    setDragOverWord(null);
+    setDragOverCategory(null);
+    setDraggingCategory(null);
+    setDragOverCatTarget(null);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (dragRafRef.current !== null) {
@@ -179,6 +194,46 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!open || editMode || deleteMode) {
+      clearAllDragState();
+    }
+  }, [open, editMode, deleteMode, clearAllDragState]);
+
+  const hasActiveDragState = Boolean(
+    draggingWord || dragOverWord || dragOverCategory || draggingCategory || dragOverCatTarget,
+  );
+
+  useEffect(() => {
+    if (!hasActiveDragState) return;
+    const handleClear = () => clearAllDragState();
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        clearAllDragState();
+      }
+    };
+    const handleMouseMove = (ev: MouseEvent) => {
+      // Outside an active native drag (when mouse buttons are released), clear any leftover hover ring
+      if (ev.buttons === 0) {
+        clearAllDragState();
+      }
+    };
+    window.addEventListener('dragend', handleClear, true);
+    window.addEventListener('drop', handleClear, true);
+    window.addEventListener('blur', handleClear);
+    window.addEventListener('pointerdown', handleClear, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    return () => {
+      window.removeEventListener('dragend', handleClear, true);
+      window.removeEventListener('drop', handleClear, true);
+      window.removeEventListener('blur', handleClear);
+      window.removeEventListener('pointerdown', handleClear, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('mousemove', handleMouseMove);
+    };
+  }, [hasActiveDragState, clearAllDragState]);
 
   // Persist sorting/grouping prefs
   useEffect(() => {
@@ -351,16 +406,48 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
     }
   }, [activeCategory, categories]);
 
-  // Default new word category intelligently
+  // Default new word category when active filter changes or current category is removed
   useEffect(() => {
     if (activeCategory !== 'all' && categories.includes(activeCategory)) {
       setAddCategory(activeCategory);
-    } else if (!addCategory || !categories.includes(addCategory)) {
-      setAddCategory(categories[0] || '未分类');
+    } else {
+      setAddCategory((prev) => (prev && categories.includes(prev) ? prev : categories[0] || '未分类'));
     }
-  }, [activeCategory, categories, addCategory]);
+  }, [activeCategory, categories]);
 
   const allItems = useMemo<WordItem[]>(() => {
+    if (entries.length > 0) {
+      const seenPrimary = new Set<string>();
+      const out: WordItem[] = [];
+      entries.forEach((entry, entryIndex) => {
+        const zhList = (entry.zh || []).map((z) => String(z || '').trim()).filter(Boolean);
+        const fallbackList = [
+          ...zhList,
+          ...(entry.en || []).map((x) => String(x || '').trim()).filter(Boolean),
+          ...(entry.ja || []).map((x) => String(x || '').trim()).filter(Boolean),
+          ...(entry.ko || []).map((x) => String(x || '').trim()).filter(Boolean),
+        ];
+        const primary = zhList[0] || fallbackList[0] || '';
+        if (!primary) return;
+        const k = primary.toLowerCase();
+        if (seenPrimary.has(k)) return;
+        seenPrimary.add(k);
+        const category = String(entry.category || '').trim() || '未分类';
+        const clicks = typeof entry.clicks === 'number' && Number.isFinite(entry.clicks) ? entry.clicks : 0;
+        const aliases = zhList.length > 0 ? zhList : [primary];
+        out.push({
+          word: primary,
+          aliases,
+          orderIndex: out.length,
+          category,
+          clicks,
+          entry,
+          entryIndex,
+        });
+      });
+      return out;
+    }
+
     return words.map((word, orderIndex) => {
       const info = entryInfoByZh.get(word.toLowerCase());
       const entry = info?.entry;
@@ -368,6 +455,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
       const clicks = typeof entry?.clicks === 'number' && Number.isFinite(entry.clicks) ? entry.clicks : 0;
       return {
         word,
+        aliases: [word],
         orderIndex,
         category,
         clicks,
@@ -375,7 +463,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
         entryIndex: info?.index ?? -1,
       };
     });
-  }, [words, entryInfoByZh]);
+  }, [entries, words, entryInfoByZh]);
 
   const sortedItems = useMemo(() => {
     const sorted = [...allItems];
@@ -623,22 +711,20 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
     }
   };
 
+  const getWordCategory = (word: string | null | undefined): string => {
+    if (!word) return '';
+    const norm = word.trim().toLowerCase();
+    return allItems.find((it) => it.word.toLowerCase() === norm)?.category || '';
+  };
+
   const handleDropToCategory = async (e: React.DragEvent, targetCategory: string) => {
     e.preventDefault();
     e.stopPropagation();
     const word =
       draggingWordRef.current ||
       draggingWord ||
-      e.dataTransfer.getData('application/x-lexicon-word') ||
-      e.dataTransfer.getData('text/plain');
-    if (dragRafRef.current !== null) {
-      window.cancelAnimationFrame(dragRafRef.current);
-      dragRafRef.current = null;
-    }
-    draggingWordRef.current = null;
-    setDragOverWord(null);
-    setDragOverCategory(null);
-    setDraggingWord(null);
+      e.dataTransfer.getData('application/x-lexicon-word');
+    clearAllDragState();
     if (!word || !onMoveWord) return;
     const item = allItems.find((it) => it.word.toLowerCase() === word.toLowerCase());
     if (item && item.category === targetCategory) return;
@@ -661,14 +747,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
     targetWord: string,
     targetCategory?: string,
   ) => {
-    if (dragRafRef.current !== null) {
-      window.cancelAnimationFrame(dragRafRef.current);
-      dragRafRef.current = null;
-    }
-    draggingWordRef.current = null;
-    setDraggingWord(null);
-    setDragOverWord(null);
-    setDragOverCategory(null);
+    clearAllDragState();
     if (!onReorderWord || !sourceWord || sourceWord.toLowerCase() === targetWord.toLowerCase()) {
       return;
     }
@@ -686,13 +765,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
   };
 
   const handleReorderCategoryDrop = async (sourceCategory: string, targetCategory: string) => {
-    if (dragRafRef.current !== null) {
-      window.cancelAnimationFrame(dragRafRef.current);
-      dragRafRef.current = null;
-    }
-    draggingCategoryRef.current = null;
-    setDraggingCategory(null);
-    setDragOverCatTarget(null);
+    clearAllDragState();
     if (!onReorderCategories || !sourceCategory || sourceCategory === targetCategory) return;
     const fromIdx = categories.indexOf(sourceCategory);
     const toIdx = categories.indexOf(targetCategory);
@@ -713,8 +786,9 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
   const canReorderCategories = Boolean(onReorderCategories && categories.length > 1);
 
   const renderTag = (item: WordItem) => {
-    const { word, clicks, entry, category } = item;
-    const active = isWordInQuery(currentQuery, word);
+    const { word, aliases, clicks, entry, category } = item;
+    const matchedAlias = aliases.find((a) => isWordInQuery(currentQuery, a)) || '';
+    const active = Boolean(matchedAlias);
     const wordLower = word.toLowerCase();
     const isDuplicateHighlight = Boolean(
       duplicateMatch &&
@@ -792,13 +866,20 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
     const isWordDropOver = dragOverWord === word;
     const canDrag = Boolean(onMoveWord || onReorderWord);
     const triggerTagToggle = () => {
-      onRecordClick?.(word);
-      onUpdateQuery(
-        toggleKeywordInQuery(currentQuery, word, useOr, {
+      const targetToken = matchedAlias || word;
+      const { nextQuery, action } = toggleKeywordInQueryWithMeta(
+        currentQuery,
+        targetToken,
+        useOr,
+        {
           withHash,
           wrapOrParens,
-        }),
+        },
       );
+      if (!active && action === 'added') {
+        onRecordClick?.(word);
+      }
+      onUpdateQuery(nextQuery);
     };
 
     return (
@@ -827,14 +908,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           });
         }}
         onDragEnd={() => {
-          if (dragRafRef.current !== null) {
-            window.cancelAnimationFrame(dragRafRef.current);
-            dragRafRef.current = null;
-          }
-          draggingWordRef.current = null;
-          setDraggingWord(null);
-          setDragOverWord(null);
-          setDragOverCategory(null);
+          clearAllDragState();
         }}
         onDragOver={(e) => {
           const activeCat = draggingCategoryRef.current || draggingCategory;
@@ -861,13 +935,18 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
             draggingCategoryRef.current ||
             draggingCategory ||
             e.dataTransfer.getData('application/x-lexicon-category');
-          if (srcCat) return;
+          if (srcCat) {
+            clearAllDragState();
+            return;
+          }
           const srcWord =
             draggingWordRef.current ||
             draggingWord ||
-            e.dataTransfer.getData('application/x-lexicon-word') ||
-            e.dataTransfer.getData('text/plain');
-          if (!srcWord || !onReorderWord) return;
+            e.dataTransfer.getData('application/x-lexicon-word');
+          if (!srcWord || !onReorderWord) {
+            clearAllDragState();
+            return;
+          }
           e.preventDefault();
           e.stopPropagation();
           void handleReorderWordDrop(srcWord, word, item.category);
@@ -928,7 +1007,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
         <div className="flex items-baseline gap-2.5">
           <span className="text-[13px] font-semibold text-stone-900 dark:text-stone-100">词库</span>
           <span className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
-            共 {words.length} 词 · {categories.length} 类
+            共 {allItems.length} 词 · {categories.length} 类
           </span>
         </div>
 
@@ -1122,13 +1201,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
                 });
               }}
               onDragEnd={() => {
-                if (dragRafRef.current !== null) {
-                  window.cancelAnimationFrame(dragRafRef.current);
-                  dragRafRef.current = null;
-                }
-                draggingCategoryRef.current = null;
-                setDraggingCategory(null);
-                setDragOverCatTarget(null);
+                clearAllDragState();
               }}
               onDragOver={(e) => {
                 const activeCat = draggingCategoryRef.current || draggingCategory;
@@ -1147,16 +1220,17 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
                 }
                 const hasWordType =
                   Boolean(activeWord) ||
-                  e.dataTransfer.types.includes('application/x-lexicon-word') ||
-                  e.dataTransfer.types.includes('text/plain');
-                if (!hasWordType || !onMoveWord) return;
+                  e.dataTransfer.types.includes('application/x-lexicon-word');
+                if (!hasWordType || !onMoveWord || getWordCategory(activeWord) === cat) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'move';
                 if (dragOverCategory !== `tab:${cat}`) {
                   setDragOverCategory(`tab:${cat}`);
                 }
               }}
-              onDragLeave={() => {
+              onDragLeave={(e) => {
+                const related = e.relatedTarget as Node | null;
+                if (related && e.currentTarget.contains(related)) return;
                 if (dragOverCategory === `tab:${cat}`) setDragOverCategory(null);
                 if (dragOverCatTarget === `tab:${cat}`) setDragOverCatTarget(null);
               }}
@@ -1496,9 +1570,8 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
                   }
                   const hasWordType =
                     Boolean(activeWord) ||
-                    e.dataTransfer.types.includes('application/x-lexicon-word') ||
-                    e.dataTransfer.types.includes('text/plain');
-                  if (!hasWordType || !onMoveWord) return;
+                    e.dataTransfer.types.includes('application/x-lexicon-word');
+                  if (!hasWordType || !onMoveWord || getWordCategory(activeWord) === sec.category) return;
                   e.preventDefault();
                   e.dataTransfer.dropEffect = 'move';
                   if (dragOverCategory !== `sec:${sec.category}`) {
@@ -1552,13 +1625,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
                       });
                     }}
                     onDragEnd={() => {
-                      if (dragRafRef.current !== null) {
-                        window.cancelAnimationFrame(dragRafRef.current);
-                        dragRafRef.current = null;
-                      }
-                      draggingCategoryRef.current = null;
-                      setDraggingCategory(null);
-                      setDragOverCatTarget(null);
+                      clearAllDragState();
                     }}
                     className={`flex items-center gap-1.5 ${
                       canReorderSection

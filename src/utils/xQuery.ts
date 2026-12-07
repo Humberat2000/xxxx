@@ -103,7 +103,7 @@ export function splitKeywordTokens(raw: string): string[] {
   const trimmed = normalizeAdjacentHashtags((raw || '').trim());
   if (!trimmed) return [];
   const tokens: string[] = [];
-  const re = /"[^"]*"|[^\s()]+/g;
+  const re = /-?"[^"]*"|[^\s()]+/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(trimmed)) !== null) {
     const tok = m[0].trim();
@@ -119,13 +119,22 @@ export function isSearchOperatorToken(tok: string): boolean {
   return /^(?:-?filter:|lang:|from:|to:|min_faves:|min_retweets:|min_replies:|since:|until:)/i.test(tok || '');
 }
 
+export function isNegatedKeywordToken(tok: string): boolean {
+  const s = String(tok || '').trim();
+  return s.startsWith('-') && s.length > 1 && !isSearchOperatorToken(s);
+}
+
 export function formatKeywordsAndOperators(terms: string[], ops: string[], useOr: boolean): string {
-  let termExpr = '';
-  if (terms.length === 1) {
-    termExpr = terms[0];
-  } else if (terms.length > 1) {
-    termExpr = useOr ? `(${terms.join(' OR ')})` : terms.join(' ');
+  const positives = terms.filter((t) => !isNegatedKeywordToken(t));
+  const negatives = terms.filter((t) => isNegatedKeywordToken(t));
+
+  let posExpr = '';
+  if (positives.length === 1) {
+    posExpr = positives[0];
+  } else if (positives.length > 1) {
+    posExpr = useOr ? `(${positives.join(' OR ')})` : positives.join(' ');
   }
+  const termExpr = [posExpr, ...negatives].filter(Boolean).join(' ');
   if (!ops.length) return termExpr;
   return termExpr ? `${termExpr} ${ops.join(' ')}` : ops.join(' ');
 }
@@ -136,12 +145,19 @@ export function hasNestedBooleanGroups(raw: string): boolean {
   let depth = 0;
   let maxDepth = 0;
   let groupCount = 0;
+  let inQuotes = false;
   for (let i = 0; i < s.length; i++) {
-    if (s[i] === '(') {
+    const ch = s[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (inQuotes) continue;
+    if (ch === '(') {
       depth += 1;
       groupCount += 1;
       if (depth > maxDepth) maxDepth = depth;
-    } else if (s[i] === ')') {
+    } else if (ch === ')') {
       depth = Math.max(0, depth - 1);
     }
   }
@@ -153,7 +169,8 @@ export function reformatKeywordTokensByOrMode(rawValue: string, useOr: boolean):
   const allTokens = splitKeywordTokens(rawValue);
   const terms = allTokens.filter((t) => !isSearchOperatorToken(t));
   const ops = allTokens.filter((t) => isSearchOperatorToken(t));
-  if (terms.length <= 1) return null;
+  const positives = terms.filter((t) => !isNegatedKeywordToken(t));
+  if (positives.length <= 1) return null;
   return formatKeywordsAndOperators(terms, ops, useOr);
 }
 
@@ -194,10 +211,80 @@ export function normalizeTokenKey(tok: string): string {
 
 export function isWordInQuery(query: string, word: string): boolean {
   const target = normalizeTokenKey(word);
-  if (!target) return false;
-  return splitKeywordTokens(query).some(
-    (t) => !isSearchOperatorToken(t) && normalizeTokenKey(t) === target,
-  );
+  const hashTarget = normalizeTokenKey(formatTokenClient(word, true));
+  if (!target && !hashTarget) return false;
+  return splitKeywordTokens(query).some((t) => {
+    if (isSearchOperatorToken(t)) return false;
+    const k = normalizeTokenKey(t);
+    return k === target || (Boolean(hashTarget) && k === hashTarget);
+  });
+}
+
+export interface ToggleKeywordResult {
+  nextQuery: string;
+  action: 'added' | 'removed' | 'unchanged';
+}
+
+export function toggleKeywordInQueryWithMeta(
+  currentQuery: string,
+  rawWord: string,
+  useOr: boolean,
+  options?: { withHash?: boolean; wrapOrParens?: boolean },
+): ToggleKeywordResult {
+  const cleanWord = String(rawWord || '').trim().replace(/^#+/, '').trim();
+  if (!cleanWord) return { nextQuery: currentQuery, action: 'unchanged' };
+  const withHash = Boolean(options?.withHash);
+  const wrapOrParens = options?.wrapOrParens !== false;
+  const formattedTok = withHash
+    ? formatTokenClient(cleanWord, true) || `#${cleanWord.replace(/\s+/g, '')}`
+    : /\s+/.test(cleanWord)
+      ? `"${cleanWord}"`
+      : cleanWord;
+  const targetKey = normalizeTokenKey(formattedTok);
+  const rawKey = normalizeTokenKey(cleanWord);
+  const hashKey = normalizeTokenKey(formatTokenClient(cleanWord, true));
+
+  if (!hasNestedBooleanGroups(currentQuery)) {
+    const allTokens = splitKeywordTokens(currentQuery);
+    const terms = allTokens.filter((t) => !isSearchOperatorToken(t));
+    const ops = allTokens.filter((t) => isSearchOperatorToken(t));
+    const matchesTarget = (t: string) => {
+      const k = normalizeTokenKey(t);
+      return k === targetKey || k === rawKey || (Boolean(hashKey) && k === hashKey);
+    };
+    const exists = terms.some(matchesTarget);
+    const nextTerms = exists
+      ? terms.filter((t) => !matchesTarget(t))
+      : [...terms, formattedTok];
+    const action = exists ? 'removed' : 'added';
+
+    if (wrapOrParens) {
+      return {
+        nextQuery: formatKeywordsAndOperators(nextTerms, ops, useOr),
+        action,
+      };
+    }
+    const positives = nextTerms.filter((t) => !isNegatedKeywordToken(t));
+    const negatives = nextTerms.filter((t) => isNegatedKeywordToken(t));
+    const posExpr =
+      positives.length === 0
+        ? ''
+        : positives.length === 1
+          ? positives[0]
+          : useOr
+            ? positives.join(' OR ')
+            : positives.join(' ');
+    const termExpr = [posExpr, ...negatives].filter(Boolean).join(' ');
+    if (!ops.length) return { nextQuery: termExpr, action };
+    return {
+      nextQuery: termExpr ? `${termExpr} ${ops.join(' ')}` : ops.join(' '),
+      action,
+    };
+  }
+
+  const trimmed = currentQuery.trim();
+  if (!trimmed) return { nextQuery: formattedTok, action: 'added' };
+  return { nextQuery: `${trimmed} ${formattedTok}`, action: 'added' };
 }
 
 export function toggleKeywordInQuery(
@@ -206,44 +293,7 @@ export function toggleKeywordInQuery(
   useOr: boolean,
   options?: { withHash?: boolean; wrapOrParens?: boolean },
 ): string {
-  const cleanWord = String(rawWord || '').trim().replace(/^#+/, '').trim();
-  if (!cleanWord) return currentQuery;
-  const withHash = Boolean(options?.withHash);
-  const wrapOrParens = options?.wrapOrParens !== false;
-  const formattedTok = withHash
-    ? `#${cleanWord.replace(/\s+/g, '')}`
-    : /\s+/.test(cleanWord)
-      ? `"${cleanWord}"`
-      : cleanWord;
-  const targetKey = normalizeTokenKey(cleanWord);
-
-  if (!hasNestedBooleanGroups(currentQuery)) {
-    const allTokens = splitKeywordTokens(currentQuery);
-    const terms = allTokens.filter((t) => !isSearchOperatorToken(t));
-    const ops = allTokens.filter((t) => isSearchOperatorToken(t));
-    const exists = terms.some((t) => normalizeTokenKey(t) === targetKey);
-    const nextTerms = exists
-      ? terms.filter((t) => normalizeTokenKey(t) !== targetKey)
-      : [...terms, formattedTok];
-
-    if (wrapOrParens) {
-      return formatKeywordsAndOperators(nextTerms, ops, useOr);
-    }
-    const termExpr =
-      nextTerms.length === 0
-        ? ''
-        : nextTerms.length === 1
-          ? nextTerms[0]
-          : useOr
-            ? nextTerms.join(' OR ')
-            : nextTerms.join(' ');
-    if (!ops.length) return termExpr;
-    return termExpr ? `${termExpr} ${ops.join(' ')}` : ops.join(' ');
-  }
-
-  const trimmed = currentQuery.trim();
-  if (!trimmed) return formattedTok;
-  return `${trimmed} ${formattedTok}`;
+  return toggleKeywordInQueryWithMeta(currentQuery, rawWord, useOr, options).nextQuery;
 }
 
 export interface ActiveKeywordFragment {
@@ -427,7 +477,7 @@ export function extractTermsAndOperators(
   const terms: string[] = [];
   const seen: Record<string, boolean> = {};
   allTokens.forEach((tok) => {
-    if (isSearchOperatorToken(tok)) {
+    if (isSearchOperatorToken(tok) || isNegatedKeywordToken(tok)) {
       operators.push(tok);
       return;
     }
@@ -552,20 +602,42 @@ export function getAvailableSynonymOptions(
   return options;
 }
 
-export function getActiveFormulaLangs(st: TranslatorState): TranslateLangCode[] {
-  const srcLang = st.sourceLang || 'zh';
+export function getActiveLangsForTerm(st: TranslatorState, termIdx: number): TranslateLangCode[] {
+  const termObj = st.terms[termIdx];
+  const termSrc = termObj?.source_lang || st.sourceLang || 'zh';
   const scopeMode = st.scopeMode || 'include_source';
-  const foreignSelected = TRANSLATE_LANGS.filter(
-    (l) => l.code !== srcLang && Boolean(st.selectedLangs[l.code]),
-  ).map((l) => l.code);
-
-  if (!foreignSelected.length) {
-    return scopeMode === 'include_source' ? [srcLang] : [];
-  }
+  const chosen = TRANSLATE_LANGS.filter((l) => Boolean(st.selectedLangs[l.code])).map((l) => l.code);
   if (scopeMode === 'include_source') {
-    return [srcLang, ...foreignSelected];
+    const out: TranslateLangCode[] = [termSrc];
+    for (const code of chosen) {
+      if (!out.includes(code)) out.push(code);
+    }
+    return out;
   }
-  return foreignSelected;
+  return chosen;
+}
+
+export function getActiveFormulaLangs(st: TranslatorState): TranslateLangCode[] {
+  const scopeMode = st.scopeMode || 'include_source';
+  const chosen = TRANSLATE_LANGS.filter((l) => Boolean(st.selectedLangs[l.code])).map((l) => l.code);
+  if (scopeMode === 'foreign_only') {
+    return chosen;
+  }
+  const out: TranslateLangCode[] = [];
+  if (st.terms.length > 0) {
+    for (let i = 0; i < st.terms.length; i++) {
+      if (!isTermTranslateEnabled(st, i)) continue;
+      const src = st.terms[i]?.source_lang || st.sourceLang || 'zh';
+      if (!out.includes(src)) out.push(src);
+    }
+  }
+  if (!out.length) {
+    out.push(st.sourceLang || 'zh');
+  }
+  for (const code of chosen) {
+    if (!out.includes(code)) out.push(code);
+  }
+  return out;
 }
 
 export function buildTranslatedFormula(st: TranslatorState): string {
@@ -597,9 +669,11 @@ export function buildTranslatedFormula(st: TranslatorState): string {
 
   if (enabledIndices.length === 1) {
     const targetIdx = enabledIndices[0];
+    const termLangs = getActiveLangsForTerm(st, targetIdx);
+    if (!termLangs.length) return fixedTokens.join(' ');
     const list: string[] = [];
     const seen: Record<string, boolean> = {};
-    langs.forEach((lc) => {
+    termLangs.forEach((lc) => {
       getTranslatorTokens(st, targetIdx, lc).forEach((tok) => {
         const k = String(tok || '').replace(/^"+|"+$/g, '').toLowerCase();
         if (k && !seen[k]) {
@@ -626,9 +700,10 @@ export function buildTranslatedFormula(st: TranslatorState): string {
         if (fixedMap[ci]) conceptGroups.push(fixedMap[ci]);
         continue;
       }
+      const termLangs = getActiveLangsForTerm(st, ci);
       const variants: string[] = [];
       const vSeen: Record<string, boolean> = {};
-      langs.forEach((lc) => {
+      termLangs.forEach((lc) => {
         getTranslatorTokens(st, ci, lc).forEach((tk) => {
           const vk = String(tk || '').replace(/^"+|"+$/g, '').toLowerCase();
           if (vk && !vSeen[vk]) {
@@ -647,10 +722,16 @@ export function buildTranslatedFormula(st: TranslatorState): string {
 
   const langGroups: string[] = [];
   const gSeen: Record<string, boolean> = {};
-  langs.forEach((lc) => {
+  const scopeMode = st.scopeMode || 'include_source';
+  const distinctSources = new Set(
+    enabledIndices.map((eti) => st.terms[eti]?.source_lang || st.sourceLang || 'zh'),
+  );
+  const chosenLangs = TRANSLATE_LANGS.filter((l) => Boolean(st.selectedLangs[l.code])).map((l) => l.code);
+
+  const pushGroupForLangs = (resolveLangForTerm: (eti: number) => TranslateLangCode) => {
     const partExprs: string[] = [];
     enabledIndices.forEach((eti) => {
-      const toks = getTranslatorTokens(st, eti, lc);
+      const toks = getTranslatorTokens(st, eti, resolveLangForTerm(eti));
       if (toks.length === 1) partExprs.push(toks[0]);
       else if (toks.length > 1) partExprs.push(`(${toks.join(' OR ')})`);
     });
@@ -660,7 +741,16 @@ export function buildTranslatedFormula(st: TranslatorState): string {
       gSeen[sig] = true;
       langGroups.push(partExprs.length > 1 ? `(${partExprs.join(' ')})` : partExprs[0]);
     }
-  });
+  };
+
+  if (scopeMode === 'include_source' && distinctSources.size > 1) {
+    // Mixed-source terms keep a coherent original-language bundle plus one bundle per chosen target language.
+    pushGroupForLangs((eti) => st.terms[eti]?.source_lang || st.sourceLang || 'zh');
+    chosenLangs.forEach((lc) => pushGroupForLangs(() => lc));
+  } else {
+    langs.forEach((lc) => pushGroupForLangs(() => lc));
+  }
+
   if (!langGroups.length) return fixedTokens.join(' ');
   let translatedGroup = '';
   if (langGroups.length === 1) {

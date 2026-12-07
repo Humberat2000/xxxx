@@ -14,6 +14,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type {
+  AiModelParams,
   BuiltinLexiconEntry,
   BuiltinLexiconMutationResult,
   BuiltinLexiconUpdatePayload,
@@ -28,6 +29,7 @@ import { getAllChatsScopeLabel } from '../utils/xQuery';
 import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
 import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
+import { ModelParamsPopoverButton } from './ModelParamsControl';
 import { SelectField } from './SelectField';
 import { TemperatureSlider } from './TemperatureSlider';
 
@@ -81,6 +83,10 @@ interface TelegramWorkspaceProps {
   grokTemperature: number;
   onChangeGrokTemperature: (val: number) => void;
   onCommitGrokTemperature: (val: number) => void;
+  modelParams: AiModelParams;
+  onChangeModelParams: (patch: Partial<AiModelParams>) => void;
+  onCommitModelParams: (patch: Partial<AiModelParams>) => void;
+  onResetModelParams: () => void;
 }
 
 export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
@@ -112,6 +118,10 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   grokTemperature,
   onChangeGrokTemperature,
   onCommitGrokTemperature,
+  modelParams,
+  onChangeModelParams,
+  onCommitModelParams,
+  onResetModelParams,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
 
@@ -584,6 +594,13 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 value={grokTemperature}
                 onChange={onChangeGrokTemperature}
                 onCommit={onCommitGrokTemperature}
+              />
+              <ModelParamsPopoverButton
+                idPrefix="tg"
+                value={modelParams}
+                onChange={onChangeModelParams}
+                onCommit={onCommitModelParams}
+                onReset={onResetModelParams}
               />
               <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer select-none">
                 <input

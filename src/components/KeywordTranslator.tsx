@@ -377,6 +377,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {TRANSLATE_LANGS.map((l) => {
               const allSource = translator.terms.every((t) => (t.source_lang || translator.sourceLang) === l.code);
+              const someSource = translator.terms.some((t) => (t.source_lang || translator.sourceLang) === l.code);
               const active = allSource
                 ? translator.scopeMode === 'include_source'
                 : Boolean(translator.selectedLangs[l.code]);
@@ -396,7 +397,11 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                 >
                   {active && !allSource && <Check className="w-3 h-3" />}
                   <span>{l.label}</span>
-                  {allSource && <span className="opacity-70">· 原词</span>}
+                  {allSource ? (
+                    <span className="opacity-70">· 原词</span>
+                  ) : someSource ? (
+                    <span className="opacity-70">· 含原词</span>
+                  ) : null}
                 </button>
               );
             })}

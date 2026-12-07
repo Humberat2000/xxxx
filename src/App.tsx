@@ -1,4 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  DEFAULT_AI_MODEL_PARAMS,
+  normalizeAiModelParams,
+  type AiModelParams,
+} from '../ai_model_params';
 import translationLexiconSeed from '../translation_lexicon.json';
 import { consoleApi, formatApiError } from './api/client';
 import { EnvironmentHealthBar } from './components/EnvironmentHealthBar';
@@ -298,15 +303,24 @@ function extractFailedRetryFromLogs(
   const seenUrls = new Set<string>();
   let lastTargetUrl = '';
   for (const entry of entries) {
+    if (entry.level === 'cmd' || /^\s*执行命令[:：]/.test(entry.text)) {
+      continue;
+    }
     const targetMatch = entry.text.match(/正在解析目标:\s*(https?:\/\/(?:x|twitter)\.com\/[^\s"'<>]+)/i);
     if (targetMatch) {
-      lastTargetUrl = targetMatch[1].replace(/[),.;]+$/, '');
+      const parsedTarget = targetMatch[1].replace(/[),.;]+$/, '');
+      if (!/^https?:\/\/(?:x|twitter)\.com\/search(?:[/?#]|$)/i.test(parsedTarget)) {
+        lastTargetUrl = parsedTarget;
+      }
     }
     if (entry.level === 'error' || entry.level === 'warn') {
       const urlMatches = entry.text.match(/https?:\/\/(?:x|twitter)\.com\/[^\s"'<>]+/gi) || [];
       let matchedOnLine = false;
       for (const rawU of urlMatches) {
         const cleanU = rawU.replace(/[),.;]+$/, '');
+        if (/^https?:\/\/(?:x|twitter)\.com\/search(?:[/?#]|$)/i.test(cleanU)) {
+          continue;
+        }
         if (cleanU && !seenUrls.has(cleanU)) {
           seenUrls.add(cleanU);
           xUrls.push(cleanU);
@@ -373,7 +387,10 @@ export function App() {
   const [lexiconCategories, setLexiconCategories] = useState<string[]>(() =>
     mergeLexiconCategories(INITIAL_LEXICON_ENTRIES),
   );
-  const [grokTemperature, setGrokTemperature] = useState<number>(0.2);
+  const [modelParams, setModelParams] = useState<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
+  const modelParamsRef = useRef<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
+  modelParamsRef.current = modelParams;
+  const grokTemperature = modelParams.grok_temperature;
   const tempSaveTimerRef = useRef<number | null>(null);
   const tempPendingRef = useRef<boolean>(false);
 
@@ -570,8 +587,12 @@ export function App() {
       const data = await consoleApi.getHealth();
       setBackendAvailable(true);
       setHealth(data);
-      if (!tempPendingRef.current && typeof data.grok_temperature === 'number' && Number.isFinite(data.grok_temperature)) {
-        setGrokTemperature(data.grok_temperature);
+      if (!tempPendingRef.current) {
+        if (data.grok_model_params && typeof data.grok_model_params === 'object') {
+          setModelParams(normalizeAiModelParams(data.grok_model_params, DEFAULT_AI_MODEL_PARAMS, false));
+        } else if (typeof data.grok_temperature === 'number' && Number.isFinite(data.grok_temperature)) {
+          setModelParams((prev) => ({ ...prev, grok_temperature: data.grok_temperature! }));
+        }
       }
       if (typeof data.history_count === 'number') {
         setHistoryCount(data.history_count);
@@ -587,20 +608,22 @@ export function App() {
     }
   }, [tgDialogs.length, refreshTgDialogs]);
 
-  const persistGrokTemperature = useCallback(
-    async (nextVal: number) => {
+  const persistModelParams = useCallback(
+    async (nextParams: AiModelParams) => {
       if (tempSaveTimerRef.current !== null) {
         window.clearTimeout(tempSaveTimerRef.current);
         tempSaveTimerRef.current = null;
       }
       tempPendingRef.current = true;
       try {
-        const res = await consoleApi.saveGrokTemperature(nextVal);
-        if (typeof res.grok_temperature === 'number' && Number.isFinite(res.grok_temperature)) {
-          setGrokTemperature(res.grok_temperature);
+        const res = await consoleApi.saveModelParams(nextParams);
+        if (res.model_params && typeof res.model_params === 'object') {
+          const synced = normalizeAiModelParams(res.model_params, nextParams, false);
+          modelParamsRef.current = synced;
+          setModelParams(synced);
         }
       } catch (err) {
-        appendUiLog(formatApiError(err, '保存 temperature 失败'), 'warn');
+        appendUiLog(formatApiError(err, '保存模型参数失败'), 'warn');
       } finally {
         tempPendingRef.current = false;
       }
@@ -608,28 +631,61 @@ export function App() {
     [appendUiLog],
   );
 
-  const handleChangeGrokTemperature = useCallback(
-    (nextVal: number) => {
-      const clamped = Math.round(Math.min(2, Math.max(0, nextVal)) * 10) / 10;
-      setGrokTemperature(clamped);
+  const handleChangeModelParams = useCallback(
+    (patch: Partial<AiModelParams>) => {
+      const next = normalizeAiModelParams(
+        { ...modelParamsRef.current, ...patch },
+        modelParamsRef.current,
+        false,
+      );
+      modelParamsRef.current = next;
+      setModelParams(next);
       tempPendingRef.current = true;
       if (tempSaveTimerRef.current !== null) {
         window.clearTimeout(tempSaveTimerRef.current);
       }
       tempSaveTimerRef.current = window.setTimeout(() => {
-        void persistGrokTemperature(clamped);
+        void persistModelParams(modelParamsRef.current);
       }, 220);
     },
-    [persistGrokTemperature],
+    [persistModelParams],
+  );
+
+  const handleCommitModelParams = useCallback(
+    (patch: Partial<AiModelParams>) => {
+      const next = normalizeAiModelParams(
+        { ...modelParamsRef.current, ...patch },
+        modelParamsRef.current,
+        false,
+      );
+      modelParamsRef.current = next;
+      setModelParams(next);
+      void persistModelParams(next);
+    },
+    [persistModelParams],
+  );
+
+  const handleResetModelParams = useCallback(() => {
+    const reset = { ...DEFAULT_AI_MODEL_PARAMS };
+    modelParamsRef.current = reset;
+    setModelParams(reset);
+    void persistModelParams(reset);
+  }, [persistModelParams]);
+
+  const handleChangeGrokTemperature = useCallback(
+    (nextVal: number) => {
+      const clamped = Math.round(Math.min(2, Math.max(0, nextVal)) * 10) / 10;
+      handleChangeModelParams({ grok_temperature: clamped });
+    },
+    [handleChangeModelParams],
   );
 
   const handleCommitGrokTemperature = useCallback(
     (finalVal: number) => {
       const clamped = Math.round(Math.min(2, Math.max(0, finalVal)) * 10) / 10;
-      setGrokTemperature(clamped);
-      void persistGrokTemperature(clamped);
+      handleCommitModelParams({ grok_temperature: clamped });
     },
-    [persistGrokTemperature],
+    [handleCommitModelParams],
   );
 
   const dispatchTaskSpec = useCallback(
@@ -728,7 +784,8 @@ export function App() {
               preserveLogs: true,
               bannerText: `[队列接续] 开始执行: ${nextItem.label} (剩余排队 ${rest.length} 项)`,
             }).catch((err) => {
-              appendUiLog(formatApiError(err, '队列自动执行下一项失败'), 'error');
+              setQueuePaused(true);
+              appendUiLog(formatApiError(err, '队列自动执行下一项失败，已暂停队列'), 'error');
             });
           }, 350);
         }
@@ -1100,7 +1157,11 @@ export function App() {
   const applyTranslatorToTarget = useCallback(
     (target: TranslatorTarget, st: TranslatorState) => {
       const hasForeign = TRANSLATE_LANGS.some(
-        (l) => l.code !== st.sourceLang && Boolean(st.selectedLangs[l.code]),
+        (l) =>
+          Boolean(st.selectedLangs[l.code]) &&
+          (st.terms.length > 0
+            ? st.terms.some((t) => l.code !== (t.source_lang || st.sourceLang))
+            : l.code !== st.sourceLang),
       );
       let nextConflictNotice = '';
 
@@ -1471,9 +1532,16 @@ export function App() {
       };
     } else if (action.type === 'selectAllForeign') {
       const sel: Partial<Record<TranslateLangCode, boolean>> = {};
-      TRANSLATE_LANGS.forEach((l) => {
-        if (l.code !== cur.sourceLang) sel[l.code] = true;
-      });
+      const distinctSrc = new Set(cur.terms.map((t) => t.source_lang || cur.sourceLang));
+      if (distinctSrc.size > 1) {
+        TRANSLATE_LANGS.forEach((l) => {
+          sel[l.code] = true;
+        });
+      } else {
+        TRANSLATE_LANGS.forEach((l) => {
+          if (l.code !== cur.sourceLang) sel[l.code] = true;
+        });
+      }
       next.selectedLangs = sel;
     } else if (action.type === 'clearLangs') {
       next.selectedLangs = {};
@@ -1923,12 +1991,12 @@ export function App() {
 
     clearTimer();
     if (hasExtension) {
-      setSyncStatusText('已更改条件，停止操作 1.8 秒后免刷新同步...');
+      setSyncStatusText('已更改条件，停止操作 2.2 秒后免刷新同步...');
     }
     autoSyncTimerRef.current = window.setTimeout(() => {
       autoSyncTimerRef.current = null;
       syncUrlToXWindow(url, { query, searchTab: searchForm.searchTab });
-    }, 1800);
+    }, 2200);
 
     return clearTimer;
   }, [
@@ -2029,11 +2097,15 @@ export function App() {
         .filter(Boolean)
         .join(' · '),
       keyword: form.keyword,
+      keywordOr: form.keywordOr,
       author: form.author,
       since: form.sinceDate,
       until: form.untilDate,
       minFaves: form.minFaves,
       media: form.mediaFilter,
+      excludeVideos: form.excludeVideos,
+      repliesMode: form.repliesMode,
+      retweetsMode: form.retweetsMode,
       langs: form.langs,
       tab: form.searchTab,
     };
@@ -2104,6 +2176,7 @@ export function App() {
         batch_mode: linksForm.batchMode,
         urls: linksList,
         links_keyword: normalizeAdjacentHashtags(linksForm.keyword.trim()),
+        links_keyword_or: linksForm.keywordOr,
         links_langs: linksForm.langs,
         links_media_filter: linksForm.mediaFilter,
         links_exclude_replies: linksForm.repliesMode === 'false',
@@ -2290,7 +2363,8 @@ export function App() {
             preserveLogs: true,
             bannerText: `[队列恢复] 开始执行: ${first.label}`,
           }).catch((err) => {
-            appendUiLog(formatApiError(err, '恢复队列任务失败'), 'error');
+            setQueuePaused(true);
+            appendUiLog(formatApiError(err, '恢复队列任务失败，已暂停队列'), 'error');
           });
         }, 100);
       }
@@ -2453,11 +2527,15 @@ export function App() {
               setSearchForm((prev) => ({
                 ...prev,
                 keyword: nextKw,
+                keywordOr: typeof entry.keywordOr === 'boolean' ? entry.keywordOr : prev.keywordOr,
                 author: entry.author || '',
                 sinceDate: entry.since || '',
                 untilDate: entry.until || '',
                 minFaves: entry.minFaves || '',
                 mediaFilter: entry.media || 'filter:media',
+                excludeVideos: typeof entry.excludeVideos === 'boolean' ? entry.excludeVideos : prev.excludeVideos,
+                repliesMode: entry.repliesMode || prev.repliesMode,
+                retweetsMode: entry.retweetsMode || prev.retweetsMode,
                 langs: entry.langs || [],
                 searchTab: entry.tab || 'live',
               }));
@@ -2497,6 +2575,10 @@ export function App() {
             grokTemperature={grokTemperature}
             onChangeGrokTemperature={handleChangeGrokTemperature}
             onCommitGrokTemperature={handleCommitGrokTemperature}
+            modelParams={modelParams}
+            onChangeModelParams={handleChangeModelParams}
+            onCommitModelParams={handleCommitModelParams}
+            onResetModelParams={handleResetModelParams}
           />
         ) : (
           <TelegramWorkspace
@@ -2533,6 +2615,10 @@ export function App() {
             grokTemperature={grokTemperature}
             onChangeGrokTemperature={handleChangeGrokTemperature}
             onCommitGrokTemperature={handleCommitGrokTemperature}
+            modelParams={modelParams}
+            onChangeModelParams={handleChangeModelParams}
+            onCommitModelParams={handleCommitModelParams}
+            onResetModelParams={handleResetModelParams}
           />
         )}
 
@@ -2598,6 +2684,7 @@ export function App() {
         open={settingsModalOpen}
         onClose={() => setSettingsModalOpen(false)}
         onSaved={() => {
+          tempPendingRef.current = false;
           refreshHealth();
           appendUiLog('Token 与代理设置已保存生效。', 'success');
         }}

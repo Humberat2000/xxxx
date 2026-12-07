@@ -324,8 +324,11 @@
         } catch (e) {
           return false;
         }
-        await sleep(90);
-        return true;
+        await sleep(140);
+        var updated = getCurrentSearchState();
+        if (updated.searchTab === normalizedTab || tabEl.getAttribute('aria-selected') === 'true') {
+          return true;
+        }
       }
       await sleep(75);
     }

@@ -16,7 +16,16 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
-from .config import APP_DIR, DEFAULT_GROK_SYSTEM_PROMPT, auto_sync_system_proxy, get_effective_grok_config, normalize_grok_temperature, user_settings
+from .config import (
+    APP_DIR,
+    DEFAULT_AI_MODEL_PARAMS,
+    DEFAULT_GROK_SYSTEM_PROMPT,
+    auto_sync_system_proxy,
+    get_effective_grok_config,
+    normalize_ai_model_params,
+    normalize_grok_temperature,
+    user_settings,
+)
 from .db import get_custom_lexicon_for_source
 
 TRANSLATE_LANG_META: Dict[str, Dict[str, str]] = {
@@ -380,17 +389,122 @@ def _extract_api_error_detail(status_code: int, raw_body: str) -> str:
     return f"HTTP {status_code}: {chosen}" if chosen else f"HTTP {status_code}"
 
 
-def _should_retry_without_response_format(status_code: int, raw_body: str) -> bool:
-    if status_code != 400:
-        return False
+_FALLBACK_DROP_ORDER = (
+    "reasoning_effort",
+    "seed",
+    "frequency_penalty",
+    "presence_penalty",
+    "top_p",
+    "response_format",
+    "max_tokens",
+    "max_completion_tokens",
+    "temperature",
+)
+
+
+def _build_chat_completions_payload(
+    model: str,
+    messages: List[Dict[str, str]],
+    params: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    normalized = normalize_ai_model_params(params, DEFAULT_AI_MODEL_PARAMS, strict=False)
+    payload: Dict[str, Any] = {
+        "model": model,
+        "temperature": normalized["grok_temperature"],
+        "messages": messages,
+    }
+    if normalized["grok_top_p"] is not None:
+        payload["top_p"] = normalized["grok_top_p"]
+    if normalized["grok_presence_penalty"] is not None:
+        payload["presence_penalty"] = normalized["grok_presence_penalty"]
+    if normalized["grok_frequency_penalty"] is not None:
+        payload["frequency_penalty"] = normalized["grok_frequency_penalty"]
+    if normalized["grok_reasoning_effort"] != "auto":
+        payload["reasoning_effort"] = normalized["grok_reasoning_effort"]
+    if normalized["grok_max_tokens"] is not None:
+        payload["max_tokens"] = normalized["grok_max_tokens"]
+    if normalized["grok_seed"] is not None:
+        payload["seed"] = normalized["grok_seed"]
+    if normalized["grok_response_format"] == "json_object":
+        payload["response_format"] = {"type": "json_object"}
+    return payload
+
+
+def _build_next_compatible_payload(
+    current_payload: Dict[str, Any],
+    status_code: int,
+    raw_body: str,
+) -> Optional[Tuple[Dict[str, Any], List[str]]]:
+    if status_code not in (400, 422):
+        return None
     low = (raw_body or "").lower()
-    return (
+    nxt = dict(current_payload)
+    dropped: List[str] = []
+
+    def _drop(key: str) -> None:
+        if key in nxt:
+            nxt.pop(key, None)
+            dropped.append(key)
+
+    if "response_format" in nxt and (
         "response_format" in low
         or "json_object" in low
         or "structured_outputs" in low
         or ("unsupported" in low and "format" in low)
         or ("not supported" in low and "format" in low)
+    ):
+        _drop("response_format")
+
+    if "reasoning_effort" in nxt and ("reasoning_effort" in low or "reasoning" in low):
+        _drop("reasoning_effort")
+
+    if "seed" in nxt and re.search(r"\bseed\b", low):
+        _drop("seed")
+
+    if "frequency_penalty" in nxt and "frequency_penalty" in low:
+        _drop("frequency_penalty")
+
+    if "presence_penalty" in nxt and "presence_penalty" in low:
+        _drop("presence_penalty")
+
+    if "top_p" in nxt and "temperature" in nxt and "temperature" in low and "top_p" in low:
+        _drop("top_p")
+    elif "top_p" in nxt and "top_p" in low:
+        _drop("top_p")
+
+    if "max_tokens" in nxt and "max_tokens" in low:
+        if "max_completion_tokens" in low:
+            nxt["max_completion_tokens"] = nxt.pop("max_tokens")
+            dropped.append("max_tokens->max_completion_tokens")
+        else:
+            _drop("max_tokens")
+    elif "max_completion_tokens" in nxt and "max_completion_tokens" in low:
+        _drop("max_completion_tokens")
+
+    if "temperature" in nxt and "temperature" in low and not ("top_p" in dropped):
+        _drop("temperature")
+
+    if dropped:
+        return nxt, dropped
+
+    looks_like_param_err = any(
+        tok in low
+        for tok in (
+            "unsupported",
+            "unrecognized",
+            "unknown",
+            "invalid parameter",
+            "extra_forbidden",
+            "not allowed",
+            "not supported",
+        )
     )
+    if looks_like_param_err:
+        for cand in _FALLBACK_DROP_ORDER:
+            if cand in nxt:
+                nxt.pop(cand, None)
+                return nxt, [cand]
+    return None
 
 
 def _clean_grok_json_results(
@@ -476,16 +590,19 @@ def _translate_batch_with_grok_sync(
     endpoint = f"{api_base}/chat/completions"
     system_prompt = str(cfg.get("system_prompt") or "").strip() or DEFAULT_GROK_SYSTEM_PROMPT
     user_prompt = f"源词: {word} | 源语言: {source_lang} | 目标语言: {', '.join(target_langs)}"
-    temperature = normalize_grok_temperature(cfg.get("temperature"))
-    base_payload: Dict[str, Any] = {
-        "model": model,
-        "temperature": temperature,
-        "response_format": {"type": "json_object"},
-        "messages": [
+    model_params = normalize_ai_model_params(
+        cfg.get("model_params") if isinstance(cfg.get("model_params"), dict) else {"grok_temperature": cfg.get("temperature")},
+        DEFAULT_AI_MODEL_PARAMS,
+        strict=False,
+    )
+    base_payload = _build_chat_completions_payload(
+        model=model,
+        messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-    }
+        params=model_params,
+    )
     headers = {"Authorization": f"Bearer {api_key}"}
 
     if use_proxy:
@@ -508,18 +625,21 @@ def _translate_batch_with_grok_sync(
             continue
 
         try:
+            active_payload = dict(base_payload)
             status_code, resp_text = _http_post_json_sync(
-                endpoint, headers, base_payload, pxy, timeout_sec=GROK_API_TIMEOUT_SEC
+                endpoint, headers, active_payload, pxy, timeout_sec=GROK_API_TIMEOUT_SEC
             )
-            if _should_retry_without_response_format(status_code, resp_text):
+            for _ in range(6):
+                compat = _build_next_compatible_payload(active_payload, status_code, resp_text)
+                if compat is None:
+                    break
+                active_payload, dropped_keys = compat
                 print(
-                    f"[Grok API] HTTP 400 不支持 response_format，自动降级重试 ({route_label}) endpoint={endpoint} body={resp_text}",
+                    f"[Grok API] HTTP {status_code} 兼容降级重试（调整参数: {', '.join(dropped_keys)}）({route_label}) endpoint={endpoint} model={model}",
                     file=sys.stderr,
                 )
-                fallback_payload = dict(base_payload)
-                fallback_payload.pop("response_format", None)
                 status_code, resp_text = _http_post_json_sync(
-                    endpoint, headers, fallback_payload, pxy, timeout_sec=GROK_API_TIMEOUT_SEC
+                    endpoint, headers, active_payload, pxy, timeout_sec=GROK_API_TIMEOUT_SEC
                 )
         except Exception as exc:
             if _is_timeout_exception(exc):
@@ -667,6 +787,7 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
     grok_cfg = get_effective_grok_config()
 
     primary_source_lang = parsed_terms[0]["source_lang"]
+    distinct_source_langs = {t["source_lang"] for t in parsed_terms}
     raw_targets = body.get("targets")
     if isinstance(raw_targets, list) and raw_targets:
         targets = []
@@ -674,6 +795,8 @@ async def translate_terms(body: Dict[str, Any]) -> Dict[str, Any]:
             code = str(t).strip().lower()
             if code in TRANSLATE_LANG_META and code not in targets:
                 targets.append(code)
+    elif len(distinct_source_langs) > 1:
+        targets = list(TRANSLATE_LANG_ORDER)
     else:
         targets = [lang for lang in TRANSLATE_LANG_ORDER if lang != primary_source_lang]
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Hash } from 'lucide-react';
 import type { BuiltinLexiconEntry, TranslateLangCode } from '../types/console';
 import {
@@ -59,10 +59,19 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
   wrapOrParens = true,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<Map<number, HTMLElement>>(new Map());
   const [focused, setFocused] = useState(false);
   const [suppressed, setSuppressed] = useState(false);
   const [caretPos, setCaretPos] = useState<number | null>(null);
   const [highlightIdx, setHighlightIdx] = useState(-1);
+
+  useEffect(() => {
+    if (highlightIdx < 0) return;
+    const el = optionRefs.current.get(highlightIdx);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [highlightIdx]);
 
   const effectiveEntries = useMemo<BuiltinLexiconEntry[]>(() => {
     if (Array.isArray(entries) && entries.length > 0) return entries;
@@ -273,6 +282,10 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
       return (
         <div
           key={`${item.lang}:${item.zhHint || primaryWord}`}
+          ref={(el) => {
+            if (el) optionRefs.current.set(item.globalIdx, el);
+            else optionRefs.current.delete(item.globalIdx);
+          }}
           role="option"
           aria-selected={highlighted}
           className={`inline-flex flex-wrap items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
@@ -337,6 +350,10 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
     return (
       <button
         key={`${item.lang}:${primaryWord}`}
+        ref={(el) => {
+          if (el) optionRefs.current.set(item.globalIdx, el);
+          else optionRefs.current.delete(item.globalIdx);
+        }}
         type="button"
         role="option"
         aria-selected={highlighted}
@@ -385,6 +402,7 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
         }}
         onFocus={(e) => {
           setFocused(true);
+          setSuppressed(false);
           setCaretPos(e.target.selectionStart);
         }}
         onBlur={() => {
@@ -392,6 +410,8 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
           setHighlightIdx(-1);
         }}
         onClick={(e) => {
+          setFocused(true);
+          setSuppressed(false);
           setCaretPos(e.currentTarget.selectionStart);
         }}
         onKeyUp={(e) => {

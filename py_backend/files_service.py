@@ -42,7 +42,7 @@ def scan_existing_stems(folder: Path) -> set:
     if not folder.exists():
         return stems
     try:
-        for entry in folder.iterdir():
+        for entry in folder.rglob("*"):
             if entry.is_file() and entry.suffix.lower() in config.MEDIA_EXTENSIONS:
                 stems.add(entry.stem.lower())
     except Exception:
@@ -115,9 +115,9 @@ def list_downloaded_files(custom_dir: str) -> Dict[str, Any]:
             folder_set.add(rel.rsplit("/", 1)[0])
         ext = p.suffix.lower()
         kind = "other"
-        if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+        if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".jfif", ".bmp", ".heic"):
             kind = "image"
-        elif ext in (".mp4", ".mov", ".m4v", ".webm"):
+        elif ext in (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ts", ".flv", ".wmv", ".3gp", ".ogv", ".gifv"):
             kind = "video"
         elif ext == ".txt":
             kind = "text"

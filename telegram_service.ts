@@ -1,7 +1,16 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { Api, TelegramClient, sessions, utils } from 'telegram';
+import tls from 'node:tls';
+import { Api, TelegramClient, extensions, sessions, utils } from 'telegram';
+import {
+  evalBooleanQueryAst,
+  extractTgSearchQueries,
+  parseBooleanQueryAst,
+  splitQueryTermsPreserveQuotes,
+  type BooleanQueryNode,
+} from './boolean_query.ts';
 import {
   appendHistoryEntry,
   loadHistoryIndex,
@@ -10,6 +19,11 @@ import {
 import type { DownloadedFileItem, TaskManager } from './task_manager.ts';
 
 const { StringSession } = sessions;
+
+let activeTgProxyProvider: (() => string) | null = null;
+export function configureTgProxyProvider(provider: () => string): void {
+  activeTgProxyProvider = provider;
+}
 
 export const IS_CLOUD_SANDBOX =
   process.platform !== 'win32' && (fs.existsSync('/.aistudio') || Boolean(process.env.K_SERVICE));
@@ -209,8 +223,8 @@ export function listDownloadedFilesDetailed(customDir?: string): {
         }
         const ext = path.extname(entry.name).toLowerCase();
         let kind: DownloadedFileItem['kind'] = 'other';
-        if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) kind = 'image';
-        else if (['.mp4', '.mov', '.m4v', '.webm'].includes(ext)) kind = 'video';
+        if (['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.jfif', '.bmp', '.heic'].includes(ext)) kind = 'image';
+        else if (['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi', '.ts', '.flv', '.wmv', '.3gp', '.ogv', '.gifv'].includes(ext)) kind = 'video';
         else if (ext === '.txt') kind = 'text';
         else if (ext === '.json') kind = 'json';
         collected.push({ name: entry.name, relPath, size: stat.size, kind, mtimeMs: Math.round(stat.mtimeMs) });
@@ -244,221 +258,20 @@ function maskPhone(phone: string): string {
   return `${trimmed.slice(0, 3)}****${trimmed.slice(-4)}`;
 }
 
-type TgBooleanNode =
-  | { type: 'term'; value: string }
-  | { type: 'and' | 'or'; children: TgBooleanNode[] };
-
-function tokenizeTgBooleanQuery(rawInput: string | undefined): Array<{ kind: 'LPAREN' | 'RPAREN' | 'OR' | 'AND' | 'TERM'; value: string }> {
-  const s = (rawInput || '').trim();
-  if (!s) return [];
-  const tokens: Array<{ kind: 'LPAREN' | 'RPAREN' | 'OR' | 'AND' | 'TERM'; value: string }> = [];
-  let i = 0;
-  const n = s.length;
-  while (i < n) {
-    const ch = s[i];
-    if (/\s/.test(ch) || ch === ',' || ch === '，') {
-      i += 1;
-      continue;
-    }
-    if (ch === '(') {
-      tokens.push({ kind: 'LPAREN', value: '(' });
-      i += 1;
-      continue;
-    }
-    if (ch === ')') {
-      tokens.push({ kind: 'RPAREN', value: ')' });
-      i += 1;
-      continue;
-    }
-    if (ch === '"') {
-      let j = i + 1;
-      while (j < n && s[j] !== '"') j += 1;
-      const val = s.slice(i + 1, j).trim();
-      if (val) tokens.push({ kind: 'TERM', value: val });
-      i = j < n ? j + 1 : n;
-      continue;
-    }
-    let j = i;
-    while (
-      j < n &&
-      !/\s/.test(s[j]) &&
-      s[j] !== ',' &&
-      s[j] !== '，' &&
-      s[j] !== '(' &&
-      s[j] !== ')' &&
-      s[j] !== '"' &&
-      !(j > i && s[j] === '#')
-    ) {
-      j += 1;
-    }
-    const word = s.slice(i, j).trim();
-    if (word) {
-      const up = word.toUpperCase();
-      if (up === 'OR') tokens.push({ kind: 'OR', value: 'OR' });
-      else if (up === 'AND') tokens.push({ kind: 'AND', value: 'AND' });
-      else tokens.push({ kind: 'TERM', value: word });
-    }
-    i = j;
-  }
-  return tokens;
-}
+type TgBooleanNode = BooleanQueryNode;
 
 function parseTgBooleanAst(rawInput: string | undefined, defaultLogic: 'and' | 'or' = 'and'): TgBooleanNode | null {
-  const tokens = tokenizeTgBooleanQuery(rawInput);
-  if (!tokens.length) return null;
-  const hasExplicitOr = tokens.some((t) => t.kind === 'OR');
-  const lparenCount = tokens.filter((t) => t.kind === 'LPAREN').length;
-  const implicitOp: 'and' | 'or' = defaultLogic === 'or' && !hasExplicitOr && lparenCount <= 1 ? 'or' : 'and';
-  let pos = 0;
-
-  const makeGroup = (kind: 'and' | 'or', items: Array<TgBooleanNode | null>): TgBooleanNode | null => {
-    const flat: TgBooleanNode[] = [];
-    for (const it of items) {
-      if (!it) continue;
-      if (it.type === kind) flat.push(...it.children);
-      else flat.push(it);
-    }
-    if (!flat.length) return null;
-    if (flat.length === 1) return flat[0];
-    return { type: kind, children: flat };
-  };
-
-  const parsePrimary = (): TgBooleanNode | null => {
-    if (pos >= tokens.length) return null;
-    const tok = tokens[pos];
-    if (tok.kind === 'LPAREN') {
-      pos += 1;
-      const inner = parseOr();
-      if (pos < tokens.length && tokens[pos].kind === 'RPAREN') pos += 1;
-      return inner;
-    }
-    if (tok.kind === 'TERM') {
-      pos += 1;
-      return { type: 'term', value: tok.value };
-    }
-    if (tok.kind === 'RPAREN') return null;
-    pos += 1;
-    return null;
-  };
-
-  const parseAnd = (): TgBooleanNode | null => {
-    const items: Array<TgBooleanNode | null> = [];
-    let explicitAnd = false;
-    items.push(parsePrimary());
-    while (pos < tokens.length) {
-      const k = tokens[pos].kind;
-      if (k === 'OR' || k === 'RPAREN') break;
-      if (k === 'AND') {
-        explicitAnd = true;
-        pos += 1;
-        items.push(parsePrimary());
-        continue;
-      }
-      const nxt = parsePrimary();
-      if (nxt) items.push(nxt);
-      else break;
-    }
-    return makeGroup(explicitAnd ? 'and' : implicitOp, items);
-  };
-
-  const parseOr = (): TgBooleanNode | null => {
-    const items: Array<TgBooleanNode | null> = [];
-    items.push(parseAnd());
-    while (pos < tokens.length && tokens[pos].kind === 'OR') {
-      pos += 1;
-      items.push(parseAnd());
-    }
-    return makeGroup('or', items);
-  };
-
-  const top: Array<TgBooleanNode | null> = [];
-  while (pos < tokens.length) {
-    if (tokens[pos].kind === 'RPAREN') {
-      pos += 1;
-      continue;
-    }
-    const sub = parseOr();
-    if (sub) top.push(sub);
-    else pos += 1;
-  }
-  return makeGroup(implicitOp, top);
-}
-
-function extractTgSearchQueries(node: TgBooleanNode | null, maxQueries = 8): string[] {
-  if (!node) return [];
-  const expand = (cur: TgBooleanNode): string[][] => {
-    if (cur.type === 'term') {
-      const v = cur.value.trim();
-      return v ? [[v]] : [];
-    }
-    if (cur.type === 'or') {
-      const out: string[][] = [];
-      for (const ch of cur.children) out.push(...expand(ch));
-      return out;
-    }
-    const childGroups = cur.children.map((ch) => expand(ch)).filter((g) => g.length > 0);
-    if (!childGroups.length) return [];
-    let acc: string[][] = [[]];
-    let overflowed = false;
-    for (const cg of childGroups) {
-      if (acc.length * cg.length <= maxQueries) {
-        const next: string[][] = [];
-        for (const a of acc) {
-          for (const b of cg) next.push([...a, ...b]);
-        }
-        acc = next;
-      } else {
-        overflowed = true;
-        break;
-      }
-    }
-    if (overflowed) {
-      let best = childGroups[0];
-      for (const cg of childGroups) {
-        if (cg.length < best.length) best = cg;
-      }
-      return best.slice(0, maxQueries);
-    }
-    return acc;
-  };
-
-  const rawGroups = expand(node);
-  const queries: string[] = [];
-  const seen = new Set<string>();
-  for (const grp of rawGroups) {
-    const parts: string[] = [];
-    for (const t of grp) {
-      const cleanT = t.trim();
-      if (cleanT && !parts.includes(cleanT)) parts.push(cleanT);
-    }
-    const q = parts.join(' ').trim();
-    if (q && !seen.has(q.toLowerCase())) {
-      seen.add(q.toLowerCase());
-      queries.push(q);
-    }
-  }
-  return queries;
+  return parseBooleanQueryAst(rawInput, defaultLogic);
 }
 
 function evalTgBooleanAst(text: string, node: TgBooleanNode | null): boolean {
-  if (!node) return true;
-  const norm = (text || '').toLowerCase();
-  if (!norm) return false;
-  const walk = (cur: TgBooleanNode): boolean => {
-    if (cur.type === 'term') {
-      const v = cur.value.toLowerCase();
-      return v ? norm.includes(v) : true;
-    }
-    if (!cur.children.length) return true;
-    return cur.type === 'or' ? cur.children.some(walk) : cur.children.every(walk);
-  };
-  return walk(node);
+  return evalBooleanQueryAst(text, node);
 }
 
 function parseTelegramTags(rawInput: string | undefined): string[] {
-  return tokenizeTgBooleanQuery(rawInput)
-    .filter((t) => t.kind === 'TERM' && t.value)
-    .map((t) => t.value);
+  return splitQueryTermsPreserveQuotes(rawInput || '').filter(
+    (t) => !t.startsWith('-'),
+  );
 }
 
 function matchesTagFilter(text: string, tags: string[], logic: 'and' | 'or'): boolean {
@@ -558,13 +371,30 @@ function classifyMessageMedia(msg: Api.Message): {
     const isVideoAttr = doc.attributes?.some(
       (attr) => attr instanceof Api.DocumentAttributeVideo,
     );
-    if (isVideoAttr || mime.startsWith('video/')) {
-      const extFromMime = mime.split('/')[1]?.split(';')[0] || 'mp4';
+    const isAnimAttr = doc.attributes?.some(
+      (attr) => attr instanceof Api.DocumentAttributeAnimated,
+    );
+    let fnExt = '';
+    for (const attr of doc.attributes || []) {
+      if (attr instanceof Api.DocumentAttributeFilename && attr.fileName) {
+        fnExt = path.extname(String(attr.fileName).trim()).replace(/^\./, '').toLowerCase();
+        break;
+      }
+    }
+    const videoExts = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'flv', 'wmv', '3gp', 'ogv']);
+    const photoExts = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'jfif', 'bmp', 'heic']);
+    if (
+      isVideoAttr ||
+      (isAnimAttr && !mime.startsWith('image/')) ||
+      mime.startsWith('video/') ||
+      videoExts.has(fnExt)
+    ) {
+      const extFromMime = mime.split('/')[1]?.split(';')[0] || fnExt || 'mp4';
       const safeExt = extFromMime === 'quicktime' ? 'mov' : extFromMime.replace(/[^a-z0-9]/g, '') || 'mp4';
       return { kind: 'video', ext: safeExt };
     }
-    if (mime.startsWith('image/')) {
-      const extFromMime = mime.split('/')[1]?.split(';')[0] || 'jpg';
+    if (mime.startsWith('image/') || photoExts.has(fnExt)) {
+      const extFromMime = mime.split('/')[1]?.split(';')[0] || fnExt || 'jpg';
       const safeExt = extFromMime === 'jpeg' ? 'jpg' : extFromMime.replace(/[^a-z0-9]/g, '') || 'jpg';
       return { kind: 'photo', ext: safeExt };
     }
@@ -635,7 +465,12 @@ function buildTgFilename(
     .replace(/\{date(?::[^}]*)?\}/g, ymd);
 
   let safeName = sanitizeFilenamePart(replaced);
-  if (ext && !safeName.toLowerCase().endsWith(`.${ext.toLowerCase()}`) && !path.extname(safeName)) {
+  const lowerName = safeName.toLowerCase();
+  const knownMediaExts = [
+    '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.jfif', '.bmp', '.heic',
+    '.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.ts', '.flv', '.wmv', '.3gp', '.ogv', '.gifv',
+  ];
+  if (ext && !lowerName.endsWith(`.${ext.toLowerCase()}`) && !knownMediaExts.some((ke) => lowerName.endsWith(ke))) {
     safeName = `${safeName}.${ext}`;
   }
   return safeName;
@@ -681,11 +516,166 @@ export function getTgFoldersCached(): TgDialogFolder[] {
   return tgState.folders;
 }
 
+function buildHttpConnectSocketClass(proxyUrlObj: URL) {
+  const proxyHost = proxyUrlObj.hostname;
+  const proxyPort = Number(proxyUrlObj.port || (proxyUrlObj.protocol === 'https:' ? 443 : 80));
+  const useTls = proxyUrlObj.protocol === 'https:';
+  const username = proxyUrlObj.username ? decodeURIComponent(proxyUrlObj.username) : '';
+  const password = proxyUrlObj.password ? decodeURIComponent(proxyUrlObj.password) : '';
+  const authHeader =
+    username || password
+      ? `Proxy-Authorization: Basic ${Buffer.from(`${username}:${password}`).toString('base64')}\r\n`
+      : '';
+
+  return class HttpConnectPromisedSocket extends extensions.PromisedNetSockets {
+    override async connect(port: number, ip: string): Promise<this> {
+      const self = this as unknown as {
+        client?: net.Socket;
+        closed: boolean;
+        stream: Buffer;
+        canRead?: Promise<boolean>;
+        resolveRead?: (v: boolean) => void;
+      };
+      self.stream = Buffer.alloc(0);
+      self.closed = false;
+      self.canRead = new Promise<boolean>((resolve) => {
+        self.resolveRead = resolve;
+      });
+
+      const rawSock: net.Socket = await new Promise((resolve, reject) => {
+        let settled = false;
+        const sock: net.Socket = useTls
+          ? tls.connect({ host: proxyHost, port: proxyPort, servername: proxyHost })
+          : net.connect({ host: proxyHost, port: proxyPort });
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            sock.destroy();
+            reject(new Error(`HTTP 代理握手超时 (${proxyHost}:${proxyPort})`));
+          }
+        }, 10000);
+
+        let headerBuf = Buffer.alloc(0);
+        const fail = (err: Error) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            sock.removeAllListeners();
+            sock.destroy();
+            reject(err);
+          }
+        };
+
+        const onConnect = () => {
+          sock.write(`CONNECT ${ip}:${port} HTTP/1.1\r\nHost: ${ip}:${port}\r\n${authHeader}\r\n`);
+        };
+        const onData = (chunk: Buffer) => {
+          headerBuf = Buffer.concat([headerBuf, chunk]);
+          if (headerBuf.length > 16384) {
+            fail(new Error('HTTP 代理响应头过大'));
+            return;
+          }
+          const sepIdx = headerBuf.indexOf('\r\n\r\n');
+          if (sepIdx === -1) return;
+          sock.off('data', onData);
+          sock.off('error', onHandshakeErr);
+          sock.off('close', onHandshakeClose);
+          clearTimeout(timer);
+          const headStr = headerBuf.slice(0, sepIdx).toString('latin1');
+          const statusLine = headStr.split(/\r?\n/)[0] || '';
+          if (!/^HTTP\/\d\.\d\s+200\b/i.test(statusLine)) {
+            sock.destroy();
+            if (!settled) {
+              settled = true;
+              reject(new Error(`HTTP 代理 CONNECT 拒绝: ${statusLine || '未知响应'}`));
+            }
+            return;
+          }
+          const remainder = headerBuf.slice(sepIdx + 4);
+          if (remainder.length > 0) {
+            self.stream = Buffer.concat([self.stream, remainder]);
+          }
+          if (!settled) {
+            settled = true;
+            resolve(sock);
+          }
+        };
+        const onHandshakeErr = (err: Error) => fail(err);
+        const onHandshakeClose = () => fail(new Error('HTTP 代理在 CONNECT 握手期间断开'));
+
+        sock.once(useTls ? 'secureConnect' : 'connect', onConnect);
+        sock.on('data', onData);
+        sock.once('error', onHandshakeErr);
+        sock.once('close', onHandshakeClose);
+      });
+
+      self.client = rawSock;
+      rawSock.on('close', () => {
+        if (self.client && self.client.destroyed) {
+          self.resolveRead?.(false);
+          self.closed = true;
+        }
+      });
+      await this.receive();
+      if (self.stream.length > 0) {
+        self.resolveRead?.(true);
+      }
+      return this;
+    }
+
+    override toString(): string {
+      return 'HttpConnectPromisedSocket';
+    }
+  };
+}
+
+function buildTgClientOptions(): {
+  connectionRetries: number;
+  useWSS: boolean;
+  proxy?: { ip: string; port: number; socksType: 4 | 5; timeout?: number; username?: string; password?: string };
+  networkSocket?: typeof extensions.PromisedNetSockets;
+} {
+  const rawProxy = String(activeTgProxyProvider?.() || '').trim();
+  if (!rawProxy) {
+    return { connectionRetries: 3, useWSS: true };
+  }
+  try {
+    const parsed = new URL(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawProxy) ? rawProxy : `http://${rawProxy}`);
+    const proto = parsed.protocol.toLowerCase();
+    const host = parsed.hostname;
+    const port = Number(parsed.port || 0);
+    if (!host || !port) {
+      return { connectionRetries: 3, useWSS: true };
+    }
+    if (proto.startsWith('socks')) {
+      return {
+        connectionRetries: 3,
+        useWSS: false,
+        proxy: {
+          ip: host,
+          port,
+          socksType: proto.startsWith('socks4') ? 4 : 5,
+          timeout: 10,
+          username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+          password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+        },
+      };
+    }
+    if (proto === 'http:' || proto === 'https:') {
+      return {
+        connectionRetries: 3,
+        useWSS: false,
+        networkSocket: buildHttpConnectSocketClass(parsed),
+      };
+    }
+  } catch {
+    // fallback cleanly if proxy string is invalid
+  }
+  return { connectionRetries: 3, useWSS: true };
+}
+
 async function createAndConnectClient(apiId: number, apiHash: string, sessionStr = ''): Promise<TelegramClient> {
-  const client = new TelegramClient(new StringSession(sessionStr), apiId, apiHash, {
-    connectionRetries: 3,
-    useWSS: true,
-  });
+  const client = new TelegramClient(new StringSession(sessionStr), apiId, apiHash, buildTgClientOptions());
   await client.connect();
   return client;
 }
@@ -1638,10 +1628,14 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           }
         } else {
           log(`未填写标签：开始遍历已加群组与频道（共 ${targetDialogIds.length} 个对话，${limitDesc}）...`);
-          for (const dId of targetDialogIds) {
+          for (let idx = 0; idx < targetDialogIds.length; idx++) {
+            const dId = targetDialogIds[idx];
             if (signal.aborted) break;
             if (messageLimit > 0 && collectedMap.size >= messageLimit) break;
             const remaining = messageLimit > 0 ? messageLimit - collectedMap.size : undefined;
+            const remainingDialogs = Math.max(1, targetDialogIds.length - idx);
+            const perDialogQuota =
+              remaining !== undefined ? Math.max(1, Math.ceil(remaining / remainingDialogs)) : undefined;
             const dlg = tgState.dialogs.find((d) => d.id === dId);
             const entity = tgEntityMap.get(dId) || (await client.getEntity(/^-?\d+$/.test(dId) ? Number(dId) : dId));
             await expandAndRecordForEntity(
@@ -1649,20 +1643,24 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
               dId,
               dlg?.title || dId,
               dlg?.username || '',
-              remaining,
+              perDialogQuota,
             );
           }
         }
       } else if (sourceMode === 'dialog' && (dialogScope === 'folder' || dialogScope === 'multi')) {
         log(`正在检索${targetLabel}内的 ${targetDialogIds.length} 个群组/频道（${limitDesc}）...`);
-        for (const dId of targetDialogIds) {
+        for (let idx = 0; idx < targetDialogIds.length; idx++) {
+          const dId = targetDialogIds[idx];
           if (signal.aborted) break;
           if (messageLimit > 0 && collectedMap.size >= messageLimit) break;
           const remaining = messageLimit > 0 ? messageLimit - collectedMap.size : undefined;
+          const remainingDialogs = Math.max(1, targetDialogIds.length - idx);
+          const perDialogQuota =
+            remaining !== undefined ? Math.max(1, Math.ceil(remaining / remainingDialogs)) : undefined;
           const dlg = tgState.dialogs.find((d) => d.id === dId);
           try {
             const entity = tgEntityMap.get(dId) || (await client.getEntity(/^-?\d+$/.test(dId) ? Number(dId) : dId));
-            await expandAndRecordForEntity(entity, dId, dlg?.title || dId, dlg?.username || '', remaining);
+            await expandAndRecordForEntity(entity, dId, dlg?.title || dId, dlg?.username || '', perDialogQuota);
           } catch (chatErr) {
             log(`[警告] 读取群组「${dlg?.title || dId}」失败: ${chatErr instanceof Error ? chatErr.message : String(chatErr)}`, 'warn');
           }
@@ -1679,7 +1677,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           ));
 
         const entityObj = entity as { id?: unknown; title?: string; username?: string };
-        const chatIdStr = String(entityObj.id ?? targetQuery);
+        const chatIdStr = extractPeerIdSafe(entity as Api.TypeInputPeer) || String(entityObj.id ?? targetQuery);
         const chatTitle = String(entityObj.title || entityObj.username || targetLabel);
         const chatUsername = String(entityObj.username || '');
 
@@ -1712,10 +1710,10 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
       const globalHistory = loadHistoryIndex();
       const rootFolderMedia = skipExistingByName ? scanFolderMediaIndex(resolvedDir) : null;
       if (useArchive || skipExistingByName) {
-        log(
-          `已加载全局去重文本（${globalHistory.total} 条记录）${skipExistingByName ? `与保存目录已有媒体（${rootFolderMedia?.count || 0} 个）` : ''}，命中将自动跳过。`,
-          'info',
-        );
+        const dedupNotes: string[] = [];
+        if (useArchive) dedupNotes.push(`全局去重文本（${globalHistory.total} 条记录）`);
+        if (skipExistingByName) dedupNotes.push(`保存目录已有媒体（${rootFolderMedia?.count || 0} 个）`);
+        log(`已加载${dedupNotes.join('与')}，命中将自动跳过。`, 'info');
       }
 
       const getChatSaveContext = (itemChatTitle: string) => {
@@ -1781,7 +1779,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         const msgId = Number(msg.id);
         const archiveKey = `${chatIdStr}_${msgId}`;
         const msgUrl = buildTgMessageLink(chatUsername, chatIdStr, msgId);
-        const checkGlobalHistory = useArchive || skipExistingByName;
+        const checkGlobalHistory = useArchive;
 
         if (checkGlobalHistory && (globalHistory.tgKeys.has(archiveKey) || archiveCtx.keys.has(archiveKey))) {
           log(`# 消息 #${msgId} 命中全局去重文本，跳过 ${msgUrl}`, 'skip', 'skipped');
@@ -1801,9 +1799,10 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           origFn,
           classified.kind,
         );
-        const fileStem = path.basename(fileName, path.extname(fileName)).toLowerCase();
+        const fileStemOrig = path.basename(fileName, path.extname(fileName));
+        const fileStem = fileStemOrig.toLowerCase();
 
-        if (checkGlobalHistory && globalHistory.stems.has(fileStem)) {
+        if (checkGlobalHistory && globalHistory.tgStems.has(fileStem)) {
           log(`# ${fileName} 命中全局去重文本同名记录，跳过 ${msgUrl}`, 'skip', 'skipped');
           continue;
         }
@@ -1883,7 +1882,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           const savedSize = fs.statSync(destPath).size;
           existingStems.add(fileStem);
 
-          const artifactRoot = IS_CLOUD_SANDBOX ? SANDBOX_DOWNLOADS_ROOT : activeDownloadsRoot;
+          const artifactRoot = IS_CLOUD_SANDBOX ? SANDBOX_DOWNLOADS_ROOT : resolvedDir;
           const relPath = path.relative(artifactRoot, destPath).replace(/\\/g, '/');
           addArtifact({
             name: fileName,
@@ -1893,7 +1892,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           });
 
           if (captionMode === 'txt') {
-            const txtName = `${fileStem}.txt`;
+            const txtName = `${fileStemOrig}.txt`;
             const txtPath = path.resolve(targetSaveDir, txtName);
             const dateIso = msg.date ? new Date(msg.date * 1000).toISOString() : '';
             const txtBody = [
@@ -1912,7 +1911,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
               kind: 'text',
             });
           } else if (captionMode === 'json') {
-            const jsonName = `${fileStem}.json`;
+            const jsonName = `${fileStemOrig}.json`;
             const jsonPath = path.resolve(targetSaveDir, jsonName);
             const jsonBody = JSON.stringify(
               {
@@ -1940,6 +1939,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           if (useArchive) {
             archiveCtx.keys.add(archiveKey);
             globalHistory.tgKeys.add(archiveKey);
+            globalHistory.tgStems.add(fileStem);
             globalHistory.stems.add(fileStem);
             appendHistoryEntry({
               filename: fileName,

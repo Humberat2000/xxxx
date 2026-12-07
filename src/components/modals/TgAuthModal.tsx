@@ -27,28 +27,48 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [step, setStep] = useState<'credentials' | 'code' | 'password'>('credentials');
+  const [localStepOverride, setLocalStepOverride] = useState<'credentials' | 'code' | 'password' | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   if (!open) return null;
 
-  const activeStage =
+  const backendStage: 'credentials' | 'code' | 'password' =
     tgStatus.stage === 'awaiting_password'
       ? 'password'
       : tgStatus.stage === 'awaiting_code'
         ? 'code'
         : step;
+  const activeStage = localStepOverride ?? backendStage;
 
   const handleSendCode = async (e: React.FormEvent) => {
     e.preventDefault();
+    const apiIdClean = apiId.trim();
+    const apiHashClean = apiHash.trim();
+    const phoneClean = phoneNumber.trim().replace(/[\s-]+/g, '');
+    const apiIdNum = Number(apiIdClean);
+    if (!/^\d+$/.test(apiIdClean) || !Number.isInteger(apiIdNum) || apiIdNum <= 0) {
+      setError('API ID 必须是正整数（可在 my.telegram.org 申请）');
+      return;
+    }
+    if (apiHashClean.length < 16) {
+      setError('请填写有效的 API Hash（至少 16 位字符）');
+      return;
+    }
+    if (!/^\+?[0-9]{6,20}$/.test(phoneClean)) {
+      setError('请填写带国际区号的手机号，例如 +8613800138000');
+      return;
+    }
+
     setLoading(true);
     setError('');
     try {
       await consoleApi.tgSendCode({
-        api_id: Number(apiId.trim()),
-        api_hash: apiHash.trim(),
-        phone_number: phoneNumber.trim(),
+        api_id: apiIdNum,
+        api_hash: apiHashClean,
+        phone_number: phoneClean,
       });
+      setLocalStepOverride(null);
       setStep('code');
       onAuthSuccess({});
     } catch (err) {
@@ -64,6 +84,7 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
     setError('');
     try {
       const res = await consoleApi.tgVerifyCode(code.trim());
+      setLocalStepOverride(null);
       if (res.needsPassword) {
         setStep('password');
       } else {
@@ -83,6 +104,7 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
     setError('');
     try {
       const res = await consoleApi.tgVerifyPassword(password);
+      setLocalStepOverride(null);
       onAuthSuccess({ dialogs: res.dialogs, folders: res.folders });
       onClose();
     } catch (err) {
@@ -97,6 +119,7 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
     setError('');
     try {
       await consoleApi.tgLogout();
+      setLocalStepOverride(null);
       setStep('credentials');
       setCode('');
       setPassword('');
@@ -196,7 +219,11 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
               <div className="flex justify-between items-center gap-2 pt-3 border-t border-stone-100 dark:border-stone-800">
                 <button
                   type="button"
-                  onClick={() => setStep('credentials')}
+                  onClick={() => {
+                    setLocalStepOverride('credentials');
+                    setStep('credentials');
+                    setError('');
+                  }}
                   className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
                 >
                   返回上一步
@@ -228,7 +255,18 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
                   {error}
                 </div>
               )}
-              <div className="flex justify-end gap-2 pt-3 border-t border-stone-100 dark:border-stone-800">
+              <div className="flex justify-between items-center gap-2 pt-3 border-t border-stone-100 dark:border-stone-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalStepOverride('credentials');
+                    setStep('credentials');
+                    setError('');
+                  }}
+                  className="h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
+                >
+                  返回上一步
+                </button>
                 <button
                   type="submit"
                   disabled={loading || !password}
