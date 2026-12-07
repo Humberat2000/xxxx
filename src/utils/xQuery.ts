@@ -281,7 +281,7 @@ export function applyAutocompleteSuggestion(
 ): string {
   const cleanWord = String(selectedWord || '').trim().replace(/^#+/, '').trim();
   if (!cleanWord) return value;
-  const inserted = `#${cleanWord.replace(/\s+/g, '')}`;
+  const inserted = formatTokenClient(cleanWord, true) || `#${cleanWord.replace(/\s+/g, '')}`;
   const prefix = value.slice(0, frag.start);
   const suffix = value.slice(frag.end);
   const needsLeadingSpace = prefix.length > 0 && !/[\s(]$/.test(prefix);

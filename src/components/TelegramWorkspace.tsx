@@ -591,6 +591,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               placeholder="输入 #标签或关键词"
               className="w-full h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-sm focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
               words={lexiconWords}
+              entries={lexiconEntries}
               useOr={form.tagOr}
               wrapOrParens={false}
             />

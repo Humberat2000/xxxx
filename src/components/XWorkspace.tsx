@@ -243,6 +243,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 placeholder="输入关键词或 #标签"
                 className="w-full h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15"
                 words={lexiconWords}
+                entries={lexiconEntries}
                 useOr={searchForm.keywordOr}
               />
               <button
@@ -737,6 +738,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   placeholder="输入关键词或 #标签"
                   className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
                   words={lexiconWords}
+                  entries={lexiconEntries}
                   useOr={linksForm.keywordOr}
                 />
                 <button

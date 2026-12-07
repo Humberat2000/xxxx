@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -21,7 +22,7 @@ import type {
   BuiltinLexiconUpdatePayload,
   TranslateLangCode,
 } from '../types/console';
-import { isWordInQuery, toggleKeywordInQuery } from '../utils/xQuery';
+import { isWordInQuery, toggleKeywordInQuery, TRANSLATE_LANG_LABEL } from '../utils/xQuery';
 import { SelectField } from './SelectField';
 
 type LexiconSortBy = 'default' | 'name' | 'clicks';
@@ -165,6 +166,8 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
 
   const lastTagDeleteEventRef = useRef<Event | null>(null);
   const newCatInputRef = useRef<HTMLInputElement>(null);
+  const listScrollRef = useRef<HTMLDivElement>(null);
+  const lastAutoScrolledMatchKeyRef = useRef<string>('');
   const draggingWordRef = useRef<string | null>(null);
   const draggingCategoryRef = useRef<string | null>(null);
   const dragRafRef = useRef<number | null>(null);
@@ -231,6 +234,94 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
     });
     return map;
   }, [entries]);
+
+  const duplicateMatch = useMemo(() => {
+    const cleaned = newWordInput
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/^"+|"+$/g, '')
+      .trim();
+    if (!cleaned) return null;
+    const exactKey = cleaned.toLowerCase();
+    const compactKey = exactKey.replace(/\s+/g, '');
+    if (!compactKey) return null;
+
+    const langs: TranslateLangCode[] = ['zh', 'en', 'ja', 'ko'];
+    const findMatch = (useCompact: boolean) => {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        for (const lang of langs) {
+          for (const raw of entry[lang] || []) {
+            const text = String(raw || '').trim();
+            if (!text) continue;
+            const norm = text.replace(/^#+/, '').trim().toLowerCase();
+            const matched = useCompact
+              ? norm.replace(/\s+/g, '') === compactKey
+              : norm === exactKey;
+            if (matched) {
+              const zhList = (entry.zh || []).map((z) => String(z || '').trim()).filter(Boolean);
+              const displayZh = zhList[0] || text;
+              const zhKeys = new Set(zhList.map((z) => z.toLowerCase()));
+              const category = String(entry.category || '').trim() || '未分类';
+              return {
+                entry,
+                index: i,
+                matchedLang: lang,
+                matchedText: text,
+                displayZh,
+                zhKeys,
+                category,
+              };
+            }
+          }
+        }
+      }
+      return null;
+    };
+
+    return findMatch(false) || findMatch(true);
+  }, [newWordInput, entries]);
+
+  const scrollToMatchedChineseWord = (targetZh: string) => {
+    const container = listScrollRef.current;
+    if (!container || !targetZh) return false;
+    const targetLower = targetZh.trim().toLowerCase();
+    const buttons = container.querySelectorAll<HTMLElement>('[data-lexicon-zh-key]');
+    let targetEl: HTMLElement | null = null;
+    for (let i = 0; i < buttons.length; i++) {
+      if (buttons[i].dataset.lexiconZhKey === targetLower) {
+        targetEl = buttons[i];
+        break;
+      }
+    }
+    if (!targetEl) return false;
+    const cRect = container.getBoundingClientRect();
+    const tRect = targetEl.getBoundingClientRect();
+    const offsetTop = tRect.top - cRect.top + container.scrollTop;
+    const nextTop = Math.max(0, offsetTop - container.clientHeight / 2 + tRect.height / 2);
+    container.scrollTo({ top: nextTop, behavior: 'smooth' });
+    return true;
+  };
+
+  useEffect(() => {
+    if (!open || !duplicateMatch) {
+      lastAutoScrolledMatchKeyRef.current = '';
+      return;
+    }
+    if (activeCategory !== 'all' && activeCategory !== duplicateMatch.category) {
+      setActiveCategory('all');
+      return;
+    }
+    const matchKey = `${duplicateMatch.index}:${duplicateMatch.displayZh.toLowerCase()}:${activeCategory}:${groupView}`;
+    if (lastAutoScrolledMatchKeyRef.current === matchKey) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      if (scrollToMatchedChineseWord(duplicateMatch.displayZh)) {
+        lastAutoScrolledMatchKeyRef.current = matchKey;
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [open, duplicateMatch, activeCategory, groupView]);
 
   const categories = useMemo(() => {
     const seen = new Set<string>();
@@ -624,6 +715,11 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
   const renderTag = (item: WordItem) => {
     const { word, clicks, entry, category } = item;
     const active = isWordInQuery(currentQuery, word);
+    const wordLower = word.toLowerCase();
+    const isDuplicateHighlight = Boolean(
+      duplicateMatch &&
+        (duplicateMatch.zhKeys.has(wordLower) || (entry && entry === duplicateMatch.entry)),
+    );
     const baseTip = entry
       ? `大类: ${category} · 点击 ${clicks} 次 | 中文: ${(entry.zh || []).join(', ') || '—'} | EN: ${(entry.en || []).join(', ') || '—'} | JA: ${(entry.ja || []).join(', ') || '—'} | KO: ${(entry.ko || []).join(', ') || '—'}`
       : `大类: ${category}`;
@@ -635,13 +731,18 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           key={word}
           type="button"
           data-lexicon-tag="true"
+          data-lexicon-zh-key={wordLower}
           disabled={isDel}
           title={`点击直接删除「${word}」`}
           onClick={(e) => {
             lastTagDeleteEventRef.current = e.nativeEvent;
             void handleDelete(word);
           }}
-          className="group relative inline-flex items-center justify-center px-2.5 py-1 rounded-md text-xs font-medium border border-rose-300/90 dark:border-rose-800/80 bg-white dark:bg-[#1C1B19] text-stone-800 dark:text-stone-100 hover:bg-rose-600 hover:border-rose-600 hover:text-white dark:hover:bg-rose-600 dark:hover:border-rose-600 transition-colors cursor-pointer disabled:opacity-50 overflow-hidden"
+          className={`group relative inline-flex items-center justify-center px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer disabled:opacity-50 overflow-hidden ${
+            isDuplicateHighlight
+              ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/60 text-amber-950 dark:text-amber-100 ring-2 ring-amber-400/80'
+              : 'border-rose-300/90 dark:border-rose-800/80 bg-white dark:bg-[#1C1B19] text-stone-800 dark:text-stone-100'
+          } hover:bg-rose-600 hover:border-rose-600 hover:text-white dark:hover:bg-rose-600 dark:hover:border-rose-600`}
         >
           <span className="transition-opacity duration-150 group-hover:opacity-15 group-hover:line-through whitespace-nowrap">
             {word}
@@ -670,12 +771,15 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
         <button
           key={word}
           type="button"
+          data-lexicon-zh-key={wordLower}
           title={baseTip}
           onClick={() => openEditorForWord(word)}
           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
             isEditingThis
               ? 'bg-amber-600 border-amber-600 text-white'
-              : 'bg-white dark:bg-[#1C1B19] border-amber-200 dark:border-amber-800/70 text-stone-800 dark:text-stone-100 hover:border-amber-500'
+              : isDuplicateHighlight
+                ? 'bg-amber-100 dark:bg-amber-900/60 border-amber-500 text-amber-950 dark:text-amber-50 ring-2 ring-amber-400/80'
+                : 'bg-white dark:bg-[#1C1B19] border-amber-200 dark:border-amber-800/70 text-stone-800 dark:text-stone-100 hover:border-amber-500'
           }`}
         >
           <Pencil className="w-3 h-3 opacity-70 shrink-0" />
@@ -703,6 +807,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
         role="button"
         tabIndex={0}
         aria-pressed={active}
+        data-lexicon-zh-key={wordLower}
         draggable={canDrag}
         onDragStart={(e) => {
           if (!canDrag) return;
@@ -775,19 +880,34 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
             triggerTagToggle();
           }
         }}
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer select-none ${
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-all cursor-pointer select-none ${
           isDragging ? 'opacity-45' : ''
         } ${
           isWordDropOver
             ? 'ring-2 ring-[#C96442] dark:ring-[#D97757] border-[#C96442] dark:border-[#D97757]'
             : ''
         } ${
-          active
-            ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
-            : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
+          isDuplicateHighlight
+            ? active
+              ? 'bg-[#C96442] dark:bg-[#D97757] border-amber-400 text-white ring-2 ring-amber-400 ring-offset-1 dark:ring-offset-[#161513] shadow-sm'
+              : 'bg-amber-100 dark:bg-amber-900/60 border-amber-500 dark:border-amber-400 text-amber-950 dark:text-amber-50 ring-2 ring-amber-400/85 dark:ring-amber-400/75 shadow-sm'
+            : active
+              ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
+              : 'bg-white dark:bg-[#1C1B19] border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757]'
         }`}
       >
         <span>{withHash ? `#${word}` : word}</span>
+        {isDuplicateHighlight && (
+          <span
+            className={`text-[10px] font-semibold px-1 py-px rounded ${
+              active
+                ? 'bg-white/20 text-white'
+                : 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
+            }`}
+          >
+            重复
+          </span>
+        )}
         {clicks > 0 && (
           <span
             className={`text-[10px] font-mono tabular-nums ${
@@ -1164,7 +1284,11 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           value={newWordInput}
           onChange={(e) => setNewWordInput(e.target.value)}
           placeholder="输入中/英/日/韩词汇"
-          className="flex-1 min-w-[180px] h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+          className={`flex-1 min-w-[180px] h-9 px-3 rounded-lg border bg-white dark:bg-[#1C1B19] text-xs focus:outline-none ${
+            duplicateMatch
+              ? 'border-amber-500 dark:border-amber-400 focus:border-amber-500'
+              : 'border-stone-200 dark:border-stone-700 focus:border-[#C96442] dark:focus:border-[#D97757]'
+          }`}
         />
         <button
           type="submit"
@@ -1175,6 +1299,44 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           <span>{adding ? '补齐中...' : '添加并补齐四语'}</span>
         </button>
       </form>
+
+      {duplicateMatch && (
+        <div className="rounded-lg px-3 py-2 text-xs border bg-amber-50/90 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700/80 text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1.5 min-w-0">
+            <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="break-all">
+              词库中已存在重复词汇（{TRANSLATE_LANG_LABEL[duplicateMatch.matchedLang]}：
+              <strong>{duplicateMatch.matchedText}</strong>），对应中文词条为「
+              <strong>#{duplicateMatch.displayZh}</strong>」（{duplicateMatch.category}），已在下方高亮定位。
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => scrollToMatchedChineseWord(duplicateMatch.displayZh)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-stone-800 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 font-medium hover:bg-amber-100/70 dark:hover:bg-stone-700 cursor-pointer"
+            >
+              定位
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditMode(true);
+                setDeleteMode(false);
+                openEditorForEntry(
+                  duplicateMatch.entry,
+                  duplicateMatch.index,
+                  duplicateMatch.displayZh,
+                );
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-stone-800 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 font-medium hover:bg-amber-100/70 dark:hover:bg-stone-700 cursor-pointer"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>修改词条</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -1298,12 +1460,12 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
         flatVisibleItems.length === 0 ? (
           <div className="py-5 text-center text-xs text-stone-500 dark:text-stone-400">暂无词条</div>
         ) : (
-          <div className="ui-scroll max-h-72 overflow-y-auto pr-1 flex flex-wrap gap-2">
+          <div ref={listScrollRef} className="ui-scroll max-h-72 overflow-y-auto pr-1 flex flex-wrap gap-2">
             {flatVisibleItems.map((item) => renderTag(item))}
           </div>
         )
       ) : (
-        <div className="ui-scroll max-h-80 overflow-y-auto pr-1 space-y-3">
+        <div ref={listScrollRef} className="ui-scroll max-h-80 overflow-y-auto pr-1 space-y-3">
           {groupedSections.map((sec, secIdx) => {
             const totalInCategory = allItems.filter((it) => it.category === sec.category).length;
             const isSectionDrop = dragOverCategory === `sec:${sec.category}`;
