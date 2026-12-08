@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import {
   countCustomizedExtraModelParams,
@@ -8,6 +9,7 @@ import {
   type AiReasoningEffort,
   type AiResponseFormatMode,
 } from '../../ai_model_params';
+import { SelectField } from './SelectField';
 
 interface ModelParamsEditorFieldsProps {
   idPrefix: string;
@@ -126,9 +128,9 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {/* Model Adaptation Context Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-100 dark:border-stone-800 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-stone-100 dark:border-stone-800 text-[11px]">
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-medium text-stone-700 dark:text-stone-200 truncate">
             {profile.familyLabel}
@@ -146,10 +148,10 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
         )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {/* reasoning_effort (placed first because changing it may dynamically show/hide sampling & penalties) */}
+      <div className="divide-y divide-stone-100 dark:divide-stone-800/80">
+        {/* reasoning_effort */}
         {profile.reasoningEffort.visible && (
-          <div className="rounded-lg border border-stone-200/80 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] px-3 py-2.5 space-y-1.5">
+          <div className="py-3 first:pt-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-reasoning-effort`}
@@ -166,11 +168,14 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                 </span>
               )}
             </div>
-            <select
+            <SelectField
               id={`${idPrefix}-reasoning-effort`}
               value={profile.reasoningEffort.effective}
-              onChange={(e) => {
-                const nextVal = e.target.value as AiReasoningEffort;
+              fullWidth
+              tone="soft"
+              textSize="xs"
+              onChange={(val) => {
+                const nextVal = val as AiReasoningEffort;
                 const stored: AiReasoningEffort =
                   profile.reasoningEffort.defaultValue && nextVal === profile.reasoningEffort.defaultValue
                     ? 'auto'
@@ -178,14 +183,11 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                 onChange({ grok_reasoning_effort: stored });
                 onCommit?.({ grok_reasoning_effort: stored });
               }}
-              className="w-full h-8 px-2.5 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs font-mono text-stone-800 dark:text-stone-200 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-            >
-              {profile.reasoningEffort.options.map((opt) => (
-                <option key={opt} value={opt}>
-                  {getReasoningLabel(opt)}
-                </option>
-              ))}
-            </select>
+              options={profile.reasoningEffort.options.map((opt) => ({
+                value: opt,
+                label: getReasoningLabel(opt),
+              }))}
+            />
             <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
               {profile.reasoningEffort.hint}
             </p>
@@ -194,7 +196,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
 
         {/* temperature */}
         {profile.temperature.visible && (
-          <div className="rounded-lg border border-stone-200/80 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] px-3 py-2.5 space-y-1.5">
+          <div className="py-3 first:pt-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-temperature`}
@@ -271,7 +273,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
 
         {/* top_p */}
         {profile.topP.visible && (
-          <div className="rounded-lg border border-stone-200/80 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] px-3 py-2.5 space-y-1.5">
+          <div className="py-3 first:pt-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-top-p`}
@@ -336,7 +338,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
 
         {/* presence_penalty */}
         {profile.presencePenalty.visible && (
-          <div className="rounded-lg border border-stone-200/80 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] px-3 py-2.5 space-y-1.5">
+          <div className="py-3 first:pt-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-presence-penalty`}
@@ -395,7 +397,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
 
         {/* frequency_penalty */}
         {profile.frequencyPenalty.visible && (
-          <div className="rounded-lg border border-stone-200/80 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] px-3 py-2.5 space-y-1.5">
+          <div className="py-3 first:pt-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-frequency-penalty`}
@@ -452,141 +454,146 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
           </div>
         )}
 
-        {/* max_tokens */}
-        {profile.maxTokens.visible && (
-          <div className="rounded-lg border border-stone-200/80 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] px-3 py-2.5 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor={`${idPrefix}-max-tokens`}
-                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
-              >
-                <span className="shrink-0 whitespace-nowrap">最大字数</span>
-                <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
-                  {profile.maxTokens.field}
-                </span>
-              </label>
-              <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                <span className="text-[11px] font-mono text-stone-400 dark:text-stone-500">
-                  ≤ {profile.maxTokens.max.toLocaleString()}
-                </span>
-                {maxTokensDraft && (
-                  <button
-                    type="button"
-                    onClick={() => commitMaxTokens('')}
-                    className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
+        {/* max_tokens + seed */}
+        {(profile.maxTokens.visible || profile.seed.visible) && (
+          <div className="py-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {profile.maxTokens.visible && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor={`${idPrefix}-max-tokens`}
+                    className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
                   >
-                    清除
-                  </button>
-                )}
+                    <span className="shrink-0 whitespace-nowrap">最大字数</span>
+                    <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
+                      {profile.maxTokens.field}
+                    </span>
+                  </label>
+                  <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+                    <span className="text-[11px] font-mono text-stone-400 dark:text-stone-500">
+                      ≤ {profile.maxTokens.max.toLocaleString()}
+                    </span>
+                    {maxTokensDraft && (
+                      <button
+                        type="button"
+                        onClick={() => commitMaxTokens('')}
+                        className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  id={`${idPrefix}-max-tokens`}
+                  type="number"
+                  min={profile.maxTokens.min}
+                  max={profile.maxTokens.max}
+                  step={16}
+                  value={maxTokensDraft}
+                  onChange={(e) => setMaxTokensDraft(e.target.value)}
+                  onBlur={(e) => commitMaxTokens(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitMaxTokens((e.target as HTMLInputElement).value);
+                    }
+                  }}
+                  placeholder="留空 = 不限制长度（推荐）"
+                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50/70 dark:bg-[#161513] text-xs font-mono text-stone-800 dark:text-stone-200 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                />
+                <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+                  {profile.maxTokens.hint}
+                </p>
               </div>
-            </div>
-            <input
-              id={`${idPrefix}-max-tokens`}
-              type="number"
-              min={profile.maxTokens.min}
-              max={profile.maxTokens.max}
-              step={16}
-              value={maxTokensDraft}
-              onChange={(e) => setMaxTokensDraft(e.target.value)}
-              onBlur={(e) => commitMaxTokens(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  commitMaxTokens((e.target as HTMLInputElement).value);
-                }
-              }}
-              placeholder="留空 = 不限制长度（推荐）"
-              className="w-full h-8 px-2.5 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs font-mono text-stone-800 dark:text-stone-200 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-            />
-            <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
-              {profile.maxTokens.hint}
-            </p>
+            )}
+
+            {profile.seed.visible && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor={`${idPrefix}-seed`}
+                    className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
+                  >
+                    <span className="shrink-0 whitespace-nowrap">固定种子</span>
+                    <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
+                      seed
+                    </span>
+                  </label>
+                  {seedDraft && (
+                    <button
+                      type="button"
+                      onClick={() => commitSeed('')}
+                      className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      清除
+                    </button>
+                  )}
+                </div>
+                <input
+                  id={`${idPrefix}-seed`}
+                  type="number"
+                  min={0}
+                  max={2147483647}
+                  step={1}
+                  value={seedDraft}
+                  onChange={(e) => setSeedDraft(e.target.value)}
+                  onBlur={(e) => commitSeed(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitSeed((e.target as HTMLInputElement).value);
+                    }
+                  }}
+                  placeholder="留空 = 每次随机生成"
+                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50/70 dark:bg-[#161513] text-xs font-mono text-stone-800 dark:text-stone-200 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                />
+                <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+                  {profile.seed.hint}
+                </p>
+              </div>
+            )}
           </div>
         )}
 
-        {/* seed */}
-        {profile.seed.visible && (
-          <div className="rounded-lg border border-stone-200/80 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] px-3 py-2.5 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
+        {/* response_format */}
+        {profile.responseFormat.visible && (
+          <div className="py-3 last:pb-0 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-[180px] flex-1">
               <label
-                htmlFor={`${idPrefix}-seed`}
-                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
+                htmlFor={`${idPrefix}-response-format`}
+                className="inline-flex items-baseline gap-1.5 text-xs font-medium text-stone-800 dark:text-stone-200"
               >
-                <span className="shrink-0 whitespace-nowrap">固定种子</span>
-                <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
-                  seed
+                <span className="shrink-0 whitespace-nowrap">返回格式</span>
+                <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500">
+                  response_format
                 </span>
               </label>
-              {seedDraft && (
-                <button
-                  type="button"
-                  onClick={() => commitSeed('')}
-                  className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  清除
-                </button>
-              )}
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
+                {profile.responseFormat.hint}
+              </p>
             </div>
-            <input
-              id={`${idPrefix}-seed`}
-              type="number"
-              min={0}
-              max={2147483647}
-              step={1}
-              value={seedDraft}
-              onChange={(e) => setSeedDraft(e.target.value)}
-              onBlur={(e) => commitSeed(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  commitSeed((e.target as HTMLInputElement).value);
-                }
-              }}
-              placeholder="留空 = 每次随机生成"
-              className="w-full h-8 px-2.5 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs font-mono text-stone-800 dark:text-stone-200 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-            />
-            <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
-              {profile.seed.hint}
-            </p>
+            <div className="w-48 shrink-0">
+              <SelectField
+                id={`${idPrefix}-response-format`}
+                value={profile.responseFormat.effective}
+                fullWidth
+                tone="soft"
+                textSize="xs"
+                onChange={(val) => {
+                  const nextVal = val as AiResponseFormatMode;
+                  onChange({ grok_response_format: nextVal });
+                  onCommit?.({ grok_response_format: nextVal });
+                }}
+                options={profile.responseFormat.options.map((opt) => ({
+                  value: opt,
+                  label: RESPONSE_FORMAT_LABELS[opt],
+                }))}
+              />
+            </div>
           </div>
         )}
       </div>
-
-      {/* response_format */}
-      {profile.responseFormat.visible && (
-        <div className="rounded-lg border border-stone-200/80 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="min-w-[170px] flex-1">
-            <label
-              htmlFor={`${idPrefix}-response-format`}
-              className="inline-flex items-baseline gap-1.5 text-xs font-medium text-stone-800 dark:text-stone-200"
-            >
-              <span className="shrink-0 whitespace-nowrap">返回格式</span>
-              <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500">
-                response_format
-              </span>
-            </label>
-            <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
-              {profile.responseFormat.hint}
-            </p>
-          </div>
-          <select
-            id={`${idPrefix}-response-format`}
-            value={profile.responseFormat.effective}
-            onChange={(e) => {
-              const nextVal = e.target.value as AiResponseFormatMode;
-              onChange({ grok_response_format: nextVal });
-              onCommit?.({ grok_response_format: nextVal });
-            }}
-            className="h-8 px-2.5 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs text-stone-800 dark:text-stone-200 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] shrink-0"
-          >
-            {profile.responseFormat.options.map((opt) => (
-              <option key={opt} value={opt}>
-                {RESPONSE_FORMAT_LABELS[opt]}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
     </div>
   );
 };
@@ -609,34 +616,26 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
   onReset,
 }) => {
   const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
 
   const customizedCount = countCustomizedExtraModelParams(value, model);
   const isAllDefault = customizedCount === 0;
 
   useEffect(() => {
     if (!open) return;
-    const handlePointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         setOpen(false);
       }
     };
-    document.addEventListener('mousedown', handlePointerDown);
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [open]);
 
   return (
-    <div ref={containerRef} className="relative inline-flex">
+    <>
       <button
         id={`${idPrefix}-model-params-btn`}
         type="button"
@@ -645,9 +644,9 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
         title={
           model.trim()
             ? `查看或调整「${model.trim()}」支持的推理与输出参数`
-            : '展开模型推理参数面板'
+            : '展开模型推理参数抽屉'
         }
-        className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+        className={`ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium whitespace-nowrap cursor-pointer shrink-0 ${
           open || customizedCount > 0
             ? 'border-[#C96442]/60 dark:border-[#D97757]/60 bg-[#C96442]/8 dark:bg-[#D97757]/12 text-[#B55535] dark:text-[#F0A88D]'
             : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-stone-600 dark:text-stone-300 hover:border-stone-300 dark:hover:border-stone-600 hover:text-stone-900 dark:hover:text-stone-100'
@@ -662,61 +661,78 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
         )}
       </button>
 
-      {open && (
-        <div
-          id={`${idPrefix}-model-params-popover`}
-          role="dialog"
-          aria-label="模型推理参数"
-          className="max-sm:fixed max-sm:inset-x-3 max-sm:top-20 sm:absolute sm:right-0 sm:top-full sm:mt-2 z-40 sm:w-[592px] max-h-[75vh] overflow-y-auto ui-scroll rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] shadow-xl p-4 space-y-3"
-        >
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-stone-100 dark:border-stone-800">
-            <div className="flex items-center gap-2 min-w-0">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757] shrink-0" />
-              <span className="text-xs font-semibold text-stone-900 dark:text-stone-100 shrink-0">
-                模型参数
-              </span>
-              {model.trim() && (
-                <span className="text-[11px] font-mono text-stone-500 dark:text-stone-400 truncate">
-                  {model.trim()}
-                </span>
-              )}
-              {customizedCount > 0 && (
-                <span className="text-[11px] font-mono text-[#C96442] dark:text-[#D97757] shrink-0">
-                  已调 {customizedCount}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                id={`${idPrefix}-model-params-reset`}
-                type="button"
-                disabled={isAllDefault}
-                onClick={onReset}
-                className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#C96442] dark:hover:text-[#D97757] disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>恢复默认</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                aria-label="关闭模型参数面板"
-                className="p-1 rounded-md text-stone-400 hover:text-stone-800 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
+      {open &&
+        createPortal(
+          <div
+            className="ui-modal-backdrop fixed inset-0 z-50 flex justify-end bg-stone-950/45 backdrop-blur-xs"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setOpen(false);
+            }}
+          >
+            <div
+              id={`${idPrefix}-model-params-popover`}
+              role="dialog"
+              aria-modal="true"
+              aria-label="模型推理参数"
+              className="ui-drawer-right w-full max-w-lg h-full bg-white dark:bg-[#1C1B19] border-l border-stone-200 dark:border-stone-800 shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <SlidersHorizontal className="w-4 h-4 text-[#C96442] dark:text-[#D97757] shrink-0" />
+                  <h3 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100 shrink-0">
+                    模型推理参数
+                  </h3>
+                  {customizedCount > 0 && (
+                    <span className="text-[11px] font-mono text-[#C96442] dark:text-[#D97757] shrink-0">
+                      · 已调 {customizedCount} 项
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    id={`${idPrefix}-model-params-reset`}
+                    type="button"
+                    disabled={isAllDefault}
+                    onClick={onReset}
+                    className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-stone-200 dark:border-stone-700 text-[11px] text-stone-600 dark:text-stone-300 hover:text-[#C96442] dark:hover:text-[#D97757] disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>恢复默认</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOpen(false)}
+                    aria-label="关闭模型参数面板"
+                    className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
 
-          <ModelParamsEditorFields
-            idPrefix={idPrefix}
-            model={model}
-            value={value}
-            onChange={onChange}
-            onCommit={onCommit}
-          />
-        </div>
-      )}
-    </div>
+              <div className="flex-1 overflow-y-auto ui-scroll px-5 py-4">
+                <ModelParamsEditorFields
+                  idPrefix={idPrefix}
+                  model={model}
+                  value={value}
+                  onChange={onChange}
+                  onCommit={onCommit}
+                />
+              </div>
+
+              <div className="px-5 py-3 border-t border-stone-200 dark:border-stone-800 flex items-center justify-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="ui-btn-tactile h-8 px-4 rounded-lg text-xs font-medium bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white cursor-pointer"
+                >
+                  完成
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 };

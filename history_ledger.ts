@@ -216,6 +216,24 @@ function getDb(): DatabaseSync {
       UNIQUE(source_key, target_lang)
     );
     CREATE INDEX IF NOT EXISTS idx_custom_lexicon_key ON custom_lexicon(source_key);
+
+    CREATE TABLE IF NOT EXISTS ai_filter_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      verdict TEXT NOT NULL,
+      x_pair_key TEXT DEFAULT '',
+      x_tweet_id TEXT DEFAULT '',
+      author TEXT DEFAULT '',
+      filename TEXT DEFAULT '',
+      media_url TEXT DEFAULT '',
+      thumb_url TEXT DEFAULT '',
+      orig_url TEXT DEFAULT '',
+      source_url TEXT DEFAULT '',
+      reason TEXT DEFAULT '',
+      model TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      UNIQUE(verdict, x_pair_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_filter_verdict_tid ON ai_filter_records(verdict, x_tweet_id);
   `);
 
   // One-time import from legacy downloaded_history.txt if SQLite table is empty
@@ -899,5 +917,150 @@ export function replaceCustomLexiconEntries(
   const total = Number(cntRow?.cnt || 0);
   return { imported, total, importedCount: imported, totalCount: total };
 }
+
+export interface AiFilterRecordRow {
+  id: number;
+  verdict: 'passed' | 'rejected';
+  x_pair_key: string;
+  x_tweet_id: string;
+  author: string;
+  filename: string;
+  media_url: string;
+  thumb_url: string;
+  orig_url: string;
+  source_url: string;
+  reason: string;
+  model: string;
+  created_at: string;
+}
+
+export function getAiFilterCounts(): { passed: number; rejected: number } {
+  const db = getDb();
+  const rows = db.prepare('SELECT verdict, COUNT(*) AS cnt FROM ai_filter_records GROUP BY verdict').all() as Array<{
+    verdict: string;
+    cnt: number;
+  }>;
+  const counts = { passed: 0, rejected: 0 };
+  for (const r of rows) {
+    const v = String(r.verdict || '').trim().toLowerCase();
+    if (v === 'passed') counts.passed = Number(r.cnt || 0);
+    if (v === 'rejected') counts.rejected = Number(r.cnt || 0);
+  }
+  return counts;
+}
+
+export function upsertAiFilterRecord(input: {
+  verdict: 'passed' | 'rejected';
+  x_pair_key: string;
+  x_tweet_id?: string;
+  author?: string;
+  filename?: string;
+  media_url?: string;
+  thumb_url?: string;
+  orig_url?: string;
+  source_url?: string;
+  reason?: string;
+  model?: string;
+  created_at?: string;
+}): void {
+  const db = getDb();
+  const v = input.verdict === 'passed' ? 'passed' : 'rejected';
+  const pk = String(input.x_pair_key || input.x_tweet_id || input.filename || input.media_url || '')
+    .trim()
+    .slice(0, 160);
+  if (!pk) return;
+  const tid = String(input.x_tweet_id || '').trim().slice(0, 64);
+  const ts = String(input.created_at || formatNowTimestamp()).trim();
+
+  if (v === 'passed') {
+    db.prepare("DELETE FROM ai_filter_records WHERE verdict = 'rejected' AND x_pair_key = ?").run(pk);
+  }
+  db.prepare(
+    `INSERT INTO ai_filter_records (
+       verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(verdict, x_pair_key) DO UPDATE SET
+       x_tweet_id = CASE WHEN excluded.x_tweet_id != '' THEN excluded.x_tweet_id ELSE ai_filter_records.x_tweet_id END,
+       author = CASE WHEN excluded.author != '' THEN excluded.author ELSE ai_filter_records.author END,
+       filename = CASE WHEN excluded.filename != '' THEN excluded.filename ELSE ai_filter_records.filename END,
+       media_url = CASE WHEN excluded.media_url != '' THEN excluded.media_url ELSE ai_filter_records.media_url END,
+       thumb_url = CASE WHEN excluded.thumb_url != '' THEN excluded.thumb_url ELSE ai_filter_records.thumb_url END,
+       orig_url = CASE WHEN excluded.orig_url != '' THEN excluded.orig_url ELSE ai_filter_records.orig_url END,
+       source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE ai_filter_records.source_url END,
+       reason = excluded.reason,
+       model = excluded.model,
+       created_at = excluded.created_at`,
+  ).run(
+    v,
+    pk,
+    tid,
+    String(input.author || '').trim().slice(0, 120),
+    String(input.filename || '').trim().slice(0, 255),
+    String(input.media_url || '').trim().slice(0, 600),
+    String(input.thumb_url || '').trim().slice(0, 600),
+    String(input.orig_url || '').trim().slice(0, 600),
+    String(input.source_url || '').trim().slice(0, 400),
+    String(input.reason || '').trim().slice(0, 300),
+    String(input.model || '').trim().slice(0, 120),
+    ts,
+  );
+}
+
+export function listAiFilterRecords(
+  verdict: 'all' | 'passed' | 'rejected' = 'all',
+  query = '',
+): { counts: { passed: number; rejected: number }; records: AiFilterRecordRow[] } {
+  const db = getDb();
+  const v = String(verdict || 'all').trim().toLowerCase();
+  const rows = (
+    v === 'passed' || v === 'rejected'
+      ? db
+          .prepare(
+            'SELECT id, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at FROM ai_filter_records WHERE verdict = ? ORDER BY id DESC',
+          )
+          .all(v)
+      : db
+          .prepare(
+            'SELECT id, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at FROM ai_filter_records ORDER BY id DESC',
+          )
+          .all()
+  ) as unknown as AiFilterRecordRow[];
+  const counts = getAiFilterCounts();
+  const ql = query.trim().toLowerCase();
+  const filtered = ql
+    ? rows.filter(
+        (r) =>
+          (r.x_pair_key || '').toLowerCase().includes(ql) ||
+          (r.x_tweet_id || '').toLowerCase().includes(ql) ||
+          (r.author || '').toLowerCase().includes(ql) ||
+          (r.filename || '').toLowerCase().includes(ql) ||
+          (r.reason || '').toLowerCase().includes(ql) ||
+          (r.source_url || '').toLowerCase().includes(ql) ||
+          (r.model || '').toLowerCase().includes(ql),
+      )
+    : rows;
+  return { counts, records: filtered.slice(0, 500) };
+}
+
+export function deleteAiFilterRecords(opts: {
+  id?: number;
+  verdict?: 'passed' | 'rejected';
+  clearAll?: boolean;
+}): { removed: number; counts: { passed: number; rejected: number } } {
+  const db = getDb();
+  let removed = 0;
+  if (opts.clearAll) {
+    const v = opts.verdict === 'passed' || opts.verdict === 'rejected' ? opts.verdict : '';
+    const info = v
+      ? db.prepare('DELETE FROM ai_filter_records WHERE verdict = ?').run(v)
+      : db.prepare('DELETE FROM ai_filter_records').run();
+    removed = Number(info.changes || 0);
+  } else if (typeof opts.id === 'number') {
+    const info = db.prepare('DELETE FROM ai_filter_records WHERE id = ?').run(opts.id);
+    removed = Number(info.changes || 0);
+  }
+  return { removed, counts: getAiFilterCounts() };
+}
+
 
 

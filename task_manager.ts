@@ -23,6 +23,37 @@ export interface DownloadedFileItem {
   mtimeMs?: number;
 }
 
+export interface AiFilterLiveItemState {
+  x_pair_key: string;
+  x_tweet_id: string;
+  author: string;
+  filename: string;
+  media_url: string;
+  thumb_url: string;
+  orig_url: string;
+  source_url: string;
+  verdict: 'match' | 'skip' | 'error_skip' | 'error_download';
+  reason: string;
+}
+
+export interface AiFilterLiveState {
+  enabled: boolean;
+  phase: 'collecting' | 'filtering' | 'done';
+  model: string;
+  batch_index: number;
+  total_batches: number;
+  batch_size: number;
+  total_candidates: number;
+  queued_images: number;
+  processed: number;
+  matched: number;
+  skipped: number;
+  dedup_skipped: number;
+  videos_filtered: number;
+  errors: number;
+  recent_items: AiFilterLiveItemState[];
+}
+
 export function formatTimeNow(): string {
   return new Date().toTimeString().slice(0, 8);
 }
@@ -85,6 +116,7 @@ export class TaskManager {
   private stats: TaskStats = { downloaded: 0, skipped: 0, errors: 0 };
   private exitCode: number | null = null;
   private artifacts: DownloadedFileItem[] = [];
+  private aiFilter: AiFilterLiveState | null = null;
   private activeCleanup?: () => void;
 
   private runActiveCleanup(): void {
@@ -128,6 +160,15 @@ export class TaskManager {
     }
   }
 
+  public setAiFilter(next: AiFilterLiveState | null): void {
+    this.aiFilter = next
+      ? {
+          ...next,
+          recent_items: [...(next.recent_items || [])],
+        }
+      : null;
+  }
+
   private reset(
     taskType: string,
     platform: 'x' | 'telegram',
@@ -146,6 +187,7 @@ export class TaskManager {
     this.stats = { downloaded: 0, skipped: 0, errors: 0 };
     this.exitCode = null;
     this.artifacts = [];
+    this.aiFilter = null;
   }
 
   private persistFinish(status: string, exitCode: number | null): void {
@@ -316,7 +358,13 @@ export class TaskManager {
   public startSimulatedTask(
     taskType: string,
     displayCmd: string,
-    steps: Array<{ delayMs: number; text: string; level: LogLevel; statDelta?: keyof TaskStats | 'none' }>,
+    steps: Array<{
+      delayMs: number;
+      text: string;
+      level: LogLevel;
+      statDelta?: keyof TaskStats | 'none';
+      onTrigger?: (mgr: TaskManager) => void;
+    }>,
     platform: 'x' | 'telegram' = 'x',
     targetSummary = '',
     outputDir = '',
@@ -331,6 +379,9 @@ export class TaskManager {
       const isLast = idx === steps.length - 1;
       const timer = setTimeout(() => {
         if (this.status !== 'running') return;
+        if (step.onTrigger) {
+          step.onTrigger(this);
+        }
         this.appendLog(step.text, step.level, step.statDelta ?? 'none');
         if (isLast) {
           this.exitCode = 0;
@@ -394,7 +445,7 @@ export class TaskManager {
   }
 
   public getStatus(offset = 0) {
-    const safeOffset = Math.max(0, Math.min(offset, this.logs.length));
+    const safeOffset = Math.max(0, minOffset(offset, this.logs.length));
     return {
       status: this.status,
       task_id: this.taskId,
@@ -405,6 +456,11 @@ export class TaskManager {
       next_offset: this.logs.length,
       exit_code: this.exitCode,
       artifacts: this.artifacts,
+      ai_filter: this.aiFilter,
     };
   }
+}
+
+function minOffset(offset: number, len: number): number {
+  return Math.min(offset, len);
 }

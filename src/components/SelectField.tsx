@@ -198,15 +198,15 @@ export const SelectField: React.FC<SelectFieldProps> = ({
         aria-controls={open ? listboxId : undefined}
         onClick={() => !disabled && setOpen((prev) => !prev)}
         onKeyDown={handleTriggerKeyDown}
-        className={`${
+        className={`ui-btn-tactile ${
           fullWidth ? 'w-full flex' : 'inline-flex max-w-full'
-        } items-center justify-between ${sizeClass} border ${surfaceClass} font-normal text-stone-800 dark:text-stone-100 hover:border-stone-300 dark:hover:border-stone-600 focus:outline-none focus-visible:border-[#C96442] dark:focus-visible:border-[#D97757] focus-visible:ring-2 focus-visible:ring-[#C96442]/15 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+        } items-center justify-between ${sizeClass} border ${surfaceClass} font-normal text-stone-800 dark:text-stone-100 hover:border-stone-300 dark:hover:border-stone-600 focus:outline-none focus-visible:border-[#C96442] dark:focus-visible:border-[#D97757] focus-visible:ring-2 focus-visible:ring-[#C96442]/15 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
           open ? 'border-[#C96442] dark:border-[#D97757]' : ''
         }`}
       >
         <span className="truncate text-left">{selectedOption?.label ?? value}</span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-stone-400 dark:text-stone-500 shrink-0 transition-transform duration-150 ${
+          className={`w-3.5 h-3.5 text-stone-400 dark:text-stone-500 shrink-0 transition-transform duration-200 ${
             open ? 'rotate-180 text-[#C96442] dark:text-[#D97757]' : ''
           }`}
           aria-hidden="true"
@@ -232,7 +232,7 @@ export const SelectField: React.FC<SelectFieldProps> = ({
               maxHeight: `${pos.maxHeight}px`,
               zIndex: 85,
             }}
-            className="ui-scroll overflow-y-auto rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] shadow-lg py-1"
+            className="ui-pop ui-scroll overflow-y-auto rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] shadow-lg py-1"
           >
             {options.map((opt, idx) => {
               const isSelected = opt.value === value;

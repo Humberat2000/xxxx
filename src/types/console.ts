@@ -1,10 +1,20 @@
 import type {
+  AiFilterErrorPolicy,
+  AiFilterPromptPreset,
+  AiFilterSettings,
   AiModelParams,
   AiReasoningEffort,
   AiResponseFormatMode,
 } from '../../ai_model_params';
 
-export type { AiModelParams, AiReasoningEffort, AiResponseFormatMode };
+export type {
+  AiFilterErrorPolicy,
+  AiFilterPromptPreset,
+  AiFilterSettings,
+  AiModelParams,
+  AiReasoningEffort,
+  AiResponseFormatMode,
+};
 
 export type Platform = 'x' | 'telegram';
 export type XMode = 'search' | 'links';
@@ -69,16 +79,73 @@ export interface HealthData {
   proxy_auto_synced: boolean;
   proxy_last_sync_at: string;
   has_token: boolean;
+  token_fingerprint?: string;
   has_grok_api_key?: boolean;
   grok_model?: string;
+  ai_vision_model?: string;
   grok_temperature?: number;
   grok_model_params?: AiModelParams;
+  ai_filter_settings?: AiFilterSettings;
+  ai_filter_counts?: AiFilterCounts;
   is_windows?: boolean;
   history_count?: number;
   history_path?: string;
   db_path?: string;
   x_browser?: XBrowserStatus;
   telegram?: TgStatus;
+}
+
+export interface AiFilterCounts {
+  passed: number;
+  rejected: number;
+}
+
+export interface AiFilterRecord {
+  id: number;
+  verdict: 'passed' | 'rejected';
+  x_pair_key: string;
+  x_tweet_id: string;
+  author: string;
+  filename: string;
+  media_url: string;
+  thumb_url: string;
+  orig_url: string;
+  source_url: string;
+  reason: string;
+  model: string;
+  created_at: string;
+}
+
+export interface AiFilterLiveItem {
+  x_pair_key: string;
+  x_tweet_id: string;
+  author: string;
+  filename: string;
+  media_url: string;
+  thumb_url: string;
+  orig_url: string;
+  source_url: string;
+  verdict: 'match' | 'skip' | 'error_skip' | 'error_download';
+  reason: string;
+  rescued?: boolean;
+}
+
+export interface AiFilterLiveStatus {
+  enabled: boolean;
+  phase: 'collecting' | 'filtering' | 'done';
+  model: string;
+  batch_index: number;
+  total_batches: number;
+  batch_size: number;
+  total_candidates: number;
+  queued_images: number;
+  processed: number;
+  matched: number;
+  skipped: number;
+  dedup_skipped: number;
+  videos_filtered: number;
+  errors: number;
+  recent_items: AiFilterLiveItem[];
 }
 
 export interface AiApiKeySlot {
@@ -119,7 +186,17 @@ export interface SettingsData {
   proxy_mode: 'auto' | 'manual';
   grok_api_base?: string;
   grok_model?: string;
+  ai_vision_model?: string;
   grok_use_proxy?: boolean;
+  ai_filter_enabled?: boolean;
+  ai_filter_batch_size?: number;
+  ai_filter_prompt?: string;
+  ai_filter_prompt_presets?: AiFilterPromptPreset[];
+  default_ai_filter_prompt?: string;
+  ai_filter_error_policy?: AiFilterErrorPolicy;
+  ai_filter_skip_rejected?: boolean;
+  ai_filter_skip_passed?: boolean;
+  ai_filter_max_images?: number;
   grok_temperature?: number;
   grok_top_p?: number | null;
   grok_presence_penalty?: number | null;
@@ -317,6 +394,14 @@ export interface SaveOptionsState {
   advSyncMtime: boolean;
   advWindowsFilenames: boolean;
   advNoSkip: boolean;
+  aiFilterEnabled: boolean;
+  aiFilterBatchSize: number;
+  aiFilterPrompt: string;
+  aiFilterPromptPresets: AiFilterPromptPreset[];
+  aiFilterErrorPolicy: AiFilterErrorPolicy;
+  aiFilterSkipRejected: boolean;
+  aiFilterSkipPassed: boolean;
+  aiFilterMaxImages: number;
 }
 
 export interface LogEntry {
@@ -341,6 +426,7 @@ export interface TaskStatusResponse {
   next_offset: number;
   exit_code: number | null;
   artifacts?: DownloadedFileItem[];
+  ai_filter?: AiFilterLiveStatus | null;
 }
 
 export interface TaskRunRecord {

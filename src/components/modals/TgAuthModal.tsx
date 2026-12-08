@@ -134,12 +134,12 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
   return (
     <div
       id="tg-auth-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 backdrop-blur-xs"
+      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl overflow-hidden">
+      <div className="ui-pop w-full max-w-md rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Send className="w-4 h-4 text-[#C96442] dark:text-[#D97757]" />

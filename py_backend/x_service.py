@@ -537,6 +537,11 @@ def start_x_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     no_skip = bool(payload.get("no_skip", False))
     hist = load_history_index() if (use_archive and not no_skip) else {"total": 0, "x_pair_keys": set(), "x_tweet_ids": set()}
     folder_idx = scan_folder_media_index(resolved_dir) if (skip_by_name and not no_skip) else {"count": 0, "stems": set(), "x_pair_keys": set(), "x_tweet_ids": set()}
+    if bool(payload.get("ai_filter_enabled")):
+        from .ai_vision_service import start_x_ai_filtered_task
+
+        return start_x_ai_filtered_task(payload, bin_path, resolved_dir, urls, hist, folder_idx)
+
     merged_pairs: set = set()
     merged_ids: set = set()
     if use_archive and not no_skip:

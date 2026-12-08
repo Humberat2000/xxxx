@@ -27,6 +27,7 @@ import type {
 } from '../types/console';
 import { getAllChatsScopeLabel } from '../utils/xQuery';
 import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
+import { CollapsibleBody } from './CollapsibleBody';
 import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
 import { ModelParamsPopoverButton } from './ModelParamsControl';
@@ -84,6 +85,9 @@ interface TelegramWorkspaceProps {
   onChangeModelParams: (patch: Partial<AiModelParams>) => void;
   onCommitModelParams: (patch: Partial<AiModelParams>) => void;
   onResetModelParams: () => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  dragHandle?: React.ReactNode;
 }
 
 export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
@@ -117,6 +121,9 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   onChangeModelParams,
   onCommitModelParams,
   onResetModelParams,
+  collapsed,
+  onToggleCollapse,
+  dragHandle,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
 
@@ -190,18 +197,44 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
             : form.selectedDialogTitle || form.selectedDialogId || '未选择群组或频道';
 
   return (
-    <section className="rounded-xl border border-stone-200/90 dark:border-stone-800 bg-white dark:bg-[#1C1B19] p-5 sm:p-6 space-y-5">
+    <section
+      id="tg-workspace-section"
+      className="ui-section-card rounded-xl border border-stone-200/90 dark:border-stone-800 bg-white dark:bg-[#1C1B19] p-5 sm:p-6"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-baseline gap-2.5">
-          <span className="font-mono text-xs font-semibold text-[#C96442] dark:text-[#D97757] tabular-nums">
-            01
-          </span>
-          <h2 className="text-sm sm:text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
-            选择 Telegram 目标与筛选条件
-          </h2>
+        <div className="flex items-start gap-2 min-w-0">
+          {dragHandle}
+          <button
+            id="btn-collapse-step1-tg"
+            type="button"
+            onClick={onToggleCollapse}
+            aria-expanded={!collapsed}
+            className="group flex items-center gap-2 min-w-0 text-left cursor-pointer"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm sm:text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+                  选择 Telegram 目标与筛选条件
+                </h2>
+                <ChevronDown
+                  className={`w-4 h-4 text-stone-400 group-hover:text-[#C96442] dark:group-hover:text-[#D97757] transition-transform duration-200 shrink-0 ${
+                    collapsed ? '-rotate-90' : 'rotate-0'
+                  }`}
+                />
+              </div>
+              {collapsed && (
+                <p className="text-xs text-stone-500 dark:text-stone-400 font-mono truncate mt-0.5 max-w-2xl">
+                  {targetSummaryText}
+                </p>
+              )}
+            </div>
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div
+          className="flex flex-wrap items-center gap-2.5"
+          onClick={(e) => e.stopPropagation()}
+        >
           <ModelParamsPopoverButton
             idPrefix="tg"
             model={activeModel}
@@ -215,7 +248,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               id="tg-src-btn-dialog"
               type="button"
               onClick={() => onUpdateForm({ sourceMode: 'dialog' })}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
                 form.sourceMode === 'dialog'
                   ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
                   : 'text-stone-600 dark:text-stone-400'
@@ -240,6 +273,9 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           </div>
         </div>
       </div>
+
+      <CollapsibleBody open={!collapsed} className="pt-5">
+        <div className="space-y-5">
 
       {form.sourceMode === 'dialog' ? (
         <div className="space-y-3.5">
@@ -835,6 +871,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           )}
         </div>
       </div>
+        </div>
+      </CollapsibleBody>
     </section>
   );
 };

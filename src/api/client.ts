@@ -3,6 +3,9 @@ import type {
   AiApiGroupSavePayload,
   AiApiKeySavePayload,
   AiApiKeySlot,
+  AiFilterCounts,
+  AiFilterRecord,
+  AiFilterSettings,
   AiModelParams,
   AiReasoningEffort,
   AiResponseFormatMode,
@@ -115,6 +118,7 @@ export const consoleApi = {
     grok_api_key?: string;
     clear_grok_api_key?: boolean;
     grok_model?: string;
+    ai_vision_model?: string;
     grok_use_proxy?: boolean;
     grok_temperature?: number;
     grok_top_p?: number | null;
@@ -137,6 +141,7 @@ export const consoleApi = {
       proxy_mode: 'auto' | 'manual';
       grok_api_base?: string;
       grok_model?: string;
+      ai_vision_model?: string;
       grok_use_proxy?: boolean;
       grok_temperature?: number;
       grok_top_p?: number | null;
@@ -171,6 +176,46 @@ export const consoleApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     }),
+  saveAiFilterSettings: (params: Partial<AiFilterSettings>) =>
+    apiJson<{ ok: boolean; ai_filter_settings: AiFilterSettings }>('/api/settings/ai-filter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    }),
+  getAiFilterRecords: (verdict: 'all' | 'passed' | 'rejected' = 'all', q = '') =>
+    apiJson<{ ok: boolean; counts: AiFilterCounts; records: AiFilterRecord[] }>(
+      `/api/ai-filter/records?verdict=${encodeURIComponent(verdict)}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
+    ),
+  deleteAiFilterRecords: (payload: { id?: number; verdict?: 'passed' | 'rejected'; clearAll?: boolean }) =>
+    apiJson<{ ok: boolean; removed: number; counts: AiFilterCounts }>('/api/ai-filter/records/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  rescueAiFilterItems: (payload: {
+    items: Array<{
+      x_pair_key: string;
+      x_tweet_id: string;
+      author?: string;
+      filename?: string;
+      orig_url?: string;
+      media_url?: string;
+      source_url?: string;
+      reason?: string;
+    }>;
+    output_dir: string;
+    folder_mode: 'flat' | 'author';
+    use_archive: boolean;
+    windows_filenames: boolean;
+  }) =>
+    apiJson<{ ok: boolean; downloaded: number; failed: number; details: Array<{ key: string; ok: boolean; filename?: string; error?: string }>; counts: AiFilterCounts }>(
+      '/api/ai-filter/rescue',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
   probeSystemProxy: (apply = true) =>
     apiJson<{ enabled: boolean; proxy: string; detail: string; applied?: boolean }>(
       `/api/system-proxy${apply ? '?apply=1' : ''}`,
@@ -330,6 +375,20 @@ export const consoleApi = {
       body: JSON.stringify({ url }),
     }),
   syncTokenXBrowser: () => apiJson<{ ok: boolean; synced: boolean; detail: string }>('/api/x-browser/sync-token', { method: 'POST' }),
+  pushExtensionToken: (auth_token: string) =>
+    apiJson<{
+      ok: boolean;
+      synced: boolean;
+      changed?: boolean;
+      has_token?: boolean;
+      token_fingerprint?: string;
+      last_sync_at?: string;
+      detail?: string;
+    }>('/api/x-browser/extension-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auth_token }),
+    }),
   runXTask: (payload: Record<string, unknown>) =>
     apiJson<{ ok: boolean; task_type: string; command: string }>('/api/run', {
       method: 'POST',

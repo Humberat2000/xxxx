@@ -1169,3 +1169,162 @@ export function buildNextCompatiblePayload(
 
   return null;
 }
+
+export type AiFilterErrorPolicy = 'skip' | 'download';
+
+export interface AiFilterPromptPreset {
+  id: string;
+  name: string;
+  prompt: string;
+}
+
+export interface AiFilterSettings {
+  ai_filter_enabled: boolean;
+  ai_filter_batch_size: number;
+  ai_filter_prompt: string;
+  ai_filter_prompt_presets: AiFilterPromptPreset[];
+  ai_filter_error_policy: AiFilterErrorPolicy;
+  ai_filter_skip_rejected: boolean;
+  ai_filter_skip_passed: boolean;
+  ai_filter_max_images: number;
+}
+
+export const DEFAULT_AI_FILTER_PROMPT =
+  '二次元插画/同人图，画面必须突出展示脚部或鞋袜特写：1. 角色脱下鞋子、靴子或袜子（如拎在手里、摆在前景展示），或脚底/穿丝袜网袜的足部在前景特写；2. 最好带有冒热气、臭气烟雾或居高临下俯视/挑逗神态。排除普通站姿全身立绘、未突出鞋袜与脚部的常规图、以及纯文字截图。';
+
+export const DEFAULT_AI_FILTER_PROMPT_PRESETS: AiFilterPromptPreset[] = [
+  {
+    id: 'preset-default-foot',
+    name: '默认 · 足部/鞋袜特写',
+    prompt: DEFAULT_AI_FILTER_PROMPT,
+  },
+];
+
+export const DEFAULT_AI_FILTER_BATCH_SIZE = 5;
+export const DEFAULT_AI_FILTER_MAX_IMAGES = 100;
+
+export const DEFAULT_AI_FILTER_SETTINGS: AiFilterSettings = {
+  ai_filter_enabled: false,
+  ai_filter_batch_size: DEFAULT_AI_FILTER_BATCH_SIZE,
+  ai_filter_prompt: DEFAULT_AI_FILTER_PROMPT,
+  ai_filter_prompt_presets: DEFAULT_AI_FILTER_PROMPT_PRESETS.map((item) => ({ ...item })),
+  ai_filter_error_policy: 'skip',
+  ai_filter_skip_rejected: true,
+  ai_filter_skip_passed: true,
+  ai_filter_max_images: DEFAULT_AI_FILTER_MAX_IMAGES,
+};
+
+export function normalizeAiFilterBatchSize(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_AI_FILTER_BATCH_SIZE;
+  return Math.min(100, Math.max(1, Math.round(n)));
+}
+
+export function normalizeAiFilterMaxImages(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_AI_FILTER_MAX_IMAGES;
+  return Math.min(100000, Math.max(1, Math.round(n)));
+}
+
+export function normalizeAiFilterPromptPresets(
+  raw: unknown,
+  fallback: AiFilterPromptPreset[] = DEFAULT_AI_FILTER_PROMPT_PRESETS,
+): AiFilterPromptPreset[] {
+  if (!Array.isArray(raw)) {
+    return fallback.map((item) => ({
+      id: String(item.id || '').trim() || 'preset',
+      name: String(item.name || '').trim() || '未命名预设',
+      prompt: String(item.prompt || '').replace(/\r\n/g, '\n').trim().slice(0, 4000),
+    })).filter((item) => Boolean(item.prompt));
+  }
+  const out: AiFilterPromptPreset[] = [];
+  const seenIds = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const prompt = String(obj.prompt ?? '')
+      .replace(/\r\n/g, '\n')
+      .trim()
+      .slice(0, 4000);
+    if (!prompt) continue;
+    const name = String(obj.name ?? '').trim().slice(0, 40) || `预设 ${out.length + 1}`;
+    const rawId = String(obj.id ?? '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 64);
+    let id = rawId || `preset-${out.length + 1}`;
+    while (seenIds.has(id)) {
+      id = `${id}-${out.length + 1}`;
+    }
+    seenIds.add(id);
+    out.push({ id, name, prompt });
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
+export function areAiFilterPromptPresetsEqual(
+  a: AiFilterPromptPreset[] | undefined,
+  b: AiFilterPromptPreset[] | undefined,
+): boolean {
+  const listA = Array.isArray(a) ? a : [];
+  const listB = Array.isArray(b) ? b : [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i += 1) {
+    if (
+      listA[i].id !== listB[i].id ||
+      listA[i].name !== listB[i].name ||
+      listA[i].prompt !== listB[i].prompt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function normalizeAiFilterSettings(
+  raw: Partial<AiFilterSettings> | Partial<Record<string, unknown>> | null | undefined,
+  fallback: AiFilterSettings = DEFAULT_AI_FILTER_SETTINGS,
+): AiFilterSettings {
+  const src = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<string, unknown>>;
+  const rawPolicy = String(
+    'ai_filter_error_policy' in src ? src.ai_filter_error_policy : fallback.ai_filter_error_policy,
+  )
+    .trim()
+    .toLowerCase();
+  const rawPrompt =
+    'ai_filter_prompt' in src
+      ? String(src.ai_filter_prompt ?? '').replace(/\r\n/g, '\n').trim()
+      : fallback.ai_filter_prompt;
+  const fallbackPresets = Array.isArray(fallback.ai_filter_prompt_presets)
+    ? fallback.ai_filter_prompt_presets
+    : DEFAULT_AI_FILTER_PROMPT_PRESETS;
+  const presets =
+    'ai_filter_prompt_presets' in src && Array.isArray(src.ai_filter_prompt_presets)
+      ? normalizeAiFilterPromptPresets(src.ai_filter_prompt_presets, fallbackPresets)
+      : normalizeAiFilterPromptPresets(fallbackPresets, DEFAULT_AI_FILTER_PROMPT_PRESETS);
+  return {
+    ai_filter_enabled:
+      'ai_filter_enabled' in src ? Boolean(src.ai_filter_enabled) : fallback.ai_filter_enabled,
+    ai_filter_batch_size:
+      'ai_filter_batch_size' in src
+        ? normalizeAiFilterBatchSize(src.ai_filter_batch_size)
+        : normalizeAiFilterBatchSize(fallback.ai_filter_batch_size),
+    ai_filter_prompt: (rawPrompt || DEFAULT_AI_FILTER_PROMPT).slice(0, 4000),
+    ai_filter_prompt_presets: presets,
+    ai_filter_error_policy: rawPolicy === 'download' ? 'download' : 'skip',
+    ai_filter_skip_rejected:
+      'ai_filter_skip_rejected' in src
+        ? Boolean(src.ai_filter_skip_rejected)
+        : fallback.ai_filter_skip_rejected,
+    ai_filter_skip_passed:
+      'ai_filter_skip_passed' in src
+        ? Boolean(src.ai_filter_skip_passed)
+        : fallback.ai_filter_skip_passed,
+    ai_filter_max_images:
+      'ai_filter_max_images' in src
+        ? normalizeAiFilterMaxImages(src.ai_filter_max_images)
+        : normalizeAiFilterMaxImages(fallback.ai_filter_max_images),
+  };
+}
+

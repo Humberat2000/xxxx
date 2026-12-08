@@ -1,5 +1,6 @@
 import express, { type Request, type Response } from 'express';
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,12 +8,16 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { formatTimeNow, TaskManager, type LogEntry, type TaskStats } from './task_manager.ts';
 import {
+  appendHistoryEntry,
+  deleteAiFilterRecords,
   deleteCustomLexiconEntry,
   deleteHistoryEntry,
   exportAllCustomLexiconEntries,
+  getAiFilterCounts,
   getCustomLexiconForSource,
   getHistoryFilePath,
   getTaskLogsDb,
+  listAiFilterRecords,
   listCustomLexiconEntries,
   listHistoryEntries,
   listTaskRuns,
@@ -20,17 +25,23 @@ import {
   recordXDownloadLine,
   replaceCustomLexiconEntries,
   scanFolderMediaIndex,
+  upsertAiFilterRecord,
   upsertCustomLexiconEntry,
 } from './history_ledger.ts';
 import { compileGalleryDlContentExpr, parseBooleanQueryAst } from './boolean_query.ts';
 import {
   buildChatCompletionsPayload,
   buildNextCompatiblePayload,
+  DEFAULT_AI_FILTER_PROMPT,
+  DEFAULT_AI_FILTER_SETTINGS,
   DEFAULT_AI_MODEL_PARAMS,
   DEFAULT_AI_MODELS,
   isRemovedMediaModel,
+  normalizeAiFilterSettings,
   normalizeAiModelParams,
   normalizeGrokTemperature,
+  type AiFilterErrorPolicy,
+  type AiFilterSettings,
   type AiModelParams,
   type AiReasoningEffort,
   type AiResponseFormatMode,
@@ -114,13 +125,14 @@ const DEFAULT_GROK_SYSTEM_PROMPT = `你是一个多语言社交平台内容识�
 示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
 示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}`;
 
-interface UserSettings extends AiModelParams {
+interface UserSettings extends AiModelParams, AiFilterSettings {
   auth_token: string;
   proxy: string;
   proxy_mode: 'auto' | 'manual';
   grok_api_base: string;
   grok_api_key: string;
   grok_model: string;
+  ai_vision_model: string;
   grok_use_proxy: boolean;
   grok_system_prompt: string;
   ai_models: string[];
@@ -181,6 +193,14 @@ interface RunTaskPayload {
   rate_limit?: string;
   ratelimit_strategy?: 'wait' | 'abort';
   simulate?: boolean;
+  ai_filter_enabled?: boolean;
+  ai_filter_batch_size?: number;
+  ai_filter_prompt?: string;
+  ai_filter_error_policy?: AiFilterErrorPolicy;
+  ai_filter_skip_rejected?: boolean;
+  ai_filter_skip_passed?: boolean;
+  ai_filter_max_images?: number;
+  ai_vision_model?: string;
 }
 
 const SETTINGS_FILE = path.resolve(__dirname, 'user_settings.json');
@@ -616,8 +636,10 @@ function loadLocalUserSettings(): UserSettings {
     grok_api_base: '',
     grok_api_key: '',
     grok_model: '',
+    ai_vision_model: '',
     grok_use_proxy: false,
     ...DEFAULT_AI_MODEL_PARAMS,
+    ...DEFAULT_AI_FILTER_SETTINGS,
     grok_system_prompt: '',
     ai_models: [...DEFAULT_AI_MODELS],
     ai_api_groups: defaultGroups,
@@ -639,6 +661,12 @@ function loadLocalUserSettings(): UserSettings {
       } catch {
         model = '';
       }
+      let visionModel = '';
+      try {
+        visionModel = normalizeGrokModel(String(parsed.ai_vision_model || ''));
+      } catch {
+        visionModel = '';
+      }
       let systemPrompt = '';
       try {
         systemPrompt = normalizeGrokSystemPrompt(parsed.grok_system_prompt || '');
@@ -658,6 +686,7 @@ function loadLocalUserSettings(): UserSettings {
       const aiApiKeys = flattenAiApiGroups(aiApiGroups);
       const primary = pickPrimaryPair(aiApiGroups, model);
       const modelParams = normalizeAiModelParams(parsed, DEFAULT_AI_MODEL_PARAMS, false);
+      const aiFilterParams = normalizeAiFilterSettings(parsed, DEFAULT_AI_FILTER_SETTINGS);
       return {
         auth_token: String(parsed.auth_token || '').trim(),
         proxy: String(parsed.proxy || '').trim(),
@@ -665,8 +694,10 @@ function loadLocalUserSettings(): UserSettings {
         grok_api_base: primary.apiBase || apiBase,
         grok_api_key: primary.apiKey || legacyKey,
         grok_model: model,
+        ai_vision_model: visionModel,
         grok_use_proxy: Boolean(parsed.grok_use_proxy),
         ...modelParams,
+        ...aiFilterParams,
         grok_system_prompt: systemPrompt,
         ai_models: aiModels,
         ai_api_groups: aiApiGroups,
@@ -694,6 +725,12 @@ function saveLocalUserSettings(next: UserSettings): void {
     } catch {
       model = '';
     }
+    let visionModel = '';
+    try {
+      visionModel = normalizeGrokModel(next.ai_vision_model);
+    } catch {
+      visionModel = '';
+    }
     let systemPrompt = '';
     try {
       systemPrompt = normalizeGrokSystemPrompt(next.grok_system_prompt);
@@ -717,6 +754,7 @@ function saveLocalUserSettings(next: UserSettings): void {
       ? primary.apiKey
       : String(next.grok_api_key || '').trim() || primary.apiKey;
     const modelParams = normalizeAiModelParams(next, DEFAULT_AI_MODEL_PARAMS, false);
+    const aiFilterParams = normalizeAiFilterSettings(next, DEFAULT_AI_FILTER_SETTINGS);
     const payload: UserSettings = {
       auth_token: String(next.auth_token || '').trim(),
       proxy: String(next.proxy || '').trim(),
@@ -724,8 +762,10 @@ function saveLocalUserSettings(next: UserSettings): void {
       grok_api_base: syncedBase,
       grok_api_key: syncedKey,
       grok_model: model,
+      ai_vision_model: visionModel,
       grok_use_proxy: Boolean(next.grok_use_proxy),
       ...modelParams,
+      ...aiFilterParams,
       grok_system_prompt: systemPrompt,
       ai_models: aiModels,
       ai_api_groups: aiApiGroups,
@@ -1336,9 +1376,21 @@ function buildSimulatedSteps(
   outputDir: string,
   configData: Record<string, unknown>,
   settings: UserSettings,
-): Array<{ delayMs: number; text: string; level: LogEntry['level']; statDelta?: keyof TaskStats | 'none' }> {
+): Array<{
+  delayMs: number;
+  text: string;
+  level: LogEntry['level'];
+  statDelta?: keyof TaskStats | 'none';
+  onTrigger?: (mgr: TaskManager) => void;
+}> {
   const simulate = Boolean(payload.simulate);
-  const steps: Array<{ delayMs: number; text: string; level: LogEntry['level']; statDelta?: keyof TaskStats | 'none' }> = [];
+  const steps: Array<{
+    delayMs: number;
+    text: string;
+    level: LogEntry['level'];
+    statDelta?: keyof TaskStats | 'none';
+    onTrigger?: (mgr: TaskManager) => void;
+  }> = [];
 
   steps.push({
     delayMs: 120,
@@ -1348,10 +1400,140 @@ function buildSimulatedSteps(
 
   if (!settings.auth_token) {
     steps.push({
-      delayMs: 260,
+      delayMs: 240,
       text: '[warning] 未配置 X auth_token，真实环境中搜索与年龄限制推文可能被限制。',
       level: 'warn',
     });
+  }
+
+  const authorHandle = (payload.author || '').trim().replace(/^@+/, '') || 'x_creator';
+
+  if (payload.ai_filter_enabled) {
+    const aiCfg = normalizeAiFilterSettings(
+      payload as Partial<Record<string, unknown>>,
+      normalizeAiFilterSettings(settings, DEFAULT_AI_FILTER_SETTINGS),
+    );
+    const visionModel = String(payload.ai_vision_model || settings.ai_vision_model || settings.grok_model || 'gemini-4-hydrogen');
+    const batchSize = aiCfg.ai_filter_batch_size;
+    const sampleItems = [
+      { id: '1897421583019241472_1', tid: '1897421583019241472', match: true, reason: '前景脱靴展示黑丝足底' },
+      { id: '1897420911243890688_1', tid: '1897420911243890688', match: false, reason: '普通半身立绘未突出鞋袜' },
+      { id: '1897419442018230272_1', tid: '1897419442018230272', match: true, reason: '手拎乐福鞋与白袜特写' },
+    ];
+    steps.push({
+      delayMs: 360,
+      text: `[AI 视觉筛选] 已启用（云端演练）｜识图模型: ${visionModel}｜每批并发: ${batchSize}｜已排除视频与 GIF`,
+      level: 'info',
+      onTrigger: (mgr) => {
+        mgr.setAiFilter({
+          enabled: true,
+          phase: 'collecting',
+          model: visionModel,
+          batch_index: 0,
+          total_batches: 1,
+          batch_size: batchSize,
+          total_candidates: 4,
+          queued_images: 3,
+          processed: 0,
+          matched: 0,
+          skipped: 0,
+          dedup_skipped: 0,
+          videos_filtered: 1,
+          errors: 0,
+          recent_items: [],
+        });
+      },
+    });
+    if (simulate) {
+      steps.push({
+        delayMs: 700,
+        text: `# [模拟送审] 发现 3 张图片待送审（每批 ${batchSize} 张），模拟模式未调用视觉 API`,
+        level: 'simulate',
+        statDelta: 'downloaded',
+        onTrigger: (mgr) => {
+          mgr.setAiFilter({
+            enabled: true,
+            phase: 'done',
+            model: visionModel,
+            batch_index: 0,
+            total_batches: 1,
+            batch_size: batchSize,
+            total_candidates: 4,
+            queued_images: 3,
+            processed: 0,
+            matched: 0,
+            skipped: 0,
+            dedup_skipped: 0,
+            videos_filtered: 1,
+            errors: 0,
+            recent_items: [],
+          });
+        },
+      });
+      return steps;
+    }
+
+    const recent: Array<{
+      x_pair_key: string;
+      x_tweet_id: string;
+      author: string;
+      filename: string;
+      media_url: string;
+      thumb_url: string;
+      orig_url: string;
+      source_url: string;
+      verdict: 'match' | 'skip';
+      reason: string;
+    }> = [];
+    let matchedCnt = 0;
+    let skippedCnt = 0;
+    sampleItems.forEach((s, i) => {
+      if (s.match) matchedCnt += 1;
+      else skippedCnt += 1;
+      recent.push({
+        x_pair_key: s.id,
+        x_tweet_id: s.tid,
+        author: authorHandle,
+        filename: `${s.id}.jpg`,
+        media_url: `https://pbs.twimg.com/media/${s.id}.jpg`,
+        thumb_url: `https://pbs.twimg.com/media/${s.id}?format=jpg&name=small`,
+        orig_url: `https://pbs.twimg.com/media/${s.id}?format=jpg&name=orig`,
+        source_url: `https://x.com/${authorHandle}/status/${s.tid}`,
+        verdict: s.match ? 'match' : 'skip',
+        reason: s.reason,
+      });
+      const snapRecent = [...recent];
+      const mSnap = matchedCnt;
+      const skSnap = skippedCnt;
+      steps.push({
+        delayMs: 650 + i * 420,
+        text: s.match
+          ? `[AI 命中] ${outputDir}/${s.id}.jpg | ${s.reason}`
+          : `# [AI 跳过] ${s.id}.jpg | ${s.reason} | https://x.com/${authorHandle}/status/${s.tid}`,
+        level: s.match ? 'success' : 'skip',
+        statDelta: s.match ? 'downloaded' : 'skipped',
+        onTrigger: (mgr) => {
+          mgr.setAiFilter({
+            enabled: true,
+            phase: i === sampleItems.length - 1 ? 'done' : 'filtering',
+            model: visionModel,
+            batch_index: 1,
+            total_batches: 1,
+            batch_size: batchSize,
+            total_candidates: 4,
+            queued_images: 3,
+            processed: i + 1,
+            matched: mSnap,
+            skipped: skSnap,
+            dedup_skipped: 0,
+            videos_filtered: 1,
+            errors: 0,
+            recent_items: snapRecent,
+          });
+        },
+      });
+    });
+    return steps;
   }
 
   steps.push({
@@ -1360,7 +1542,6 @@ function buildSimulatedSteps(
     level: 'info',
   });
 
-  const authorHandle = (payload.author || '').trim().replace(/^@+/, '') || 'x_creator';
   const { videosOnly } = resolveEffectiveMediaMode(payload);
   const ext = videosOnly ? 'mp4' : 'jpg';
   const tpl = payload.filename_template?.trim() || '{tweet_id}_{num}.{extension}';
@@ -1458,10 +1639,16 @@ async function createServer() {
       proxy_auto_synced: proxySyncState.auto_synced,
       proxy_last_sync_at: proxySyncState.last_sync_at,
       has_token: Boolean(userSettings.auth_token),
+      token_fingerprint: userSettings.auth_token
+        ? crypto.createHash('sha256').update(userSettings.auth_token.trim()).digest('hex').slice(0, 16)
+        : '',
       has_grok_api_key: Boolean(getEffectiveGrokConfig().anyKeyConfigured),
       grok_model: getEffectiveGrokConfig().model,
+      ai_vision_model: String(userSettings.ai_vision_model || '').trim(),
       grok_temperature: normalizeGrokTemperature(userSettings.grok_temperature),
       grok_model_params: normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
+      ai_filter_settings: normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS),
+      ai_filter_counts: getAiFilterCounts(),
       is_windows: process.platform === 'win32',
       history_count: hist.total,
       history_path: IS_CLOUD_SANDBOX ? 'downloaded_history.txt' : hist.path,
@@ -1559,17 +1746,24 @@ async function createServer() {
   app.post('/api/x-browser/extension-token', (req: Request, res: Response) => {
     const token = String(req.body?.auth_token || '').trim();
     if (!token) {
-      res.json({ ok: true, synced: false, detail: '未收到有效 auth_token' });
+      res.json({ ok: true, synced: false, changed: false, detail: '未收到有效 auth_token' });
       return;
     }
-    userSettings = { ...userSettings, auth_token: token };
-    saveLocalUserSettings(userSettings);
+    const prevToken = String(userSettings.auth_token || '').trim();
+    const changed = prevToken !== token;
+    if (changed) {
+      userSettings = { ...userSettings, auth_token: token };
+      saveLocalUserSettings(userSettings);
+    }
     xBrowserState.token_synced = true;
     xBrowserState.last_sync_at = formatTimeNow();
+    const tokenFingerprint = crypto.createHash('sha256').update(token).digest('hex').slice(0, 16);
     res.json({
       ok: true,
       synced: true,
+      changed,
       has_token: true,
+      token_fingerprint: tokenFingerprint,
       last_sync_at: xBrowserState.last_sync_at,
     });
   });
@@ -1844,8 +2038,11 @@ async function createServer() {
       proxy_mode: userSettings.proxy_mode,
       grok_api_base: grokCfg.apiBase,
       grok_model: grokCfg.model,
+      ai_vision_model: String(userSettings.ai_vision_model || '').trim(),
       grok_use_proxy: grokCfg.useProxy,
       ...grokCfg.modelParams,
+      ...normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS),
+      default_ai_filter_prompt: DEFAULT_AI_FILTER_PROMPT,
       grok_system_prompt: customPrompt || DEFAULT_GROK_SYSTEM_PROMPT,
       default_grok_system_prompt: DEFAULT_GROK_SYSTEM_PROMPT,
       grok_system_prompt_customized: Boolean(customPrompt),
@@ -1878,6 +2075,9 @@ async function createServer() {
       const grokModel = normalizeGrokModel(
         req.body?.grok_model !== undefined ? String(req.body.grok_model) : userSettings.grok_model,
       );
+      const aiVisionModel = normalizeGrokModel(
+        req.body?.ai_vision_model !== undefined ? String(req.body.ai_vision_model) : userSettings.ai_vision_model,
+      );
       const grokUseProxy =
         req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : Boolean(userSettings.grok_use_proxy);
       const currentModelParams = normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false);
@@ -1885,6 +2085,11 @@ async function createServer() {
         (req.body || {}) as Partial<Record<string, unknown>>,
         currentModelParams,
         true,
+      );
+      const currentAiFilter = normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS);
+      const nextAiFilter = normalizeAiFilterSettings(
+        (req.body || {}) as Partial<Record<string, unknown>>,
+        currentAiFilter,
       );
       const grokSystemPrompt =
         req.body?.grok_system_prompt !== undefined
@@ -1979,8 +2184,10 @@ async function createServer() {
         grok_api_base: grokApiBase,
         grok_api_key: grokApiKey,
         grok_model: grokModel,
+        ai_vision_model: aiVisionModel,
         grok_use_proxy: grokUseProxy,
         ...nextModelParams,
+        ...nextAiFilter,
         grok_system_prompt: grokSystemPrompt,
         ai_models: aiModels,
         ai_api_groups: aiApiGroups,
@@ -2003,8 +2210,11 @@ async function createServer() {
         proxy_mode: userSettings.proxy_mode,
         grok_api_base: effectiveCfg.apiBase || grokApiBase,
         grok_model: grokModel,
+        ai_vision_model: aiVisionModel,
         grok_use_proxy: grokUseProxy,
         ...nextModelParams,
+        ...nextAiFilter,
+        default_ai_filter_prompt: DEFAULT_AI_FILTER_PROMPT,
         grok_system_prompt: grokSystemPrompt || DEFAULT_GROK_SYSTEM_PROMPT,
         default_grok_system_prompt: DEFAULT_GROK_SYSTEM_PROMPT,
         grok_system_prompt_customized: Boolean(grokSystemPrompt),
@@ -2060,6 +2270,24 @@ async function createServer() {
         grok_temperature: nextParams.grok_temperature,
         model_params: nextParams,
       });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/settings/ai-filter', (req: Request, res: Response) => {
+    try {
+      const currentCfg = normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS);
+      const nextCfg = normalizeAiFilterSettings(
+        (req.body || {}) as Partial<Record<string, unknown>>,
+        currentCfg,
+      );
+      userSettings = {
+        ...userSettings,
+        ...nextCfg,
+      };
+      saveLocalUserSettings(userSettings);
+      res.json({ ok: true, ai_filter_settings: nextCfg });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
     }
@@ -4057,8 +4285,10 @@ async function createServer() {
         grok_api_base: String(userSettings.grok_api_base || '').trim(),
         grok_api_key: includeSecrets ? String(userSettings.grok_api_key || '').trim() : '',
         grok_model: String(userSettings.grok_model || '').trim(),
+        ai_vision_model: String(userSettings.ai_vision_model || '').trim(),
         grok_use_proxy: Boolean(userSettings.grok_use_proxy),
         ...normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
+        ...normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS),
         grok_system_prompt: String(userSettings.grok_system_prompt || '').trim(),
         ai_models: Array.isArray(userSettings.ai_models) ? [...userSettings.ai_models] : [...DEFAULT_AI_MODELS],
         ai_api_groups: groups,
@@ -4109,11 +4339,18 @@ async function createServer() {
         const grokModel = normalizeGrokModel(
           String('grok_model' in rs ? rs.grok_model : userSettings.grok_model),
         );
+        const aiVisionModel = normalizeGrokModel(
+          String('ai_vision_model' in rs ? rs.ai_vision_model : userSettings.ai_vision_model),
+        );
         const grokUseProxy = 'grok_use_proxy' in rs ? Boolean(rs.grok_use_proxy) : userSettings.grok_use_proxy;
         const importedModelParams = normalizeAiModelParams(
           rs as Partial<Record<string, unknown>>,
           normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
           false,
+        );
+        const importedAiFilter = normalizeAiFilterSettings(
+          rs as Partial<Record<string, unknown>>,
+          normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS),
         );
         const grokSystemPrompt =
           'grok_system_prompt' in rs
@@ -4168,8 +4405,10 @@ async function createServer() {
           grok_api_base: primary.apiBase || grokApiBase,
           grok_api_key: primary.apiKey || importedLegacyKey,
           grok_model: grokModel,
+          ai_vision_model: aiVisionModel,
           grok_use_proxy: grokUseProxy,
           ...importedModelParams,
+          ...importedAiFilter,
           grok_system_prompt: grokSystemPrompt,
           ai_models: aiModels,
           ai_api_groups: aiApiGroups,
@@ -4366,6 +4605,95 @@ async function createServer() {
       path: IS_CLOUD_SANDBOX ? 'downloaded_history.txt' : histPath,
       message: '请点击右侧「管理去重记录」直接查看或删条。',
     });
+  });
+
+  app.get('/api/ai-filter/records', (req: Request, res: Response) => {
+    const rawVerdict = String(req.query.verdict || 'all').trim().toLowerCase();
+    const verdict = rawVerdict === 'passed' || rawVerdict === 'rejected' ? rawVerdict : 'all';
+    const q = String(req.query.q || '');
+    const data = listAiFilterRecords(verdict, q);
+    res.json({ ok: true, ...data });
+  });
+
+  app.post('/api/ai-filter/records/delete', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { id?: number; verdict?: string; clearAll?: boolean };
+    const v = body.verdict === 'passed' || body.verdict === 'rejected' ? body.verdict : undefined;
+    const result = deleteAiFilterRecords({
+      id: typeof body.id === 'number' ? body.id : undefined,
+      verdict: v,
+      clearAll: Boolean(body.clearAll),
+    });
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/ai-filter/rescue', async (req: Request, res: Response) => {
+    const rawItems = Array.isArray(req.body?.items) ? (req.body.items as Array<Record<string, unknown>>) : [];
+    if (rawItems.length === 0) {
+      res.status(400).json({ detail: '请至少选择一条需要补下载的记录' });
+      return;
+    }
+    const { resolvedDir } = resolveConfinedOutputDir(String(req.body?.output_dir || './downloads'));
+    fs.mkdirSync(resolvedDir, { recursive: true });
+    const folderMode = String(req.body?.folder_mode || 'flat').trim().toLowerCase();
+    const useArchive = req.body?.use_archive !== false;
+    const saved: Array<{ x_pair_key: string; filename: string; relPath: string; size: number }> = [];
+    const failed: Array<{ x_pair_key: string; error: string }> = [];
+    const allowedHostRe = /(?:^|\.)(?:twimg\.com|x\.com|twitter\.com)$/i;
+
+    for (const item of rawItems.slice(0, 100)) {
+      const pairKey = String(item.x_pair_key || item.x_tweet_id || '').trim();
+      const origUrl = String(item.orig_url || item.media_url || '').trim();
+      try {
+        const parsed = new URL(origUrl);
+        if (!['http:', 'https:'].includes(parsed.protocol) || !allowedHostRe.test(parsed.hostname)) {
+          throw new Error('非受信任的 X 媒体域名');
+        }
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 20000);
+        try {
+          const resp = await fetch(origUrl, { signal: ctrl.signal, headers: { Referer: 'https://x.com/' } });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const buf = Buffer.from(await resp.arrayBuffer());
+          const author = String(item.author || 'unknown').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || 'unknown';
+          const fname = path.basename(String(item.filename || `${pairKey || Date.now()}.jpg`).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_'));
+          const targetDir = folderMode !== 'flat' ? path.join(resolvedDir, 'twitter', author) : resolvedDir;
+          fs.mkdirSync(targetDir, { recursive: true });
+          const targetPath = resolveConfinedFilePath(
+            folderMode !== 'flat' ? `twitter/${author}/${fname}` : fname,
+            String(req.body?.output_dir || './downloads'),
+          );
+          fs.writeFileSync(targetPath, buf);
+          const sourceUrl = String(item.source_url || '').trim();
+          if (useArchive) {
+            appendHistoryEntry({ filename: fname, platformId: `x:${pairKey}`, url: sourceUrl });
+          }
+          upsertAiFilterRecord({
+            verdict: 'passed',
+            x_pair_key: pairKey || fname,
+            x_tweet_id: String(item.x_tweet_id || ''),
+            author,
+            filename: fname,
+            media_url: String(item.media_url || origUrl),
+            thumb_url: String(item.thumb_url || ''),
+            orig_url: origUrl,
+            source_url: sourceUrl,
+            reason: '人工复核补下载',
+            model: 'manual_rescue',
+          });
+          saved.push({
+            x_pair_key: pairKey,
+            filename: fname,
+            relPath: path.relative(resolvedDir, targetPath).replace(/\\/g, '/'),
+            size: buf.length,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (err) {
+        failed.push({ x_pair_key: pairKey, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    res.json({ ok: true, saved, failed, savedCount: saved.length, counts: getAiFilterCounts() });
   });
 
   const distIndexPath = path.resolve(__dirname, 'dist', 'index.html');

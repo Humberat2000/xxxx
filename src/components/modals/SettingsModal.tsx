@@ -226,6 +226,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [expandedKeyIds, setExpandedKeyIds] = useState<Record<string, boolean>>({ 'key-1': true });
 
   const [grokModel, setGrokModel] = useState('');
+  const [aiVisionModel, setAiVisionModel] = useState('');
   const [grokUseProxy, setGrokUseProxy] = useState(false);
   const [modelParams, setModelParams] = useState<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
   const [showExtraModelParams, setShowExtraModelParams] = useState(false);
@@ -252,6 +253,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const backupFileInputRef = useRef<HTMLInputElement>(null);
 
   const [loading, setLoading] = useState(false);
+  const [syncingToken, setSyncingToken] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
@@ -286,6 +288,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           boundList.some((m) => m.toLowerCase() === serverModel.toLowerCase());
         const resolvedActiveModel = serverModelBound ? serverModel : boundList[0] || '';
         setGrokModel(resolvedActiveModel);
+        const serverVisionModel = (data.ai_vision_model || '').trim();
+        setAiVisionModel(
+          serverVisionModel && !isRemovedMediaModel(serverVisionModel) ? serverVisionModel : '',
+        );
         setShowExtraModelParams(countCustomizedExtraModelParams(loadedParams, resolvedActiveModel) > 0);
 
         let activeGroupId = nextGroups[0]?.id || 'group-1';
@@ -310,12 +316,112 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .finally(() => setLoading(false));
   }, []);
 
+  const syncTokenFromExtension = useCallback((silent = false) => {
+    const requestId = `sync_tok_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    if (!silent) {
+      setSyncingToken(true);
+      setFeedback(null);
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timerId = 0;
+
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('message', onMsg);
+        if (timerId) window.clearTimeout(timerId);
+        if (!silent) setSyncingToken(false);
+        resolve(ok);
+      };
+
+      const onMsg = async (event: MessageEvent) => {
+        const data = event.data;
+        if (
+          !data ||
+          data.source !== 'x_split_bridge' ||
+          data.type !== 'SYNC_TOKEN_RESULT' ||
+          data.requestId !== requestId
+        ) {
+          return;
+        }
+        if (typeof data.auth_token === 'string' && data.auth_token.trim()) {
+          const nextTok = data.auth_token.trim();
+          let changed = false;
+          try {
+            const pushRes = await consoleApi.pushExtensionToken(nextTok);
+            changed = Boolean(pushRes.changed);
+          } catch {
+            // ignore
+          }
+          setAuthToken((prev) => {
+            if (prev.trim() !== nextTok) changed = true;
+            return nextTok;
+          });
+          if (!silent || changed) {
+            setFeedback({
+              kind: 'success',
+              text: changed ? '已从 Chrome X 页面同步最新 auth_token。' : '当前 auth_token 已是 X 页面最新账号凭证。',
+            });
+          }
+          finish(true);
+          return;
+        }
+        if (!silent) {
+          setFeedback({
+            kind: data.synced ? 'success' : 'info',
+            text: data.detail || data.error || '未能读取 X 登录凭证，请先在右侧 X 页面完成登录。',
+          });
+        }
+        finish(false);
+      };
+
+      window.addEventListener('message', onMsg);
+      timerId = window.setTimeout(() => {
+        if (!silent) {
+          setFeedback({
+            kind: 'info',
+            text: '未检测到 Chrome 扩展响应（可刷新控制台或先打开扩展，或直接手动粘贴 auth_token）。',
+          });
+        }
+        finish(false);
+      }, 1800);
+
+      window.postMessage({ source: 'x_console_page', type: 'SYNC_TOKEN', requestId }, '*');
+    });
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     setFeedback(null);
     setImportDraft(null);
-    void loadSettingsIntoForm();
-  }, [open, loadSettingsIntoForm]);
+    void loadSettingsIntoForm().then(() => {
+      void syncTokenFromExtension(true);
+    });
+  }, [open, loadSettingsIntoForm, syncTokenFromExtension]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onTokenSynced = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ auth_token?: string; changed?: boolean }>).detail;
+      const nextTok = String(detail?.auth_token || '').trim();
+      if (!nextTok) return;
+      setAuthToken((prev) => {
+        if (prev.trim() !== nextTok) {
+          setFeedback({
+            kind: 'success',
+            text: '检测到 X 账号切换，已自动同步最新 auth_token。',
+          });
+        }
+        return nextTok;
+      });
+    };
+    window.addEventListener('gdl:auth-token-synced', onTokenSynced);
+    return () => {
+      window.removeEventListener('gdl:auth-token-synced', onTokenSynced);
+    };
+  }, [open]);
 
   const allBoundModels = useMemo(() => collectBoundModels(apiGroups), [apiGroups]);
 
@@ -354,6 +460,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return null;
   }, [grokModel, apiGroups]);
 
+  const visionBoundInfo = useMemo(() => {
+    const target = (aiVisionModel.trim() || grokModel.trim()).toLowerCase();
+    if (!target) return null;
+    for (const group of apiGroups) {
+      const key = group.keys.find((s) => s.bound_models.some((m) => m.trim().toLowerCase() === target));
+      if (key) {
+        return { group, key };
+      }
+    }
+    return null;
+  }, [aiVisionModel, grokModel, apiGroups]);
+
   const totalKeysCount = useMemo(
     () => apiGroups.reduce((acc, g) => acc + g.keys.length, 0),
     [apiGroups],
@@ -386,6 +504,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleDeleteModel = (modelName: string) => {
     const lower = modelName.trim().toLowerCase();
     setAiModels((prev) => prev.filter((m) => m.toLowerCase() !== lower));
+    if (aiVisionModel.trim().toLowerCase() === lower) {
+      setAiVisionModel('');
+    }
     setApiGroups((prev) => {
       const next = prev.map((g) => ({
         ...g,
@@ -714,6 +835,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         proxy_mode: proxyMode,
         grok_api_base: primaryGroup?.api_base.trim() || '',
         grok_model: grokModel.trim(),
+        ai_vision_model: aiVisionModel.trim(),
         grok_use_proxy: grokUseProxy,
         ...modelParams,
         grok_system_prompt: grokSystemPrompt.trim(),
@@ -753,6 +875,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         activeBoundInfo.key.api_key_input.trim()),
   );
   const activeBaseReady = Boolean(activeBoundInfo?.group.api_base.trim());
+  const visionKeyReady = Boolean(
+    visionBoundInfo &&
+      ((visionBoundInfo.key.has_api_key && !visionBoundInfo.key.clear_api_key) ||
+        visionBoundInfo.key.api_key_input.trim()),
+  );
+  const visionBaseReady = Boolean(visionBoundInfo?.group.api_base.trim());
   const isPromptCustomized = Boolean(
     defaultSystemPrompt && grokSystemPrompt.trim() !== defaultSystemPrompt.trim(),
   );
@@ -760,12 +888,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div
       id="settings-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 backdrop-blur-xs"
+      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl h-[min(680px,88vh)] flex flex-col rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl overflow-hidden">
+      <div className="ui-pop w-full max-w-3xl h-[min(680px,88vh)] flex flex-col rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl overflow-hidden">
         {/* Clean Header + Underline Tab Bar */}
         <div className="px-6 pt-5 border-b border-stone-200/80 dark:border-stone-800 shrink-0">
           <div className="flex items-center justify-between gap-4 pb-4">
@@ -817,12 +945,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ) : activeTab === 'general' ? (
               <div className="space-y-6">
                 <div>
-                  <label
-                    htmlFor="cfg-auth-token"
-                    className="block text-[13px] font-medium text-stone-800 dark:text-stone-200 mb-2"
-                  >
-                    X Cookie: auth_token
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <label
+                      htmlFor="cfg-auth-token"
+                      className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                    >
+                      X Cookie: auth_token
+                    </label>
+                    <button
+                      id="btn-sync-x-auth-token"
+                      type="button"
+                      disabled={syncingToken}
+                      onClick={() => void syncTokenFromExtension(false)}
+                      title="从当前 Chrome 中已登录的 X 页面立即同步最新 auth_token"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-[#C96442] dark:text-[#D97757] hover:bg-[#C96442]/10 dark:hover:bg-[#D97757]/15 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${syncingToken ? 'animate-spin' : ''}`} />
+                      <span>{syncingToken ? '同步中...' : '从 X 同步'}</span>
+                    </button>
+                  </div>
                   <div className="relative">
                     <input
                       id="cfg-auth-token"
@@ -969,6 +1110,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         aria-hidden="true"
                       />
                     </button>
+                  </div>
+
+                  {/* Dedicated AI Vision Model Selector (Optional) */}
+                  <div className="pt-3 space-y-2 border-t border-stone-100 dark:border-stone-800/80">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="cfg-ai-vision-model"
+                        className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                      >
+                        识图专用模型
+                        <span className="ml-1.5 text-xs font-normal text-stone-500 dark:text-stone-400">
+                          （可选 · 留空默认复用主模型 {grokModel ? `「${grokModel}」` : ''}）
+                        </span>
+                      </label>
+                      {aiVisionModel.trim() ? (
+                        visionBoundInfo ? (
+                          <span
+                            className={`text-xs ${
+                              visionKeyReady && visionBaseReady
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-[#C96442] dark:text-[#D97757]'
+                            }`}
+                          >
+                            {visionBoundInfo.group.name || 'API 组'} · {visionBoundInfo.key.name || 'Key'}
+                            {!visionBaseReady ? ' · 未填 Base URL' : !visionKeyReady ? ' · 未填 Key' : ''}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-amber-600 dark:text-amber-400">
+                            未单独绑定 · 将尝试复用主模型所在 API 组
+                          </span>
+                        )
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex-1 min-w-0">
+                        <ModelCombobox
+                          id="cfg-ai-vision-model"
+                          value={aiVisionModel}
+                          onChange={setAiVisionModel}
+                          boundModels={allBoundModels}
+                          bindingByModel={bindingByModel}
+                          placeholder={
+                            grokModel
+                              ? `留空复用主模型（${grokModel}）`
+                              : '留空复用主模型（可先绑定支持视觉的模型）'
+                          }
+                        />
+                      </div>
+
+                      {aiVisionModel.trim() && (
+                        <button
+                          id="btn-clear-ai-vision-model"
+                          type="button"
+                          onClick={() => setAiVisionModel('')}
+                          className="inline-flex items-center gap-1 h-10 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800/60 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>复用主模型</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {(() => {

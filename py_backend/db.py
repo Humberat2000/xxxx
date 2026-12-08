@@ -102,6 +102,24 @@ def init_db() -> None:
                 UNIQUE(source_key, target_lang)
             );
             CREATE INDEX IF NOT EXISTS idx_custom_lexicon_key ON custom_lexicon(source_key);
+
+            CREATE TABLE IF NOT EXISTS ai_filter_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                verdict TEXT NOT NULL,
+                x_pair_key TEXT DEFAULT '',
+                x_tweet_id TEXT DEFAULT '',
+                author TEXT DEFAULT '',
+                filename TEXT DEFAULT '',
+                media_url TEXT DEFAULT '',
+                thumb_url TEXT DEFAULT '',
+                orig_url TEXT DEFAULT '',
+                source_url TEXT DEFAULT '',
+                reason TEXT DEFAULT '',
+                model TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE(verdict, x_pair_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_filter_verdict_tid ON ai_filter_records(verdict, x_tweet_id);
             """
         )
         conn.commit()
@@ -665,4 +683,187 @@ def replace_custom_lexicon_entries(entries: List[Dict[str, Any]], mode: str = "m
             "importedCount": imported,
             "totalCount": total_cnt,
         }
+
+
+# ---------------- AI Vision Filter Records (Passed / Rejected) ----------------
+def get_ai_filter_counts() -> Dict[str, int]:
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        rows = conn.execute(
+            "SELECT verdict, COUNT(*) AS cnt FROM ai_filter_records GROUP BY verdict"
+        ).fetchall()
+    counts = {"passed": 0, "rejected": 0}
+    for r in rows:
+        v = str(r["verdict"] or "").strip().lower()
+        if v in counts:
+            counts[v] = int(r["cnt"])
+    return counts
+
+
+def load_ai_filter_index() -> Dict[str, Any]:
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        rows = conn.execute(
+            "SELECT verdict, x_pair_key, x_tweet_id FROM ai_filter_records"
+        ).fetchall()
+    passed_pairs: set = set()
+    passed_ids: set = set()
+    rejected_pairs: set = set()
+    rejected_ids: set = set()
+    passed_cnt = 0
+    rejected_cnt = 0
+    for r in rows:
+        v = str(r["verdict"] or "").strip().lower()
+        pk = str(r["x_pair_key"] or "").strip()
+        tid = str(r["x_tweet_id"] or "").strip()
+        if v == "passed":
+            passed_cnt += 1
+            if pk:
+                passed_pairs.add(pk)
+            elif tid:
+                passed_ids.add(tid)
+        elif v == "rejected":
+            rejected_cnt += 1
+            if pk:
+                rejected_pairs.add(pk)
+            elif tid:
+                rejected_ids.add(tid)
+    return {
+        "passed_pairs": passed_pairs,
+        "passed_ids": passed_ids,
+        "rejected_pairs": rejected_pairs,
+        "rejected_ids": rejected_ids,
+        "counts": {"passed": passed_cnt, "rejected": rejected_cnt},
+    }
+
+
+def upsert_ai_filter_record(
+    verdict: str,
+    x_pair_key: str,
+    x_tweet_id: str = "",
+    author: str = "",
+    filename: str = "",
+    media_url: str = "",
+    thumb_url: str = "",
+    orig_url: str = "",
+    source_url: str = "",
+    reason: str = "",
+    model: str = "",
+    created_at: str = "",
+) -> None:
+    init_db()
+    v = "passed" if str(verdict or "").strip().lower() == "passed" else "rejected"
+    pk = str(x_pair_key or x_tweet_id or filename or media_url or "").strip()[:160]
+    if not pk:
+        return
+    tid = str(x_tweet_id or "").strip()[:64]
+    ts = (created_at or now_timestamp()).strip()
+    with _db_lock:
+        conn = _get_conn()
+        if v == "passed":
+            conn.execute(
+                "DELETE FROM ai_filter_records WHERE verdict = 'rejected' AND x_pair_key = ?",
+                (pk,),
+            )
+        conn.execute(
+            """
+            INSERT INTO ai_filter_records (
+                verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(verdict, x_pair_key) DO UPDATE SET
+                x_tweet_id = CASE WHEN excluded.x_tweet_id != '' THEN excluded.x_tweet_id ELSE ai_filter_records.x_tweet_id END,
+                author = CASE WHEN excluded.author != '' THEN excluded.author ELSE ai_filter_records.author END,
+                filename = CASE WHEN excluded.filename != '' THEN excluded.filename ELSE ai_filter_records.filename END,
+                media_url = CASE WHEN excluded.media_url != '' THEN excluded.media_url ELSE ai_filter_records.media_url END,
+                thumb_url = CASE WHEN excluded.thumb_url != '' THEN excluded.thumb_url ELSE ai_filter_records.thumb_url END,
+                orig_url = CASE WHEN excluded.orig_url != '' THEN excluded.orig_url ELSE ai_filter_records.orig_url END,
+                source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE ai_filter_records.source_url END,
+                reason = excluded.reason,
+                model = excluded.model,
+                created_at = excluded.created_at
+            """,
+            (
+                v,
+                pk,
+                tid,
+                str(author or "").strip()[:120],
+                str(filename or "").strip()[:255],
+                str(media_url or "").strip()[:600],
+                str(thumb_url or "").strip()[:600],
+                str(orig_url or "").strip()[:600],
+                str(source_url or "").strip()[:400],
+                str(reason or "").strip()[:300],
+                str(model or "").strip()[:120],
+                ts,
+            ),
+        )
+        conn.commit()
+
+
+def list_ai_filter_records(verdict: str = "all", query: str = "") -> Dict[str, Any]:
+    init_db()
+    v = str(verdict or "all").strip().lower()
+    with _db_lock:
+        conn = _get_conn()
+        if v in ("passed", "rejected"):
+            rows = conn.execute(
+                """
+                SELECT id, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+                FROM ai_filter_records
+                WHERE verdict = ?
+                ORDER BY id DESC
+                """,
+                (v,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+                FROM ai_filter_records
+                ORDER BY id DESC
+                """
+            ).fetchall()
+    counts = get_ai_filter_counts()
+    records = [dict(r) for r in rows]
+    ql = query.strip().lower()
+    if ql:
+        records = [
+            r
+            for r in records
+            if ql in str(r.get("x_pair_key") or "").lower()
+            or ql in str(r.get("x_tweet_id") or "").lower()
+            or ql in str(r.get("author") or "").lower()
+            or ql in str(r.get("filename") or "").lower()
+            or ql in str(r.get("reason") or "").lower()
+            or ql in str(r.get("source_url") or "").lower()
+            or ql in str(r.get("model") or "").lower()
+        ]
+    return {"counts": counts, "records": records[:500]}
+
+
+def delete_ai_filter_records(
+    record_id: Optional[int] = None,
+    verdict: Optional[str] = None,
+    clear_all: bool = False,
+) -> Dict[str, Any]:
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        removed = 0
+        if clear_all:
+            v = str(verdict or "").strip().lower()
+            if v in ("passed", "rejected"):
+                cur = conn.execute("DELETE FROM ai_filter_records WHERE verdict = ?", (v,))
+            else:
+                cur = conn.execute("DELETE FROM ai_filter_records")
+            removed = cur.rowcount
+        elif record_id is not None:
+            cur = conn.execute("DELETE FROM ai_filter_records WHERE id = ?", (int(record_id),))
+            removed = cur.rowcount
+        if removed > 0:
+            conn.commit()
+    return {"removed": removed, "counts": get_ai_filter_counts()}
+
 

@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  areAiFilterPromptPresetsEqual,
   buildChatCompletionsPayload,
   buildNextCompatiblePayload,
   countCustomizedExtraModelParams,
+  DEFAULT_AI_FILTER_PROMPT_PRESETS,
   DEFAULT_AI_MODEL_PARAMS,
   DEFAULT_AI_MODELS,
   getModelParamProfile,
   isRemovedMediaModel,
+  normalizeAiFilterPromptPresets,
+  normalizeAiFilterSettings,
   normalizeAiModelParams,
 } from './ai_model_params';
 
@@ -328,3 +332,33 @@ test('buildNextCompatiblePayload strips unsupported params and falls back gracef
   assert.deepEqual(step3.droppedKeys, ['seed']);
   assert.equal('seed' in step3.nextPayload, false);
 });
+
+test('normalizeAiFilterSettings preserves custom prompt presets and explicit empty deletions', () => {
+  const defaulted = normalizeAiFilterSettings({});
+  assert.equal(defaulted.ai_filter_prompt_presets.length, DEFAULT_AI_FILTER_PROMPT_PRESETS.length);
+  assert.equal(defaulted.ai_filter_prompt_presets[0].id, 'preset-default-foot');
+
+  const withCustom = normalizeAiFilterSettings(
+    {
+      ai_filter_prompt_presets: [
+        { id: 'p-1', name: '白丝', prompt: '突出白丝过膝袜与脚底特写' },
+        { id: 'p-1', name: '重复ID', prompt: '突出高跟鞋与丝袜' },
+        { id: 'empty', name: '空内容', prompt: '   ' },
+      ],
+    },
+    defaulted,
+  );
+  assert.equal(withCustom.ai_filter_prompt_presets.length, 2);
+  assert.equal(withCustom.ai_filter_prompt_presets[0].id, 'p-1');
+  assert.equal(withCustom.ai_filter_prompt_presets[1].id, 'p-1-2');
+
+  // Partial update without ai_filter_prompt_presets keeps existing presets
+  const partialUpdate = normalizeAiFilterSettings({ ai_filter_enabled: true }, withCustom);
+  assert.equal(areAiFilterPromptPresetsEqual(partialUpdate.ai_filter_prompt_presets, withCustom.ai_filter_prompt_presets), true);
+
+  // Explicit empty array clears all presets and does not snap back to defaults
+  const cleared = normalizeAiFilterSettings({ ai_filter_prompt_presets: [] }, withCustom);
+  assert.deepEqual(cleared.ai_filter_prompt_presets, []);
+  assert.deepEqual(normalizeAiFilterPromptPresets([]), []);
+});
+

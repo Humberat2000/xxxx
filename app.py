@@ -1,3 +1,4 @@
+import hashlib
 import mimetypes
 import os
 import re
@@ -16,17 +17,21 @@ import uvicorn
 
 from py_backend import config
 from py_backend.db import (
+    delete_ai_filter_records,
     delete_custom_lexicon_entry,
     delete_history_entry,
     export_all_custom_lexicon_entries,
+    get_ai_filter_counts,
     get_task_logs_db,
     init_db,
+    list_ai_filter_records,
     list_custom_lexicon_entries,
     list_task_runs,
     load_history_index,
     replace_custom_lexicon_entries,
     upsert_custom_lexicon_entry,
 )
+from py_backend.ai_vision_service import rescue_rejected_items
 from py_backend.files_service import (
     batch_delete_downloaded_files,
     list_downloaded_files,
@@ -156,10 +161,18 @@ async def api_health():
         "proxy_auto_synced": bool(config.proxy_sync_state.get("auto_synced")),
         "proxy_last_sync_at": config.proxy_sync_state.get("last_sync_at", ""),
         "has_token": bool(config.user_settings.get("auth_token", "")),
+        "token_fingerprint": (
+            hashlib.sha256(str(config.user_settings.get("auth_token", "")).strip().encode("utf-8")).hexdigest()[:16]
+            if str(config.user_settings.get("auth_token", "")).strip()
+            else ""
+        ),
         "has_grok_api_key": bool(config.get_effective_grok_config().get("any_key_configured")),
         "grok_model": config.get_effective_grok_config().get("model", ""),
+        "ai_vision_model": str(config.user_settings.get("ai_vision_model") or "").strip(),
         "grok_temperature": config.normalize_grok_temperature(config.user_settings.get("grok_temperature")),
         "grok_model_params": config.normalize_ai_model_params(config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False),
+        "ai_filter_settings": config.normalize_ai_filter_settings(config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS),
+        "ai_filter_counts": get_ai_filter_counts(),
         "is_windows": sys.platform == "win32",
         "history_count": hist["total"],
         "history_path": hist["path"],
@@ -255,12 +268,23 @@ async def api_xbrowser_extension_token(req: Request):
     body = await req.json()
     token = str(body.get("auth_token") or "").strip()
     if not token:
-        return {"ok": True, "synced": False, "detail": "未收到有效 auth_token"}
-    config.user_settings["auth_token"] = token
-    config.save_user_settings(config.user_settings)
+        return {"ok": True, "synced": False, "changed": False, "detail": "未收到有效 auth_token"}
+    prev_token = str(config.user_settings.get("auth_token") or "").strip()
+    changed = prev_token != token
+    if changed:
+        config.user_settings["auth_token"] = token
+        config.save_user_settings(config.user_settings)
     x_browser_state["token_synced"] = True
     x_browser_state["last_sync_at"] = config.now_hms()
-    return {"ok": True, "synced": True, "has_token": True, "last_sync_at": x_browser_state["last_sync_at"]}
+    token_fp = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+    return {
+        "ok": True,
+        "synced": True,
+        "changed": changed,
+        "has_token": True,
+        "token_fingerprint": token_fp,
+        "last_sync_at": x_browser_state["last_sync_at"],
+    }
 
 
 @app.post("/api/test-proxy")
@@ -284,15 +308,19 @@ async def api_get_settings():
         if isinstance(grok_cfg.get("model_params"), dict)
         else config.normalize_ai_model_params(config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False)
     )
+    ai_filter_params = config.normalize_ai_filter_settings(config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS)
     return {
         "auth_token": config.user_settings.get("auth_token", ""),
         "proxy": config.user_settings.get("proxy", ""),
         "proxy_mode": config.user_settings.get("proxy_mode", "auto"),
         "grok_api_base": grok_cfg["api_base"],
         "grok_model": grok_cfg["model"],
+        "ai_vision_model": str(config.user_settings.get("ai_vision_model") or "").strip(),
         "grok_use_proxy": bool(grok_cfg["use_proxy"]),
         "grok_temperature": config.normalize_grok_temperature(grok_cfg.get("temperature")),
         **model_params,
+        **ai_filter_params,
+        "default_ai_filter_prompt": config.DEFAULT_AI_FILTER_PROMPT,
         "grok_system_prompt": custom_prompt or config.DEFAULT_GROK_SYSTEM_PROMPT,
         "default_grok_system_prompt": config.DEFAULT_GROK_SYSTEM_PROMPT,
         "grok_system_prompt_customized": bool(custom_prompt),
@@ -325,6 +353,9 @@ async def api_save_settings(req: Request):
         grok_model = config.normalize_grok_model(
             str(body.get("grok_model") if "grok_model" in body else config.user_settings.get("grok_model", ""))
         )
+        ai_vision_model = config.normalize_grok_model(
+            str(body.get("ai_vision_model") if "ai_vision_model" in body else config.user_settings.get("ai_vision_model", ""))
+        )
         grok_use_proxy = (
             bool(body.get("grok_use_proxy"))
             if "grok_use_proxy" in body
@@ -335,6 +366,12 @@ async def api_save_settings(req: Request):
         )
         next_model_params = config.normalize_ai_model_params(
             body if isinstance(body, dict) else {}, current_model_params, strict=True
+        )
+        current_ai_filter = config.normalize_ai_filter_settings(
+            config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS
+        )
+        next_ai_filter = config.normalize_ai_filter_settings(
+            body if isinstance(body, dict) else {}, current_ai_filter
         )
         grok_system_prompt = (
             config.normalize_grok_system_prompt(body.get("grok_system_prompt"))
@@ -424,8 +461,10 @@ async def api_save_settings(req: Request):
         config.user_settings["grok_api_base"] = grok_api_base
         config.user_settings["grok_api_key"] = grok_api_key
         config.user_settings["grok_model"] = grok_model
+        config.user_settings["ai_vision_model"] = ai_vision_model
         config.user_settings["grok_use_proxy"] = grok_use_proxy
         config.user_settings.update(next_model_params)
+        config.user_settings.update(next_ai_filter)
         config.user_settings["grok_system_prompt"] = grok_system_prompt
         config.user_settings["ai_models"] = ai_models
         config.user_settings["ai_api_groups"] = ai_api_groups
@@ -447,8 +486,11 @@ async def api_save_settings(req: Request):
             "proxy_mode": config.user_settings.get("proxy_mode", "auto"),
             "grok_api_base": effective_cfg.get("api_base", grok_api_base),
             "grok_model": grok_model,
+            "ai_vision_model": ai_vision_model,
             "grok_use_proxy": grok_use_proxy,
             **next_model_params,
+            **next_ai_filter,
+            "default_ai_filter_prompt": config.DEFAULT_AI_FILTER_PROMPT,
             "grok_system_prompt": grok_system_prompt or config.DEFAULT_GROK_SYSTEM_PROMPT,
             "default_grok_system_prompt": config.DEFAULT_GROK_SYSTEM_PROMPT,
             "grok_system_prompt_customized": bool(grok_system_prompt),
@@ -501,6 +543,23 @@ async def api_save_model_params(req: Request):
             "grok_temperature": next_params["grok_temperature"],
             "model_params": next_params,
         }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/settings/ai-filter")
+async def api_save_ai_filter(req: Request):
+    body = await req.json()
+    try:
+        current_cfg = config.normalize_ai_filter_settings(
+            config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS
+        )
+        next_cfg = config.normalize_ai_filter_settings(
+            body if isinstance(body, dict) else {}, current_cfg
+        )
+        config.user_settings.update(next_cfg)
+        config.save_user_settings(config.user_settings)
+        return {"ok": True, "ai_filter_settings": next_cfg}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -837,6 +896,29 @@ async def api_history_open():
             os.startfile(str(config.HISTORY_TXT_PATH))  # type: ignore[attr-defined]
         return {"ok": True, "opened": True, "path": str(config.HISTORY_TXT_PATH), "message": "已在记事本中打开 downloaded_history.txt"}
     return {"ok": True, "opened": False, "path": str(config.HISTORY_TXT_PATH), "message": "请点击右侧「管理去重记录」直接查看或删条。"}
+
+
+@app.get("/api/ai-filter/records")
+async def api_ai_filter_records(verdict: str = Query("all"), q: str = Query("")):
+    data = list_ai_filter_records(verdict, q)
+    return {"ok": True, **data}
+
+
+@app.post("/api/ai-filter/records/delete")
+async def api_ai_filter_records_delete(req: Request):
+    body = await req.json()
+    res = delete_ai_filter_records(
+        record_id=body.get("id") if isinstance(body.get("id"), int) else None,
+        verdict=body.get("verdict") if isinstance(body.get("verdict"), str) else None,
+        clear_all=bool(body.get("clearAll")),
+    )
+    return {"ok": True, **res}
+
+
+@app.post("/api/ai-filter/rescue")
+async def api_ai_filter_rescue(req: Request):
+    body = await req.json()
+    return await rescue_rejected_items(body if isinstance(body, dict) else {})
 
 
 @app.get("/api/tg/status")

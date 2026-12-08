@@ -35,6 +35,7 @@ import {
   SEARCH_TAB_LABELS,
 } from '../utils/xQuery';
 import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
+import { CollapsibleBody } from './CollapsibleBody';
 import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
 import { ModelParamsPopoverButton } from './ModelParamsControl';
@@ -108,6 +109,9 @@ interface XWorkspaceProps {
   onChangeModelParams: (patch: Partial<AiModelParams>) => void;
   onCommitModelParams: (patch: Partial<AiModelParams>) => void;
   onResetModelParams: () => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  dragHandle?: React.ReactNode;
 }
 
 export const XWorkspace: React.FC<XWorkspaceProps> = ({
@@ -156,6 +160,9 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   onChangeModelParams,
   onCommitModelParams,
   onResetModelParams,
+  collapsed,
+  onToggleCollapse,
+  dragHandle,
 }) => {
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
   const [showLinksFilter, setShowLinksFilter] = useState(false);
@@ -185,19 +192,52 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
     }
   };
 
+  const summaryText =
+    mode === 'search'
+      ? `搜关键词: ${searchForm.keyword.trim() || (searchForm.author.trim() ? `@${searchForm.author.trim()}` : '未填条件')} · ${SEARCH_TAB_LABELS[searchForm.searchTab]}`
+      : linksForm.batchMode
+        ? `批量链接: 已识别 ${extractedBatchUrls.length} 条`
+        : `单条链接: ${linksForm.singleUrl.trim() || '未贴链接'}`;
+
   return (
-    <section className="rounded-xl border border-stone-200/90 dark:border-stone-800 bg-white dark:bg-[#1C1B19] p-5 sm:p-6 space-y-5">
+    <section
+      id="x-workspace-section"
+      className="ui-section-card rounded-xl border border-stone-200/90 dark:border-stone-800 bg-white dark:bg-[#1C1B19] p-5 sm:p-6"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-baseline gap-2.5">
-          <span className="font-mono text-xs font-semibold text-[#C96442] dark:text-[#D97757] tabular-nums">
-            01
-          </span>
-          <h2 className="text-sm sm:text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
-            选择下载目标与筛选条件
-          </h2>
+        <div className="flex items-start gap-2 min-w-0">
+          {dragHandle}
+          <button
+            id="btn-collapse-step1-x"
+            type="button"
+            onClick={onToggleCollapse}
+            aria-expanded={!collapsed}
+            className="group flex items-center gap-2 min-w-0 text-left cursor-pointer"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm sm:text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+                  选择下载目标与筛选条件
+                </h2>
+                <ChevronDown
+                  className={`w-4 h-4 text-stone-400 group-hover:text-[#C96442] dark:group-hover:text-[#D97757] transition-transform duration-200 shrink-0 ${
+                    collapsed ? '-rotate-90' : 'rotate-0'
+                  }`}
+                />
+              </div>
+              {collapsed && (
+                <p className="text-xs text-stone-500 dark:text-stone-400 font-mono truncate mt-0.5 max-w-2xl">
+                  {summaryText}
+                </p>
+              )}
+            </div>
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div
+          className="flex flex-wrap items-center gap-2.5"
+          onClick={(e) => e.stopPropagation()}
+        >
           <ModelParamsPopoverButton
             idPrefix="x"
             model={activeModel}
@@ -211,7 +251,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               id="tab-search"
               type="button"
               onClick={() => onChangeMode('search')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
                 mode === 'search'
                   ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
                   : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
@@ -224,7 +264,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               id="tab-links"
               type="button"
               onClick={() => onChangeMode('links')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
                 mode === 'links'
                   ? 'bg-white dark:bg-[#262421] text-[#C96442] dark:text-[#D97757] shadow-xs'
                   : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
@@ -237,8 +277,9 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
         </div>
       </div>
 
+      <CollapsibleBody open={!collapsed} className="pt-5">
       {mode === 'search' ? (
-        <div className="space-y-5">
+        <div key="x-mode-search" className="ui-enter space-y-5">
           {/* Keyword + Lexicon / Translator */}
           <div>
             <div className="mb-2">
@@ -532,7 +573,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
           </div>
 
-          {showAdvancedSearch && (
+          <CollapsibleBody open={showAdvancedSearch}>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-xl bg-stone-50/80 dark:bg-[#161513]/70 border border-stone-200/80 dark:border-stone-800">
               <div>
                 <label htmlFor="search-since" className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
@@ -573,7 +614,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 />
               </div>
             </div>
-          )}
+          </CollapsibleBody>
 
           {recentSearches.length > 0 && (
             <div id="recent-searches-bar" className="flex flex-wrap items-center gap-2">
@@ -658,7 +699,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
         </div>
       ) : (
         /* Direct Links Mode */
-        <div className="space-y-5">
+        <div key="x-mode-links" className="ui-enter space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="inline-flex p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800">
               <button
@@ -760,7 +801,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
           )}
 
-          {showLinksFilter && (
+          <CollapsibleBody open={showLinksFilter}>
             <div className="border-t border-stone-100 dark:border-stone-800 pt-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-stone-800 dark:text-stone-200">二次筛选</span>
@@ -979,9 +1020,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 </div>
               </div>
             </div>
-          )}
+          </CollapsibleBody>
         </div>
       )}
+      </CollapsibleBody>
     </section>
   );
 };

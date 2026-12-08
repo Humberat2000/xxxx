@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import os
 import re
 import shutil
@@ -53,6 +54,7 @@ class LocalTaskManager:
         self.stats: Dict[str, int] = {"downloaded": 0, "skipped": 0, "errors": 0}
         self.exit_code: Optional[int] = None
         self.artifacts: List[Dict[str, Any]] = []
+        self.ai_filter: Optional[Dict[str, Any]] = None
         self.proc: Optional[subprocess.Popen] = None
         self.async_task: Optional[asyncio.Task] = None
         self.stop_event: Optional[threading.Event] = None
@@ -60,6 +62,10 @@ class LocalTaskManager:
     def is_running(self) -> bool:
         with self._lock:
             return self.status == "running"
+
+    def set_ai_filter(self, data: Optional[Dict[str, Any]]) -> None:
+        with self._lock:
+            self.ai_filter = copy.deepcopy(data) if data is not None else None
 
     def append_log(self, text: str, level: str = "info", stat_delta: str = "none") -> None:
         ts = config.now_hms()
@@ -97,6 +103,7 @@ class LocalTaskManager:
             self.stats = {"downloaded": 0, "skipped": 0, "errors": 0}
             self.exit_code = None
             self.artifacts = []
+            self.ai_filter = None
             self.proc = None
             self.async_task = None
             self.stop_event = threading.Event()
@@ -334,6 +341,7 @@ class LocalTaskManager:
                 "next_offset": len(self.logs),
                 "exit_code": self.exit_code,
                 "artifacts": list(self.artifacts),
+                "ai_filter": copy.deepcopy(self.ai_filter),
             }
 
 

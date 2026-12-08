@@ -107,7 +107,15 @@
     var requestId = data.requestId || '';
 
     if (data.type === 'PING') {
-      forwardToBackground({ type: 'PING' }, 'PONG', requestId);
+      forwardToBackground(
+        {
+          type: 'PING',
+          backendTokenFingerprint:
+            typeof data.backendTokenFingerprint === 'string' ? data.backendTokenFingerprint : '',
+        },
+        'PONG',
+        requestId
+      );
       return;
     }
 
@@ -179,6 +187,17 @@
           word: msg.word || '',
           displayZh: msg.displayZh || '',
           existed: Boolean(msg.existed),
+        });
+      } else if (msg.type === 'TOKEN_SYNCED') {
+        postToPage({
+          type: 'TOKEN_SYNCED',
+          ok: msg.ok !== false,
+          synced: Boolean(msg.synced),
+          changed: Boolean(msg.changed),
+          auth_token: typeof msg.auth_token === 'string' ? msg.auth_token : '',
+          token_fingerprint: typeof msg.token_fingerprint === 'string' ? msg.token_fingerprint : '',
+          lastSyncAt: msg.lastSyncAt || '',
+          detail: msg.detail || '',
         });
       }
     });

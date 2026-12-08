@@ -1,8 +1,11 @@
 'use strict';
 
 var lastPushedToken = '';
+var lastPushedTokenFp = '';
+var lastPushedByOrigin = {};
 var lastSyncAt = '';
 var activeConsoleOrigin = '';
+var cookieRecheckTimer = null;
 var cachedLexicon = {
   zhWords: [],
   termToZh: {},
@@ -94,13 +97,17 @@ async function ensureLexiconCacheLoadedFromStorage() {
   } catch (e) {}
 }
 
-async function resolveConsoleOriginCandidates() {
+async function resolveConsoleOriginCandidates(preferredOrigin) {
   var localCandidates = [];
   var remoteCandidates = [];
   var seen = {};
-  var pushUnique = function (org) {
+  var pushUnique = function (org, intoFront) {
     if (!org || seen[org]) return;
     seen[org] = true;
+    if (intoFront) {
+      localCandidates.unshift(org);
+      return;
+    }
     if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(org)) {
       localCandidates.push(org);
     } else {
@@ -108,7 +115,8 @@ async function resolveConsoleOriginCandidates() {
     }
   };
 
-  if (activeConsoleOrigin) pushUnique(activeConsoleOrigin);
+  if (preferredOrigin) pushUnique(preferredOrigin, true);
+  if (activeConsoleOrigin) pushUnique(activeConsoleOrigin, false);
 
   try {
     var allTabs = await chrome.tabs.query({});
@@ -116,7 +124,7 @@ async function resolveConsoleOriginCandidates() {
       var tab = allTabs[i];
       if (!tab || !tab.url || !isConsoleUrl(tab.url)) continue;
       try {
-        pushUnique(new URL(tab.url).origin);
+        pushUnique(new URL(tab.url).origin, false);
       } catch (e) {}
     }
   } catch (e) {}
@@ -124,21 +132,21 @@ async function resolveConsoleOriginCandidates() {
   try {
     if (chrome.storage && chrome.storage.local) {
       var stored = await chrome.storage.local.get(['xConsoleOrigin']);
-      if (stored && stored.xConsoleOrigin) pushUnique(String(stored.xConsoleOrigin));
+      if (stored && stored.xConsoleOrigin) pushUnique(String(stored.xConsoleOrigin), false);
     }
   } catch (e) {}
 
-  pushUnique('http://127.0.0.1:8765');
-  pushUnique('http://localhost:8765');
-  pushUnique('http://127.0.0.1:3000');
-  pushUnique('http://localhost:3000');
+  pushUnique('http://127.0.0.1:8765', false);
+  pushUnique('http://localhost:8765', false);
+  pushUnique('http://127.0.0.1:3000', false);
+  pushUnique('http://localhost:3000', false);
 
-  // Prefer local origins first so an inactive or IAP-gated cloud preview URL doesn't shadow localhost.
+  // Preferred/active console origin first, then local origins, then remote origins.
   return localCandidates.concat(remoteCandidates);
 }
 
-async function fetchJsonWithOriginFallback(path, fetchOptions) {
-  var origins = await resolveConsoleOriginCandidates();
+async function fetchJsonWithOriginFallback(path, fetchOptions, preferredOrigin) {
+  var origins = await resolveConsoleOriginCandidates(preferredOrigin);
   var lastNonNetErr = null;
   var failedOrigins = [];
   for (var i = 0; i < origins.length; i++) {
@@ -404,11 +412,60 @@ async function createRightSplitOrTab(senderTab, targetUrl, makeActiveIfRegularTa
   return { tab: createdTab, inSplitView: paired };
 }
 
-async function readXAuthToken() {
+async function computeTokenFingerprint(token) {
+  var clean = String(token || '').trim();
+  if (!clean) return '';
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+      var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clean));
+      var bytes = new Uint8Array(buf);
+      var hex = '';
+      for (var i = 0; i < bytes.length && i < 8; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+      }
+      return hex;
+    }
+  } catch (e) {}
+  return 'len_' + clean.length + '_' + clean.slice(-4);
+}
+
+async function readXAuthToken(preferredStoreId, preferredDomain) {
+  try {
+    var allCookies = await chrome.cookies.getAll({ name: 'auth_token' });
+    var xCookies = (allCookies || []).filter(function (c) {
+      if (!c || !c.value || !c.value.trim()) return false;
+      var dom = String(c.domain || '').toLowerCase();
+      return dom === 'x.com' || dom.endsWith('.x.com') || dom === 'twitter.com' || dom.endsWith('.twitter.com');
+    });
+    if (xCookies.length > 0) {
+      var prefDom = String(preferredDomain || '').toLowerCase();
+      xCookies.sort(function (a, b) {
+        var scoreA = 0;
+        var scoreB = 0;
+        if (preferredStoreId) {
+          if (a.storeId === preferredStoreId) scoreA += 20;
+          if (b.storeId === preferredStoreId) scoreB += 20;
+        }
+        var domA = String(a.domain || '').toLowerCase();
+        var domB = String(b.domain || '').toLowerCase();
+        if (prefDom) {
+          if (domA.indexOf(prefDom) !== -1) scoreA += 10;
+          if (domB.indexOf(prefDom) !== -1) scoreB += 10;
+        }
+        if (domA.indexOf('x.com') !== -1) scoreA += 5;
+        if (domB.indexOf('x.com') !== -1) scoreB += 5;
+        return scoreB - scoreA;
+      });
+      return xCookies[0].value.trim();
+    }
+  } catch (e) {}
+
   var urls = ['https://x.com', 'https://twitter.com'];
   for (var i = 0; i < urls.length; i++) {
     try {
-      var cookie = await chrome.cookies.get({ url: urls[i], name: 'auth_token' });
+      var getOpts = { url: urls[i], name: 'auth_token' };
+      if (preferredStoreId) getOpts.storeId = preferredStoreId;
+      var cookie = await chrome.cookies.get(getOpts);
       if (cookie && cookie.value && cookie.value.trim()) {
         return cookie.value.trim();
       }
@@ -417,40 +474,219 @@ async function readXAuthToken() {
   return '';
 }
 
-async function syncTokenToBackend(originUrl, force) {
-  var origin = originUrl || activeConsoleOrigin || 'http://127.0.0.1:8765';
-  var token = await readXAuthToken();
+async function broadcastTokenSyncedToConsoleTabs(payload) {
+  try {
+    var allTabs = await chrome.tabs.query({});
+    for (var i = 0; i < allTabs.length; i++) {
+      var tab = allTabs[i];
+      if (!tab || typeof tab.id !== 'number' || !tab.url || !isConsoleUrl(tab.url)) continue;
+      try {
+        chrome.tabs.sendMessage(
+          tab.id,
+          Object.assign({ type: 'TOKEN_SYNCED' }, payload || {}),
+          function () {
+            void chrome.runtime.lastError;
+          }
+        );
+      } catch (e) {}
+    }
+  } catch (e) {}
+}
+
+async function syncTokenToBackend(optsOrOriginUrl, legacyForce) {
+  var opts =
+    optsOrOriginUrl && typeof optsOrOriginUrl === 'object'
+      ? optsOrOriginUrl
+      : { preferredOrigin: typeof optsOrOriginUrl === 'string' ? optsOrOriginUrl : '', force: Boolean(legacyForce) };
+
+  var preferredOrigin = String(opts.preferredOrigin || activeConsoleOrigin || '').trim();
+  var force = Boolean(opts.force);
+  var explicitToken = String(opts.explicitToken || '').trim();
+  var token = explicitToken || (await readXAuthToken(opts.storeId, opts.preferredDomain));
   if (!token) {
-    return { ok: true, synced: false, detail: '尚未在 Chrome 中检测到 X 登录状态（auth_token）' };
-  }
-  if (!force && token === lastPushedToken && lastSyncAt) {
-    return { ok: true, synced: true, detail: 'auth_token 已是最新', lastSyncAt: lastSyncAt };
+    return {
+      ok: true,
+      synced: false,
+      changed: false,
+      auth_token: '',
+      token_fingerprint: '',
+      detail: '尚未在 Chrome 中检测到 X 登录状态（auth_token）',
+    };
   }
 
+  var fp = await computeTokenFingerprint(token);
+  var originKey = preferredOrigin || '__default__';
+  var backendMismatch =
+    typeof opts.backendTokenFingerprint === 'string' && opts.backendTokenFingerprint !== fp;
+  var tokenChangedFromMemory = Boolean(lastPushedToken && lastPushedToken !== token);
+
+  var storedPrevFp = lastPushedTokenFp;
+  if (!storedPrevFp) {
+    try {
+      if (chrome.storage && chrome.storage.local) {
+        var st = await chrome.storage.local.get(['lastXAuthTokenFp']);
+        if (st && st.lastXAuthTokenFp) storedPrevFp = String(st.lastXAuthTokenFp);
+      }
+    } catch (e) {}
+  }
+  var tokenChangedFromStorage = Boolean(storedPrevFp && storedPrevFp !== fp);
+  var alreadySyncedThisOrigin = Boolean(lastPushedByOrigin[originKey] === token && lastSyncAt);
+
+  if (
+    !force &&
+    (alreadySyncedThisOrigin || (storedPrevFp && storedPrevFp === fp && typeof opts.backendTokenFingerprint !== 'string')) &&
+    !tokenChangedFromMemory &&
+    !tokenChangedFromStorage &&
+    !backendMismatch
+  ) {
+    lastPushedToken = token;
+    lastPushedTokenFp = fp;
+    if (preferredOrigin) lastPushedByOrigin[preferredOrigin] = token;
+    if (!lastSyncAt) lastSyncAt = formatNowTime();
+    return {
+      ok: true,
+      synced: true,
+      changed: false,
+      auth_token: token,
+      token_fingerprint: fp,
+      detail: 'auth_token 已是最新',
+      lastSyncAt: lastSyncAt,
+    };
+  }
+
+  var pushChanged = tokenChangedFromMemory || tokenChangedFromStorage || backendMismatch;
+  var pushedOk = false;
+  var resolvedOrigin = preferredOrigin;
+
   try {
-    var res = await fetchJsonWithOriginFallback('/api/x-browser/extension-token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ auth_token: token }),
-    });
+    var res = await fetchJsonWithOriginFallback(
+      '/api/x-browser/extension-token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auth_token: token }),
+      },
+      preferredOrigin
+    );
     if (!res || !res.data || res.data.ok === false) {
       throw new Error('同步失败');
     }
-    lastPushedToken = token;
-    lastSyncAt = formatNowTime();
-    return { ok: true, synced: true, detail: '已从 Chrome 自动同步 auth_token', lastSyncAt: lastSyncAt };
+    pushedOk = true;
+    if (res.origin) resolvedOrigin = res.origin;
+    if (res.data.changed) pushChanged = true;
   } catch (err) {
-    return { ok: false, synced: false, detail: '回传本地服务失败: ' + (err && err.message ? err.message : String(err)) };
+    // If direct fetch from background failed (e.g. IAP-protected .run.app), broadcast to open console tabs only when token actually changed.
+    if (opts.broadcastToTabs && pushChanged) {
+      await broadcastTokenSyncedToConsoleTabs({
+        ok: true,
+        synced: false,
+        changed: true,
+        auth_token: token,
+        token_fingerprint: fp,
+        lastSyncAt: formatNowTime(),
+        detail: '检测到 X 账号切换，正在同步最新 auth_token',
+      });
+    }
+    return {
+      ok: false,
+      synced: false,
+      changed: pushChanged,
+      auth_token: token,
+      token_fingerprint: fp,
+      detail: '回传本地服务失败: ' + (err && err.message ? err.message : String(err)),
+    };
+  }
+
+  if (pushedOk) {
+    lastPushedToken = token;
+    lastPushedTokenFp = fp;
+    if (resolvedOrigin) lastPushedByOrigin[resolvedOrigin] = token;
+    if (preferredOrigin) lastPushedByOrigin[preferredOrigin] = token;
+    lastSyncAt = formatNowTime();
+    try {
+      if (chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ lastXAuthTokenFp: fp });
+      }
+    } catch (e) {}
+
+    var detailMsg = pushChanged
+      ? '检测到 X 账号切换，已自动同步最新 auth_token'
+      : '当前 auth_token 已是 X 页面最新账号凭证';
+
+    if (pushChanged) {
+      await broadcastTokenSyncedToConsoleTabs({
+        ok: true,
+        synced: true,
+        changed: true,
+        auth_token: token,
+        token_fingerprint: fp,
+        lastSyncAt: lastSyncAt,
+        detail: detailMsg,
+      });
+    }
+    return {
+      ok: true,
+      synced: true,
+      changed: pushChanged,
+      auth_token: token,
+      token_fingerprint: fp,
+      detail: detailMsg,
+      lastSyncAt: lastSyncAt,
+    };
   }
 }
 
+function scheduleCookieTokenRecheck(delayMs, storeId, preferredDomain) {
+  if (cookieRecheckTimer) {
+    clearTimeout(cookieRecheckTimer);
+    cookieRecheckTimer = null;
+  }
+  cookieRecheckTimer = setTimeout(function () {
+    cookieRecheckTimer = null;
+    syncTokenToBackend({
+      preferredOrigin: activeConsoleOrigin,
+      storeId: storeId,
+      preferredDomain: preferredDomain,
+      force: false,
+      broadcastToTabs: true,
+    });
+  }, delayMs);
+}
+
 chrome.cookies.onChanged.addListener(function (changeInfo) {
-  if (!changeInfo || changeInfo.removed || !changeInfo.cookie) return;
+  if (!changeInfo || !changeInfo.cookie) return;
   var cookie = changeInfo.cookie;
-  if (cookie.name !== 'auth_token') return;
-  var domain = (cookie.domain || '').toLowerCase();
-  if (domain.indexOf('x.com') !== -1 || domain.indexOf('twitter.com') !== -1) {
-    syncTokenToBackend(activeConsoleOrigin, true);
+  var domain = String(cookie.domain || '').toLowerCase();
+  if (domain.indexOf('x.com') === -1 && domain.indexOf('twitter.com') === -1) return;
+
+  if (cookie.name === 'auth_token') {
+    if (changeInfo.removed) {
+      lastPushedToken = '';
+      lastPushedTokenFp = '';
+      lastPushedByOrigin = {};
+      scheduleCookieTokenRecheck(500, cookie.storeId, domain);
+      return;
+    }
+    var newVal = String(cookie.value || '').trim();
+    if (!newVal) return;
+    if (cookieRecheckTimer) {
+      clearTimeout(cookieRecheckTimer);
+      cookieRecheckTimer = null;
+    }
+    syncTokenToBackend({
+      preferredOrigin: activeConsoleOrigin,
+      explicitToken: newVal,
+      storeId: cookie.storeId,
+      preferredDomain: domain,
+      force: false,
+      broadcastToTabs: true,
+    });
+    return;
+  }
+
+  // X account switches also update twid (user ID cookie); re-read auth_token shortly after to catch every switch.
+  if (cookie.name === 'twid' && !changeInfo.removed) {
+    scheduleCookieTokenRecheck(350, cookie.storeId, domain);
   }
 });
 
@@ -692,25 +928,50 @@ async function flushPendingAutoNav(forceOnTimeout) {
   }
 }
 
-chrome.tabs.onUpdated.addListener(function (tabId, changeInfo) {
+chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
   if (tabId === xNavState.tabId && changeInfo && changeInfo.status === 'complete' && xNavState.pendingUrl) {
     flushPendingAutoNav(false);
+  }
+  if (changeInfo && changeInfo.status === 'complete' && tab && isXUrl(tab.url || '')) {
+    (async function () {
+      try {
+        var latestTok = await readXAuthToken(tab.cookieStoreId || '');
+        if (latestTok && latestTok !== lastPushedToken) {
+          await syncTokenToBackend({
+            preferredOrigin: activeConsoleOrigin,
+            explicitToken: latestTok,
+            storeId: tab.cookieStoreId || '',
+            force: false,
+            broadcastToTabs: true,
+          });
+        }
+      } catch (e) {}
+    })();
   }
 });
 
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (!msg || typeof msg.type !== 'string') return false;
 
+  var senderOrigin = '';
   if (sender && sender.url && isConsoleUrl(sender.url)) {
     try {
-      setActiveConsoleOrigin(new URL(sender.url).origin);
+      senderOrigin = new URL(sender.url).origin;
+      setActiveConsoleOrigin(senderOrigin);
     } catch (e) {}
   }
 
   if (msg.type === 'PING') {
     (async function () {
       var found = await findTargetXTab(sender.tab);
-      var syncRes = await syncTokenToBackend(activeConsoleOrigin, false);
+      var syncRes = await syncTokenToBackend({
+        preferredOrigin: senderOrigin || activeConsoleOrigin,
+        storeId: found.tab && found.tab.cookieStoreId ? found.tab.cookieStoreId : '',
+        backendTokenFingerprint:
+          typeof msg.backendTokenFingerprint === 'string' ? msg.backendTokenFingerprint : undefined,
+        force: false,
+        broadcastToTabs: false,
+      });
       if (cachedLexicon.updatedAt === 0) {
         refreshLexiconCacheFromBackend();
       }
@@ -721,6 +982,9 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
         inSplitView: Boolean(found.inSplitView),
         xUrl: found.tab ? (found.tab.url || found.tab.pendingUrl || '') : '',
         tokenSynced: Boolean(syncRes.synced),
+        tokenChanged: Boolean(syncRes.changed),
+        auth_token: syncRes.auth_token || '',
+        token_fingerprint: syncRes.token_fingerprint || '',
         lastSyncAt: syncRes.lastSyncAt || lastSyncAt || '',
       });
     })();
@@ -915,7 +1179,13 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
 
   if (msg.type === 'SYNC_TOKEN') {
     (async function () {
-      var res = await syncTokenToBackend(activeConsoleOrigin, true);
+      var found = await findTargetXTab(sender.tab);
+      var res = await syncTokenToBackend({
+        preferredOrigin: senderOrigin || activeConsoleOrigin,
+        storeId: found.tab && found.tab.cookieStoreId ? found.tab.cookieStoreId : '',
+        force: true,
+        broadcastToTabs: true,
+      });
       sendResponse(res);
     })();
     return true;

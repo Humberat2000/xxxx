@@ -73,6 +73,31 @@ DEFAULT_AI_MODEL_PARAMS: Dict[str, Any] = {
     "grok_response_format": "json_object",
 }
 
+DEFAULT_AI_FILTER_PROMPT = (
+    "二次元插画/同人图，画面必须突出展示脚部或鞋袜特写：1. 角色脱下鞋子、靴子或袜子（如拎在手里、摆在前景展示），"
+    "或脚底/穿丝袜网袜的足部在前景特写；2. 最好带有冒热气、臭气烟雾或居高临下俯视/挑逗神态。"
+    "排除普通站姿全身立绘、未突出鞋袜与脚部的常规图、以及纯文字截图。"
+)
+DEFAULT_AI_FILTER_PROMPT_PRESETS = [
+    {
+        "id": "preset-default-foot",
+        "name": "默认 · 足部/鞋袜特写",
+        "prompt": DEFAULT_AI_FILTER_PROMPT,
+    }
+]
+DEFAULT_AI_FILTER_BATCH_SIZE = 5
+DEFAULT_AI_FILTER_MAX_IMAGES = 100
+DEFAULT_AI_FILTER_SETTINGS: Dict[str, Any] = {
+    "ai_filter_enabled": False,
+    "ai_filter_batch_size": DEFAULT_AI_FILTER_BATCH_SIZE,
+    "ai_filter_prompt": DEFAULT_AI_FILTER_PROMPT,
+    "ai_filter_prompt_presets": [dict(item) for item in DEFAULT_AI_FILTER_PROMPT_PRESETS],
+    "ai_filter_error_policy": "skip",
+    "ai_filter_skip_rejected": True,
+    "ai_filter_skip_passed": True,
+    "ai_filter_max_images": DEFAULT_AI_FILTER_MAX_IMAGES,
+}
+
 MAX_GLOBAL_TOKENS = 393216
 _REASONING_EFFORT_SET = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
 _REMOVED_MEDIA_MODEL_RE = re.compile(
@@ -262,6 +287,106 @@ def normalize_ai_model_params(
             normalize_grok_response_format(src.get("grok_response_format"), strict=strict)
             if "grok_response_format" in src
             else normalize_grok_response_format(fb.get("grok_response_format"))
+        ),
+    }
+
+
+def normalize_ai_filter_batch_size(raw_val: Any) -> int:
+    try:
+        num = int(float(raw_val))
+    except Exception:
+        return DEFAULT_AI_FILTER_BATCH_SIZE
+    return max(1, min(100, num)) if num > 0 else DEFAULT_AI_FILTER_BATCH_SIZE
+
+
+def normalize_ai_filter_max_images(raw_val: Any) -> int:
+    try:
+        num = int(float(raw_val))
+    except Exception:
+        return DEFAULT_AI_FILTER_MAX_IMAGES
+    return max(1, min(100000, num)) if num > 0 else DEFAULT_AI_FILTER_MAX_IMAGES
+
+
+def normalize_ai_filter_prompt_presets(
+    raw_val: Any,
+    fallback: Optional[Any] = None,
+) -> list:
+    fb_list = fallback if isinstance(fallback, list) else DEFAULT_AI_FILTER_PROMPT_PRESETS
+    if not isinstance(raw_val, list):
+        cleaned_fb = []
+        for idx, item in enumerate(fb_list):
+            if not isinstance(item, dict):
+                continue
+            prompt = str(item.get("prompt") or "").replace("\r\n", "\n").strip()[:4000]
+            if not prompt:
+                continue
+            pid = re.sub(r"[^a-zA-Z0-9_-]", "", str(item.get("id") or "").strip())[:64] or f"preset-{idx + 1}"
+            pname = str(item.get("name") or "").strip()[:40] or f"预设 {idx + 1}"
+            cleaned_fb.append({"id": pid, "name": pname, "prompt": prompt})
+        return cleaned_fb
+
+    out = []
+    seen_ids = set()
+    for item in raw_val:
+        if not isinstance(item, dict):
+            continue
+        prompt = str(item.get("prompt") or "").replace("\r\n", "\n").strip()[:4000]
+        if not prompt:
+            continue
+        pname = str(item.get("name") or "").strip()[:40] or f"预设 {len(out) + 1}"
+        raw_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(item.get("id") or "").strip())[:64]
+        pid = raw_id or f"preset-{len(out) + 1}"
+        while pid in seen_ids:
+            pid = f"{pid}-{len(out) + 1}"
+        seen_ids.add(pid)
+        out.append({"id": pid, "name": pname, "prompt": prompt})
+        if len(out) >= 50:
+            break
+    return out
+
+
+def normalize_ai_filter_settings(
+    raw: Optional[Dict[str, Any]],
+    fallback: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    fb = fallback if isinstance(fallback, dict) else DEFAULT_AI_FILTER_SETTINGS
+    src = raw if isinstance(raw, dict) else {}
+    raw_policy = str(
+        src.get("ai_filter_error_policy")
+        if "ai_filter_error_policy" in src
+        else fb.get("ai_filter_error_policy", "skip")
+    ).strip().lower()
+    raw_prompt = (
+        str(src.get("ai_filter_prompt") or "").replace("\r\n", "\n").strip()
+        if "ai_filter_prompt" in src
+        else str(fb.get("ai_filter_prompt") or DEFAULT_AI_FILTER_PROMPT).strip()
+    )
+    fb_presets = (
+        fb.get("ai_filter_prompt_presets")
+        if isinstance(fb.get("ai_filter_prompt_presets"), list)
+        else DEFAULT_AI_FILTER_PROMPT_PRESETS
+    )
+    presets = (
+        normalize_ai_filter_prompt_presets(src.get("ai_filter_prompt_presets"), fb_presets)
+        if ("ai_filter_prompt_presets" in src and isinstance(src.get("ai_filter_prompt_presets"), list))
+        else normalize_ai_filter_prompt_presets(fb_presets, DEFAULT_AI_FILTER_PROMPT_PRESETS)
+    )
+    return {
+        "ai_filter_enabled": bool(src.get("ai_filter_enabled")) if "ai_filter_enabled" in src else bool(fb.get("ai_filter_enabled", False)),
+        "ai_filter_batch_size": (
+            normalize_ai_filter_batch_size(src.get("ai_filter_batch_size"))
+            if "ai_filter_batch_size" in src
+            else normalize_ai_filter_batch_size(fb.get("ai_filter_batch_size"))
+        ),
+        "ai_filter_prompt": (raw_prompt or DEFAULT_AI_FILTER_PROMPT)[:4000],
+        "ai_filter_prompt_presets": presets,
+        "ai_filter_error_policy": "download" if raw_policy == "download" else "skip",
+        "ai_filter_skip_rejected": bool(src.get("ai_filter_skip_rejected")) if "ai_filter_skip_rejected" in src else bool(fb.get("ai_filter_skip_rejected", True)),
+        "ai_filter_skip_passed": bool(src.get("ai_filter_skip_passed")) if "ai_filter_skip_passed" in src else bool(fb.get("ai_filter_skip_passed", True)),
+        "ai_filter_max_images": (
+            normalize_ai_filter_max_images(src.get("ai_filter_max_images"))
+            if "ai_filter_max_images" in src
+            else normalize_ai_filter_max_images(fb.get("ai_filter_max_images"))
         ),
     }
 
@@ -683,8 +808,10 @@ def load_user_settings() -> Dict[str, Any]:
         "grok_api_base": "",
         "grok_api_key": "",
         "grok_model": "",
+        "ai_vision_model": "",
         "grok_use_proxy": False,
         **DEFAULT_AI_MODEL_PARAMS,
+        **DEFAULT_AI_FILTER_SETTINGS,
         "grok_system_prompt": "",
         "ai_models": list(DEFAULT_AI_MODELS),
         "ai_api_groups": default_groups,
@@ -704,6 +831,10 @@ def load_user_settings() -> Dict[str, Any]:
                     model_name = normalize_grok_model(str(data.get("grok_model") or ""))
                 except Exception:
                     model_name = ""
+                try:
+                    vision_model = normalize_grok_model(str(data.get("ai_vision_model") or ""))
+                except Exception:
+                    vision_model = ""
                 try:
                     system_prompt = normalize_grok_system_prompt(data.get("grok_system_prompt") or "")
                 except Exception:
@@ -725,6 +856,7 @@ def load_user_settings() -> Dict[str, Any]:
                 ai_api_keys = flatten_ai_api_groups(ai_api_groups)
                 p_base, p_key = _pick_primary_pair(ai_api_groups, model_name)
                 model_params = normalize_ai_model_params(data, DEFAULT_AI_MODEL_PARAMS, strict=False)
+                ai_filter_params = normalize_ai_filter_settings(data, DEFAULT_AI_FILTER_SETTINGS)
                 return {
                     "auth_token": str(data.get("auth_token") or "").strip(),
                     "proxy": str(data.get("proxy") or "").strip(),
@@ -732,8 +864,10 @@ def load_user_settings() -> Dict[str, Any]:
                     "grok_api_base": p_base or api_base,
                     "grok_api_key": p_key or legacy_key,
                     "grok_model": model_name,
+                    "ai_vision_model": vision_model,
                     "grok_use_proxy": bool(data.get("grok_use_proxy", False)),
                     **model_params,
+                    **ai_filter_params,
                     "grok_system_prompt": system_prompt,
                     "ai_models": ai_models,
                     "ai_api_groups": ai_api_groups,
@@ -753,6 +887,10 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
         model_name = normalize_grok_model(str(settings.get("grok_model") or ""))
     except Exception:
         model_name = ""
+    try:
+        vision_model = normalize_grok_model(str(settings.get("ai_vision_model") or ""))
+    except Exception:
+        vision_model = ""
     try:
         system_prompt = normalize_grok_system_prompt(settings.get("grok_system_prompt") or "")
     except Exception:
@@ -775,6 +913,7 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
     synced_base = p_base if has_structured else (api_base or p_base)
     synced_key = p_key if has_structured else (str(settings.get("grok_api_key") or "").strip() or p_key)
     model_params = normalize_ai_model_params(settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
+    ai_filter_params = normalize_ai_filter_settings(settings, DEFAULT_AI_FILTER_SETTINGS)
     payload = {
         "auth_token": str(settings.get("auth_token") or "").strip(),
         "proxy": str(settings.get("proxy") or "").strip(),
@@ -782,8 +921,10 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
         "grok_api_base": synced_base,
         "grok_api_key": synced_key,
         "grok_model": model_name,
+        "ai_vision_model": vision_model,
         "grok_use_proxy": bool(settings.get("grok_use_proxy", False)),
         **model_params,
+        **ai_filter_params,
         "grok_system_prompt": system_prompt,
         "ai_models": ai_models,
         "ai_api_groups": ai_api_groups,
@@ -1077,6 +1218,7 @@ def export_user_settings_bundle(include_secrets: bool = False) -> Dict[str, Any]
             "keys": exported_keys,
         })
     model_params = normalize_ai_model_params(user_settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
+    ai_filter_params = normalize_ai_filter_settings(user_settings, DEFAULT_AI_FILTER_SETTINGS)
     return {
         "auth_token": str(user_settings.get("auth_token") or "").strip() if include_secrets else "",
         "proxy": str(user_settings.get("proxy") or "").strip(),
@@ -1084,8 +1226,10 @@ def export_user_settings_bundle(include_secrets: bool = False) -> Dict[str, Any]
         "grok_api_base": str(user_settings.get("grok_api_base") or "").strip(),
         "grok_api_key": str(user_settings.get("grok_api_key") or "").strip() if include_secrets else "",
         "grok_model": str(user_settings.get("grok_model") or "").strip(),
+        "ai_vision_model": str(user_settings.get("ai_vision_model") or "").strip(),
         "grok_use_proxy": bool(user_settings.get("grok_use_proxy", False)),
         **model_params,
+        **ai_filter_params,
         "grok_system_prompt": str(user_settings.get("grok_system_prompt") or "").strip(),
         "ai_models": list(user_settings.get("ai_models") if isinstance(user_settings.get("ai_models"), list) else DEFAULT_AI_MODELS),
         "ai_api_groups": exported_groups,
@@ -1113,6 +1257,9 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
     grok_model = normalize_grok_model(
         str(raw_settings.get("grok_model") if "grok_model" in raw_settings else user_settings.get("grok_model", ""))
     )
+    ai_vision_model = normalize_grok_model(
+        str(raw_settings.get("ai_vision_model") if "ai_vision_model" in raw_settings else user_settings.get("ai_vision_model", ""))
+    )
     grok_use_proxy = (
         bool(raw_settings.get("grok_use_proxy"))
         if "grok_use_proxy" in raw_settings
@@ -1120,6 +1267,8 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
     )
     current_model_params = normalize_ai_model_params(user_settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
     next_model_params = normalize_ai_model_params(raw_settings, current_model_params, strict=False)
+    current_ai_filter = normalize_ai_filter_settings(user_settings, DEFAULT_AI_FILTER_SETTINGS)
+    next_ai_filter = normalize_ai_filter_settings(raw_settings, current_ai_filter)
     grok_system_prompt = (
         normalize_grok_system_prompt(raw_settings.get("grok_system_prompt"))
         if "grok_system_prompt" in raw_settings
@@ -1174,8 +1323,10 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
     user_settings["grok_api_base"] = p_base or grok_api_base
     user_settings["grok_api_key"] = p_key or imported_legacy_key
     user_settings["grok_model"] = grok_model
+    user_settings["ai_vision_model"] = ai_vision_model
     user_settings["grok_use_proxy"] = grok_use_proxy
     user_settings.update(next_model_params)
+    user_settings.update(next_ai_filter)
     user_settings["grok_system_prompt"] = grok_system_prompt
     user_settings["ai_models"] = ai_models
     user_settings["ai_api_groups"] = ai_api_groups
