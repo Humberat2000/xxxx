@@ -1172,10 +1172,17 @@ export function buildNextCompatiblePayload(
 
 export type AiFilterErrorPolicy = 'skip' | 'download';
 
+export const LEGACY_ARCHIVE_PRESET_ID = 'preset-legacy-archive';
+export const LEGACY_ARCHIVE_PRESET_NAME = '历史默认预设';
+export const PROMPT_MAJOR_CHANGE_THRESHOLD = 0.45;
+
 export interface AiFilterPromptPreset {
   id: string;
   name: string;
   prompt: string;
+  folderName: string;
+  skipPassedPresetIds: string[];
+  skipRejectedPresetIds: string[];
 }
 
 export interface AiFilterSettings {
@@ -1183,10 +1190,169 @@ export interface AiFilterSettings {
   ai_filter_batch_size: number;
   ai_filter_prompt: string;
   ai_filter_prompt_presets: AiFilterPromptPreset[];
+  ai_filter_active_preset_id: string;
   ai_filter_error_policy: AiFilterErrorPolicy;
   ai_filter_skip_rejected: boolean;
   ai_filter_skip_passed: boolean;
+  ai_filter_skip_rejected_preset_ids: string[];
+  ai_filter_skip_passed_preset_ids: string[];
   ai_filter_max_images: number;
+}
+
+const WINDOWS_RESERVED_FOLDER_NAMES = new Set([
+  'CON',
+  'PRN',
+  'AUX',
+  'NUL',
+  'COM1',
+  'COM2',
+  'COM3',
+  'COM4',
+  'COM5',
+  'COM6',
+  'COM7',
+  'COM8',
+  'COM9',
+  'LPT1',
+  'LPT2',
+  'LPT3',
+  'LPT4',
+  'LPT5',
+  'LPT6',
+  'LPT7',
+  'LPT8',
+  'LPT9',
+]);
+
+export function sanitizePresetFolderName(
+  rawName: string,
+  existingFolderNames?: Iterable<string>,
+  fallback = 'ai_preset',
+): string {
+  const cleanOnce = (val: string) =>
+    String(val || '')
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/\.{2,}/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[.\s_]+|[.\s]+$/g, '');
+
+  let base = cleanOnce(rawName) || cleanOnce(fallback) || 'ai_preset';
+  if (WINDOWS_RESERVED_FOLDER_NAMES.has(base.toUpperCase())) {
+    base = `_${base}`;
+  }
+  base = base.slice(0, 48).replace(/[.\s]+$/g, '') || 'ai_preset';
+
+  const used = new Set<string>();
+  if (existingFolderNames) {
+    for (const item of existingFolderNames) {
+      const s = String(item || '').trim().toLowerCase();
+      if (s) used.add(s);
+    }
+  }
+  if (!used.has(base.toLowerCase())) {
+    return base;
+  }
+  let idx = 2;
+  while (idx < 1000) {
+    const suffix = `_${idx}`;
+    const candidate = `${base.slice(0, Math.max(1, 48 - suffix.length))}${suffix}`;
+    if (!used.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    idx += 1;
+  }
+  return `${base.slice(0, 40)}_${Date.now() % 100000}`;
+}
+
+export interface PromptDiffAssessment {
+  diffRatio: number;
+  diffPct: number;
+  similarity: number;
+  isMajorChange: boolean;
+  suggestedAction: 'create' | 'update';
+}
+
+function normalizePromptForDiff(raw: string): string {
+  return String(raw || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function calculatePromptDiffRatio(oldPrompt: string, newPrompt: string): PromptDiffAssessment {
+  const a = normalizePromptForDiff(oldPrompt);
+  const b = normalizePromptForDiff(newPrompt);
+  if (a === b) {
+    return {
+      diffRatio: 0,
+      diffPct: 0,
+      similarity: 1,
+      isMajorChange: false,
+      suggestedAction: 'update',
+    };
+  }
+  if (!a || !b) {
+    return {
+      diffRatio: 1,
+      diffPct: 100,
+      similarity: 0,
+      isMajorChange: true,
+      suggestedAction: 'create',
+    };
+  }
+
+  const buildGrams = (text: string, n: number): { map: Map<string, number>; total: number } => {
+    const map = new Map<string, number>();
+    if (text.length <= n) {
+      map.set(text, 1);
+      return { map, total: 1 };
+    }
+    const total = text.length - n + 1;
+    for (let i = 0; i < total; i += 1) {
+      const gram = text.slice(i, i + n);
+      map.set(gram, (map.get(gram) || 0) + 1);
+    }
+    return { map, total };
+  };
+
+  const n = Math.min(a.length, b.length) < 2 ? 1 : 2;
+  const gA = buildGrams(a, n);
+  const gB = buildGrams(b, n);
+  let overlap = 0;
+  for (const [gram, cntA] of gA.map.entries()) {
+    const cntB = gB.map.get(gram) || 0;
+    if (cntB > 0) overlap += Math.min(cntA, cntB);
+  }
+  const similarity = Math.max(0, Math.min(1, (2 * overlap) / (gA.total + gB.total)));
+  const diffRatio = Math.max(0, Math.min(1, 1 - similarity));
+  const diffPct = Math.round(diffRatio * 100);
+  const isMajorChange = diffRatio >= PROMPT_MAJOR_CHANGE_THRESHOLD;
+  return {
+    diffRatio: Math.round(diffRatio * 1000) / 1000,
+    diffPct,
+    similarity: Math.round(similarity * 1000) / 1000,
+    isMajorChange,
+    suggestedAction: isMajorChange ? 'create' : 'update',
+  };
+}
+
+export function normalizePresetIdList(raw: unknown, fallback: string[] = []): string[] {
+  const src = Array.isArray(raw) ? raw : fallback;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of src) {
+    const clean = String(item ?? '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 64);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 64) break;
+  }
+  return out;
 }
 
 export const DEFAULT_AI_FILTER_PROMPT =
@@ -1197,6 +1363,9 @@ export const DEFAULT_AI_FILTER_PROMPT_PRESETS: AiFilterPromptPreset[] = [
     id: 'preset-default-foot',
     name: '默认 · 足部/鞋袜特写',
     prompt: DEFAULT_AI_FILTER_PROMPT,
+    folderName: '默认_足部鞋袜特写',
+    skipPassedPresetIds: ['preset-default-foot'],
+    skipRejectedPresetIds: ['preset-default-foot'],
   },
 ];
 
@@ -1207,10 +1376,17 @@ export const DEFAULT_AI_FILTER_SETTINGS: AiFilterSettings = {
   ai_filter_enabled: false,
   ai_filter_batch_size: DEFAULT_AI_FILTER_BATCH_SIZE,
   ai_filter_prompt: DEFAULT_AI_FILTER_PROMPT,
-  ai_filter_prompt_presets: DEFAULT_AI_FILTER_PROMPT_PRESETS.map((item) => ({ ...item })),
+  ai_filter_prompt_presets: DEFAULT_AI_FILTER_PROMPT_PRESETS.map((item) => ({
+    ...item,
+    skipPassedPresetIds: [...item.skipPassedPresetIds],
+    skipRejectedPresetIds: [...item.skipRejectedPresetIds],
+  })),
+  ai_filter_active_preset_id: 'preset-default-foot',
   ai_filter_error_policy: 'skip',
   ai_filter_skip_rejected: true,
   ai_filter_skip_passed: true,
+  ai_filter_skip_rejected_preset_ids: ['preset-default-foot'],
+  ai_filter_skip_passed_preset_ids: ['preset-default-foot'],
   ai_filter_max_images: DEFAULT_AI_FILTER_MAX_IMAGES,
 };
 
@@ -1230,16 +1406,11 @@ export function normalizeAiFilterPromptPresets(
   raw: unknown,
   fallback: AiFilterPromptPreset[] = DEFAULT_AI_FILTER_PROMPT_PRESETS,
 ): AiFilterPromptPreset[] {
-  if (!Array.isArray(raw)) {
-    return fallback.map((item) => ({
-      id: String(item.id || '').trim() || 'preset',
-      name: String(item.name || '').trim() || '未命名预设',
-      prompt: String(item.prompt || '').replace(/\r\n/g, '\n').trim().slice(0, 4000),
-    })).filter((item) => Boolean(item.prompt));
-  }
+  const sourceList = Array.isArray(raw) ? raw : fallback;
   const out: AiFilterPromptPreset[] = [];
   const seenIds = new Set<string>();
-  for (const item of raw) {
+  const usedFolders = new Set<string>();
+  for (const item of sourceList) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const prompt = String(obj.prompt ?? '')
@@ -1257,7 +1428,28 @@ export function normalizeAiFilterPromptPresets(
       id = `${id}-${out.length + 1}`;
     }
     seenIds.add(id);
-    out.push({ id, name, prompt });
+
+    const rawFolder = String(obj.folderName ?? obj.folder_name ?? '').trim();
+    const folderName = sanitizePresetFolderName(rawFolder || name, usedFolders, id);
+    usedFolders.add(folderName.toLowerCase());
+
+    const rawSkipPassed = obj.skipPassedPresetIds ?? obj.skip_passed_preset_ids;
+    const rawSkipRejected = obj.skipRejectedPresetIds ?? obj.skip_rejected_preset_ids;
+    const skipPassedPresetIds = Array.isArray(rawSkipPassed)
+      ? normalizePresetIdList(rawSkipPassed)
+      : [id];
+    const skipRejectedPresetIds = Array.isArray(rawSkipRejected)
+      ? normalizePresetIdList(rawSkipRejected)
+      : [id];
+
+    out.push({
+      id,
+      name,
+      prompt,
+      folderName,
+      skipPassedPresetIds,
+      skipRejectedPresetIds,
+    });
     if (out.length >= 50) break;
   }
   return out;
@@ -1270,11 +1462,19 @@ export function areAiFilterPromptPresetsEqual(
   const listA = Array.isArray(a) ? a : [];
   const listB = Array.isArray(b) ? b : [];
   if (listA.length !== listB.length) return false;
+  const sameArr = (x?: string[], y?: string[]) => {
+    const ax = Array.isArray(x) ? x : [];
+    const ay = Array.isArray(y) ? y : [];
+    return ax.length === ay.length && ax.every((v, idx) => v === ay[idx]);
+  };
   for (let i = 0; i < listA.length; i += 1) {
     if (
       listA[i].id !== listB[i].id ||
       listA[i].name !== listB[i].name ||
-      listA[i].prompt !== listB[i].prompt
+      listA[i].prompt !== listB[i].prompt ||
+      listA[i].folderName !== listB[i].folderName ||
+      !sameArr(listA[i].skipPassedPresetIds, listB[i].skipPassedPresetIds) ||
+      !sameArr(listA[i].skipRejectedPresetIds, listB[i].skipRejectedPresetIds)
     ) {
       return false;
     }
@@ -1292,10 +1492,6 @@ export function normalizeAiFilterSettings(
   )
     .trim()
     .toLowerCase();
-  const rawPrompt =
-    'ai_filter_prompt' in src
-      ? String(src.ai_filter_prompt ?? '').replace(/\r\n/g, '\n').trim()
-      : fallback.ai_filter_prompt;
   const fallbackPresets = Array.isArray(fallback.ai_filter_prompt_presets)
     ? fallback.ai_filter_prompt_presets
     : DEFAULT_AI_FILTER_PROMPT_PRESETS;
@@ -1303,6 +1499,71 @@ export function normalizeAiFilterSettings(
     'ai_filter_prompt_presets' in src && Array.isArray(src.ai_filter_prompt_presets)
       ? normalizeAiFilterPromptPresets(src.ai_filter_prompt_presets, fallbackPresets)
       : normalizeAiFilterPromptPresets(fallbackPresets, DEFAULT_AI_FILTER_PROMPT_PRESETS);
+
+  const rawPrompt =
+    'ai_filter_prompt' in src
+      ? String(src.ai_filter_prompt ?? '').replace(/\r\n/g, '\n').trim()
+      : fallback.ai_filter_prompt;
+  const promptVal = (rawPrompt || DEFAULT_AI_FILTER_PROMPT).slice(0, 4000);
+
+  const rawActiveId = String(
+    'ai_filter_active_preset_id' in src
+      ? src.ai_filter_active_preset_id ?? ''
+      : fallback.ai_filter_active_preset_id ?? '',
+  )
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+
+  let activePreset = presets.find((p) => p.id === rawActiveId);
+  if (!activePreset && presets.length > 0) {
+    activePreset =
+      presets.find((p) => p.prompt === promptVal) ||
+      presets.find((p) => p.id === fallback.ai_filter_active_preset_id) ||
+      presets[0];
+  }
+  const activePresetId = activePreset ? activePreset.id : '';
+
+  const skipRejected =
+    'ai_filter_skip_rejected' in src
+      ? Boolean(src.ai_filter_skip_rejected)
+      : fallback.ai_filter_skip_rejected;
+  const skipPassed =
+    'ai_filter_skip_passed' in src
+      ? Boolean(src.ai_filter_skip_passed)
+      : fallback.ai_filter_skip_passed;
+
+  const defaultRejectedIds =
+    activePreset?.skipRejectedPresetIds ??
+    (Array.isArray(fallback.ai_filter_skip_rejected_preset_ids)
+      ? fallback.ai_filter_skip_rejected_preset_ids
+      : activePresetId
+        ? [activePresetId]
+        : []);
+  const defaultPassedIds =
+    activePreset?.skipPassedPresetIds ??
+    (Array.isArray(fallback.ai_filter_skip_passed_preset_ids)
+      ? fallback.ai_filter_skip_passed_preset_ids
+      : activePresetId
+        ? [activePresetId]
+        : []);
+
+  let skipRejectedPresetIds =
+    'ai_filter_skip_rejected_preset_ids' in src && Array.isArray(src.ai_filter_skip_rejected_preset_ids)
+      ? normalizePresetIdList(src.ai_filter_skip_rejected_preset_ids)
+      : normalizePresetIdList(defaultRejectedIds);
+  if (skipRejected && skipRejectedPresetIds.length === 0 && activePresetId && !('ai_filter_skip_rejected_preset_ids' in src)) {
+    skipRejectedPresetIds = [activePresetId];
+  }
+
+  let skipPassedPresetIds =
+    'ai_filter_skip_passed_preset_ids' in src && Array.isArray(src.ai_filter_skip_passed_preset_ids)
+      ? normalizePresetIdList(src.ai_filter_skip_passed_preset_ids)
+      : normalizePresetIdList(defaultPassedIds);
+  if (skipPassed && skipPassedPresetIds.length === 0 && activePresetId && !('ai_filter_skip_passed_preset_ids' in src)) {
+    skipPassedPresetIds = [activePresetId];
+  }
+
   return {
     ai_filter_enabled:
       'ai_filter_enabled' in src ? Boolean(src.ai_filter_enabled) : fallback.ai_filter_enabled,
@@ -1310,21 +1571,19 @@ export function normalizeAiFilterSettings(
       'ai_filter_batch_size' in src
         ? normalizeAiFilterBatchSize(src.ai_filter_batch_size)
         : normalizeAiFilterBatchSize(fallback.ai_filter_batch_size),
-    ai_filter_prompt: (rawPrompt || DEFAULT_AI_FILTER_PROMPT).slice(0, 4000),
+    ai_filter_prompt: promptVal,
     ai_filter_prompt_presets: presets,
+    ai_filter_active_preset_id: activePresetId,
     ai_filter_error_policy: rawPolicy === 'download' ? 'download' : 'skip',
-    ai_filter_skip_rejected:
-      'ai_filter_skip_rejected' in src
-        ? Boolean(src.ai_filter_skip_rejected)
-        : fallback.ai_filter_skip_rejected,
-    ai_filter_skip_passed:
-      'ai_filter_skip_passed' in src
-        ? Boolean(src.ai_filter_skip_passed)
-        : fallback.ai_filter_skip_passed,
+    ai_filter_skip_rejected: skipRejected,
+    ai_filter_skip_passed: skipPassed,
+    ai_filter_skip_rejected_preset_ids: skipRejectedPresetIds,
+    ai_filter_skip_passed_preset_ids: skipPassedPresetIds,
     ai_filter_max_images:
       'ai_filter_max_images' in src
         ? normalizeAiFilterMaxImages(src.ai_filter_max_images)
         : normalizeAiFilterMaxImages(fallback.ai_filter_max_images),
   };
 }
+
 

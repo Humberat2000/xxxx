@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Tuple
 from fastapi import HTTPException
 
 from . import config
-from .db import append_history_entry, extract_x_pair_or_id, strip_ext_lower
+from .db import append_history_entry, extract_x_pair_or_id, rename_ai_filter_preset_records, strip_ext_lower
 
 
 def scan_folder_media_index(folder: Path) -> Dict[str, Any]:
@@ -175,6 +175,60 @@ def open_folder_native(raw_path: str) -> Dict[str, Any]:
         return {"ok": True, "path": str(resolved), "message": "已确认本地保存目录"}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+def ensure_ai_filter_preset_folder(
+    output_dir: str,
+    folder_name: str,
+    old_folder_name: str = "",
+    preset_id: str = "",
+    preset_name: str = "",
+) -> Dict[str, Any]:
+    try:
+        base_dir, _ = config.resolve_local_output_dir(output_dir or "./downloads")
+        base_root = base_dir.resolve()
+        base_root.mkdir(parents=True, exist_ok=True)
+        config.last_output_dir = base_root
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    safe_folder = config.sanitize_preset_folder_name(
+        folder_name or preset_name or "ai_preset",
+        None,
+        preset_id or "ai_preset",
+    )
+    target_dir = (base_root / safe_folder).resolve()
+    try:
+        target_dir.relative_to(base_root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="预设子目录路径越界")
+
+    renamed = False
+    clean_old = str(old_folder_name or "").strip()
+    if clean_old:
+        safe_old = config.sanitize_preset_folder_name(clean_old, None, "ai_preset")
+        old_dir = (base_root / safe_old).resolve()
+        try:
+            old_dir.relative_to(base_root)
+        except ValueError:
+            old_dir = base_root
+        if old_dir != base_root and old_dir != target_dir and old_dir.is_dir() and not target_dir.exists():
+            try:
+                old_dir.rename(target_dir)
+                renamed = True
+            except Exception:
+                pass
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if str(preset_id or "").strip() and str(preset_name or "").strip():
+        rename_ai_filter_preset_records(str(preset_id), str(preset_name))
+    return {
+        "ok": True,
+        "root": str(base_root),
+        "folderName": safe_folder,
+        "folderPath": str(target_dir),
+        "renamed": renamed,
+    }
 
 
 async def pick_folder_native() -> Dict[str, Any]:

@@ -105,6 +105,8 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS ai_filter_records (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                preset_id TEXT NOT NULL DEFAULT 'preset-legacy-archive',
+                preset_name TEXT NOT NULL DEFAULT '历史默认预设',
                 verdict TEXT NOT NULL,
                 x_pair_key TEXT DEFAULT '',
                 x_tweet_id TEXT DEFAULT '',
@@ -117,14 +119,134 @@ def init_db() -> None:
                 reason TEXT DEFAULT '',
                 model TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
-                UNIQUE(verdict, x_pair_key)
+                UNIQUE(preset_id, verdict, x_pair_key)
             );
             CREATE INDEX IF NOT EXISTS idx_ai_filter_verdict_tid ON ai_filter_records(verdict, x_tweet_id);
             """
         )
         conn.commit()
+        _migrate_ai_filter_records_table(conn)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_filter_preset_verdict_tid ON ai_filter_records(preset_id, verdict, x_tweet_id)"
+        )
+        conn.commit()
         _import_legacy_txt_if_needed(conn)
         _initialized = True
+
+
+_LEGACY_ARCHIVE_PRESET_ID = "preset-legacy-archive"
+_LEGACY_ARCHIVE_PRESET_NAME = "历史默认预设"
+
+
+def _normalize_record_preset_id(raw_val: Any) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", str(raw_val or "").strip())[:64]
+    return cleaned or _LEGACY_ARCHIVE_PRESET_ID
+
+
+def _normalize_record_preset_name(raw_val: Any, preset_id: str) -> str:
+    cleaned = str(raw_val or "").strip()[:60]
+    if cleaned:
+        return cleaned
+    return _LEGACY_ARCHIVE_PRESET_NAME if preset_id == _LEGACY_ARCHIVE_PRESET_ID else preset_id
+
+
+def _migrate_ai_filter_records_table(conn: sqlite3.Connection) -> None:
+    cols = [str(r["name"]) for r in conn.execute("PRAGMA table_info(ai_filter_records)").fetchall()]
+    has_preset_cols = ("preset_id" in cols) and ("preset_name" in cols)
+    has_preset_unique_idx = False
+    if has_preset_cols:
+        indexes = conn.execute("PRAGMA index_list(ai_filter_records)").fetchall()
+        for idx in indexes:
+            if not idx["unique"]:
+                continue
+            idx_name = str(idx["name"]).replace('"', '""')
+            idx_cols = [
+                str(c["name"])
+                for c in conn.execute(f'PRAGMA index_info("{idx_name}")').fetchall()
+            ]
+            if idx_cols == ["preset_id", "verdict", "x_pair_key"]:
+                has_preset_unique_idx = True
+                break
+
+    if has_preset_cols and has_preset_unique_idx:
+        cur = conn.execute(
+            f"""
+            UPDATE ai_filter_records
+            SET preset_id = '{_LEGACY_ARCHIVE_PRESET_ID}',
+                preset_name = CASE WHEN TRIM(preset_name) = '' THEN '{_LEGACY_ARCHIVE_PRESET_NAME}' ELSE preset_name END
+            WHERE TRIM(preset_id) = ''
+            """
+        )
+        if cur.rowcount > 0:
+            conn.commit()
+        return
+
+    sel_pid = (
+        f"COALESCE(NULLIF(TRIM(preset_id), ''), '{_LEGACY_ARCHIVE_PRESET_ID}')"
+        if "preset_id" in cols
+        else f"'{_LEGACY_ARCHIVE_PRESET_ID}'"
+    )
+    sel_pname = (
+        f"COALESCE(NULLIF(TRIM(preset_name), ''), '{_LEGACY_ARCHIVE_PRESET_NAME}')"
+        if "preset_name" in cols
+        else f"'{_LEGACY_ARCHIVE_PRESET_NAME}'"
+    )
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.executescript(
+            f"""
+            CREATE TABLE ai_filter_records_migrated (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                preset_id TEXT NOT NULL DEFAULT '{_LEGACY_ARCHIVE_PRESET_ID}',
+                preset_name TEXT NOT NULL DEFAULT '{_LEGACY_ARCHIVE_PRESET_NAME}',
+                verdict TEXT NOT NULL,
+                x_pair_key TEXT DEFAULT '',
+                x_tweet_id TEXT DEFAULT '',
+                author TEXT DEFAULT '',
+                filename TEXT DEFAULT '',
+                media_url TEXT DEFAULT '',
+                thumb_url TEXT DEFAULT '',
+                orig_url TEXT DEFAULT '',
+                source_url TEXT DEFAULT '',
+                reason TEXT DEFAULT '',
+                model TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE(preset_id, verdict, x_pair_key)
+            );
+            INSERT OR IGNORE INTO ai_filter_records_migrated (
+                id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename,
+                media_url, thumb_url, orig_url, source_url, reason, model, created_at
+            )
+            SELECT
+                id,
+                {sel_pid},
+                {sel_pname},
+                verdict,
+                x_pair_key,
+                x_tweet_id,
+                author,
+                filename,
+                media_url,
+                thumb_url,
+                orig_url,
+                source_url,
+                reason,
+                model,
+                created_at
+            FROM ai_filter_records;
+            DROP TABLE ai_filter_records;
+            ALTER TABLE ai_filter_records_migrated RENAME TO ai_filter_records;
+            CREATE INDEX IF NOT EXISTS idx_ai_filter_preset_verdict_tid ON ai_filter_records(preset_id, verdict, x_tweet_id);
+            CREATE INDEX IF NOT EXISTS idx_ai_filter_verdict_tid ON ai_filter_records(verdict, x_tweet_id);
+            """
+        )
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
 
 
 def _parse_history_parts(filename: str, platform_id: str) -> Tuple[str, str, str, str, str]:
@@ -685,57 +807,88 @@ def replace_custom_lexicon_entries(entries: List[Dict[str, Any]], mode: str = "m
         }
 
 
-# ---------------- AI Vision Filter Records (Passed / Rejected) ----------------
-def get_ai_filter_counts() -> Dict[str, int]:
+# ---------------- AI Vision Filter Records (Passed / Rejected, Per-Preset) ----------------
+def get_ai_filter_counts() -> Dict[str, Any]:
     init_db()
     with _db_lock:
         conn = _get_conn()
         rows = conn.execute(
-            "SELECT verdict, COUNT(*) AS cnt FROM ai_filter_records GROUP BY verdict"
+            """
+            SELECT preset_id, MAX(preset_name) AS preset_name, verdict, COUNT(*) AS cnt
+            FROM ai_filter_records
+            GROUP BY preset_id, verdict
+            """
         ).fetchall()
-    counts = {"passed": 0, "rejected": 0}
+    counts: Dict[str, Any] = {"passed": 0, "rejected": 0, "byPreset": {}}
+    by_preset = counts["byPreset"]
     for r in rows:
+        pid = _normalize_record_preset_id(r["preset_id"])
+        pname = _normalize_record_preset_name(r["preset_name"], pid)
         v = str(r["verdict"] or "").strip().lower()
-        if v in counts:
-            counts[v] = int(r["cnt"])
+        cnt = int(r["cnt"] or 0)
+        if pid not in by_preset:
+            by_preset[pid] = {
+                "preset_id": pid,
+                "preset_name": pname,
+                "passed": 0,
+                "rejected": 0,
+            }
+        elif pname and by_preset[pid]["preset_name"] == pid:
+            by_preset[pid]["preset_name"] = pname
+        if v == "passed":
+            counts["passed"] += cnt
+            by_preset[pid]["passed"] += cnt
+        elif v == "rejected":
+            counts["rejected"] += cnt
+            by_preset[pid]["rejected"] += cnt
     return counts
 
 
-def load_ai_filter_index() -> Dict[str, Any]:
+def load_ai_filter_index(
+    passed_preset_ids: Optional[List[str]] = None,
+    rejected_preset_ids: Optional[List[str]] = None,
+) -> Dict[str, Any]:
     init_db()
-    with _db_lock:
-        conn = _get_conn()
-        rows = conn.execute(
-            "SELECT verdict, x_pair_key, x_tweet_id FROM ai_filter_records"
-        ).fetchall()
     passed_pairs: set = set()
     passed_ids: set = set()
     rejected_pairs: set = set()
     rejected_ids: set = set()
-    passed_cnt = 0
-    rejected_cnt = 0
-    for r in rows:
-        v = str(r["verdict"] or "").strip().lower()
-        pk = str(r["x_pair_key"] or "").strip()
-        tid = str(r["x_tweet_id"] or "").strip()
-        if v == "passed":
-            passed_cnt += 1
-            if pk:
-                passed_pairs.add(pk)
-            elif tid:
-                passed_ids.add(tid)
-        elif v == "rejected":
-            rejected_cnt += 1
-            if pk:
-                rejected_pairs.add(pk)
-            elif tid:
-                rejected_ids.add(tid)
+
+    with _db_lock:
+        conn = _get_conn()
+
+        def _load_verdict(verdict: str, preset_ids: Optional[List[str]], pair_set: set, id_set: set) -> None:
+            if preset_ids is not None:
+                clean_ids = [_normalize_record_preset_id(x) for x in preset_ids if str(x or "").strip()]
+                if not clean_ids:
+                    return
+                placeholders = ", ".join("?" for _ in clean_ids)
+                rows = conn.execute(
+                    f"SELECT x_pair_key, x_tweet_id FROM ai_filter_records WHERE verdict = ? AND preset_id IN ({placeholders})",
+                    [verdict, *clean_ids],
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT x_pair_key, x_tweet_id FROM ai_filter_records WHERE verdict = ?",
+                    (verdict,),
+                ).fetchall()
+            for r in rows:
+                pk = str(r["x_pair_key"] or "").strip()
+                tid = str(r["x_tweet_id"] or "").strip()
+                if pk:
+                    pair_set.add(pk)
+                elif tid:
+                    id_set.add(tid)
+
+        _load_verdict("passed", passed_preset_ids, passed_pairs, passed_ids)
+        _load_verdict("rejected", rejected_preset_ids, rejected_pairs, rejected_ids)
+
     return {
         "passed_pairs": passed_pairs,
         "passed_ids": passed_ids,
         "rejected_pairs": rejected_pairs,
         "rejected_ids": rejected_ids,
-        "counts": {"passed": passed_cnt, "rejected": rejected_cnt},
+        "counts": get_ai_filter_counts(),
     }
 
 
@@ -752,8 +905,12 @@ def upsert_ai_filter_record(
     reason: str = "",
     model: str = "",
     created_at: str = "",
+    preset_id: str = "",
+    preset_name: str = "",
 ) -> None:
     init_db()
+    pid = _normalize_record_preset_id(preset_id)
+    pname = _normalize_record_preset_name(preset_name, pid)
     v = "passed" if str(verdict or "").strip().lower() == "passed" else "rejected"
     pk = str(x_pair_key or x_tweet_id or filename or media_url or "").strip()[:160]
     if not pk:
@@ -764,15 +921,16 @@ def upsert_ai_filter_record(
         conn = _get_conn()
         if v == "passed":
             conn.execute(
-                "DELETE FROM ai_filter_records WHERE verdict = 'rejected' AND x_pair_key = ?",
-                (pk,),
+                "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ?",
+                (pid, pk),
             )
         conn.execute(
             """
             INSERT INTO ai_filter_records (
-                verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(verdict, x_pair_key) DO UPDATE SET
+                preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(preset_id, verdict, x_pair_key) DO UPDATE SET
+                preset_name = CASE WHEN excluded.preset_name != '' THEN excluded.preset_name ELSE ai_filter_records.preset_name END,
                 x_tweet_id = CASE WHEN excluded.x_tweet_id != '' THEN excluded.x_tweet_id ELSE ai_filter_records.x_tweet_id END,
                 author = CASE WHEN excluded.author != '' THEN excluded.author ELSE ai_filter_records.author END,
                 filename = CASE WHEN excluded.filename != '' THEN excluded.filename ELSE ai_filter_records.filename END,
@@ -785,6 +943,8 @@ def upsert_ai_filter_record(
                 created_at = excluded.created_at
             """,
             (
+                pid,
+                pname,
                 v,
                 pk,
                 tid,
@@ -802,29 +962,31 @@ def upsert_ai_filter_record(
         conn.commit()
 
 
-def list_ai_filter_records(verdict: str = "all", query: str = "") -> Dict[str, Any]:
+def list_ai_filter_records(verdict: str = "all", query: str = "", preset_id: str = "") -> Dict[str, Any]:
     init_db()
     v = str(verdict or "all").strip().lower()
+    pid = str(preset_id or "").strip()
+    where_clauses: List[str] = []
+    params: List[Any] = []
+    if v in ("passed", "rejected"):
+        where_clauses.append("verdict = ?")
+        params.append(v)
+    if pid and pid != "all":
+        where_clauses.append("preset_id = ?")
+        params.append(_normalize_record_preset_id(pid))
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
     with _db_lock:
         conn = _get_conn()
-        if v in ("passed", "rejected"):
-            rows = conn.execute(
-                """
-                SELECT id, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
-                FROM ai_filter_records
-                WHERE verdict = ?
-                ORDER BY id DESC
-                """,
-                (v,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                """
-                SELECT id, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
-                FROM ai_filter_records
-                ORDER BY id DESC
-                """
-            ).fetchall()
+        rows = conn.execute(
+            f"""
+            SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+            FROM ai_filter_records
+            {where_sql}
+            ORDER BY id DESC
+            """,
+            params,
+        ).fetchall()
     counts = get_ai_filter_counts()
     records = [dict(r) for r in rows]
     ql = query.strip().lower()
@@ -832,7 +994,9 @@ def list_ai_filter_records(verdict: str = "all", query: str = "") -> Dict[str, A
         records = [
             r
             for r in records
-            if ql in str(r.get("x_pair_key") or "").lower()
+            if ql in str(r.get("preset_name") or "").lower()
+            or ql in str(r.get("preset_id") or "").lower()
+            or ql in str(r.get("x_pair_key") or "").lower()
             or ql in str(r.get("x_tweet_id") or "").lower()
             or ql in str(r.get("author") or "").lower()
             or ql in str(r.get("filename") or "").lower()
@@ -847,17 +1011,25 @@ def delete_ai_filter_records(
     record_id: Optional[int] = None,
     verdict: Optional[str] = None,
     clear_all: bool = False,
+    preset_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     init_db()
     with _db_lock:
         conn = _get_conn()
         removed = 0
         if clear_all:
+            where_clauses: List[str] = []
+            params: List[Any] = []
             v = str(verdict or "").strip().lower()
             if v in ("passed", "rejected"):
-                cur = conn.execute("DELETE FROM ai_filter_records WHERE verdict = ?", (v,))
-            else:
-                cur = conn.execute("DELETE FROM ai_filter_records")
+                where_clauses.append("verdict = ?")
+                params.append(v)
+            pid = str(preset_id or "").strip()
+            if pid and pid != "all":
+                where_clauses.append("preset_id = ?")
+                params.append(_normalize_record_preset_id(pid))
+            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+            cur = conn.execute(f"DELETE FROM ai_filter_records {where_sql}", params)
             removed = cur.rowcount
         elif record_id is not None:
             cur = conn.execute("DELETE FROM ai_filter_records WHERE id = ?", (int(record_id),))
@@ -865,5 +1037,21 @@ def delete_ai_filter_records(
         if removed > 0:
             conn.commit()
     return {"removed": removed, "counts": get_ai_filter_counts()}
+
+
+def rename_ai_filter_preset_records(preset_id: str, new_preset_name: str) -> int:
+    init_db()
+    pid = _normalize_record_preset_id(preset_id)
+    pname = _normalize_record_preset_name(new_preset_name, pid)
+    with _db_lock:
+        conn = _get_conn()
+        cur = conn.execute(
+            "UPDATE ai_filter_records SET preset_name = ? WHERE preset_id = ?",
+            (pname, pid),
+        )
+        if cur.rowcount > 0:
+            conn.commit()
+        return cur.rowcount
+
 
 

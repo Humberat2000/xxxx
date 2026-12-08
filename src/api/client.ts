@@ -177,16 +177,53 @@ export const consoleApi = {
       body: JSON.stringify(params),
     }),
   saveAiFilterSettings: (params: Partial<AiFilterSettings>) =>
-    apiJson<{ ok: boolean; ai_filter_settings: AiFilterSettings }>('/api/settings/ai-filter', {
+    apiJson<{
+      ok: boolean;
+      ai_filter_settings: AiFilterSettings;
+      ai_filter_counts?: AiFilterCounts;
+    }>('/api/settings/ai-filter', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     }),
-  getAiFilterRecords: (verdict: 'all' | 'passed' | 'rejected' = 'all', q = '') =>
-    apiJson<{ ok: boolean; counts: AiFilterCounts; records: AiFilterRecord[] }>(
-      `/api/ai-filter/records?verdict=${encodeURIComponent(verdict)}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
-    ),
-  deleteAiFilterRecords: (payload: { id?: number; verdict?: 'passed' | 'rejected'; clearAll?: boolean }) =>
+  ensureAiFilterPresetFolder: (payload: {
+    output_dir: string;
+    folder_name: string;
+    old_folder_name?: string;
+    preset_id?: string;
+    preset_name?: string;
+  }) =>
+    apiJson<{
+      ok: boolean;
+      folder_name: string;
+      path: string;
+      created?: boolean;
+      renamed_from?: string;
+      warning?: string;
+    }>('/api/ai-filter/presets/ensure-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  getAiFilterRecords: (
+    verdict: 'all' | 'passed' | 'rejected' = 'all',
+    q = '',
+    presetId = '',
+  ) => {
+    const params = new URLSearchParams();
+    params.set('verdict', verdict);
+    if (q) params.set('q', q);
+    if (presetId && presetId !== 'all') params.set('preset_id', presetId);
+    return apiJson<{ ok: boolean; counts: AiFilterCounts; records: AiFilterRecord[] }>(
+      `/api/ai-filter/records?${params.toString()}`,
+    );
+  },
+  deleteAiFilterRecords: (payload: {
+    id?: number;
+    verdict?: 'passed' | 'rejected';
+    presetId?: string;
+    clearAll?: boolean;
+  }) =>
     apiJson<{ ok: boolean; removed: number; counts: AiFilterCounts }>('/api/ai-filter/records/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -194,6 +231,9 @@ export const consoleApi = {
     }),
   rescueAiFilterItems: (payload: {
     items: Array<{
+      preset_id?: string;
+      preset_name?: string;
+      preset_folder?: string;
       x_pair_key: string;
       x_tweet_id: string;
       author?: string;
@@ -208,14 +248,25 @@ export const consoleApi = {
     use_archive: boolean;
     windows_filenames: boolean;
   }) =>
-    apiJson<{ ok: boolean; downloaded: number; failed: number; details: Array<{ key: string; ok: boolean; filename?: string; error?: string }>; counts: AiFilterCounts }>(
-      '/api/ai-filter/rescue',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      },
-    ),
+    apiJson<{
+      ok: boolean;
+      saved?: Array<{
+        preset_id?: string;
+        x_pair_key: string;
+        filename: string;
+        relPath?: string;
+        size?: number;
+      }>;
+      failed?: Array<{ x_pair_key?: string; key?: string; error?: string }>;
+      savedCount?: number;
+      downloaded?: number;
+      details?: Array<{ key: string; ok: boolean; filename?: string; error?: string }>;
+      counts: AiFilterCounts;
+    }>('/api/ai-filter/rescue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   probeSystemProxy: (apply = true) =>
     apiJson<{ enabled: boolean; proxy: string; detail: string; applied?: boolean }>(
       `/api/system-proxy${apply ? '?apply=1' : ''}`,

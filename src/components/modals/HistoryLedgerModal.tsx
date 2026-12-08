@@ -1,14 +1,22 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Database, Download, ExternalLink, FileText, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { consoleApi, formatApiError } from '../../api/client';
-import type { AiFilterCounts, AiFilterRecord, HistoryEntry } from '../../types/console';
-import { openExternalSafe } from '../../utils/xQuery';
+import type {
+  AiFilterCounts,
+  AiFilterPromptPreset,
+  AiFilterRecord,
+  HistoryEntry,
+} from '../../types/console';
+import { openExternalSafe, resolveRecordJumpUrl } from '../../utils/xQuery';
+import { SelectField } from '../SelectField';
 
 export type HistoryLedgerTab = 'history' | 'rejected' | 'passed';
 
 interface HistoryLedgerModalProps {
   open: boolean;
   initialTab?: HistoryLedgerTab;
+  initialPresetId?: string;
+  presets?: AiFilterPromptPreset[];
   onClose: () => void;
   onChanged: (newTotal: number) => void;
   onAiCountsChanged?: (counts: AiFilterCounts) => void;
@@ -22,6 +30,8 @@ interface HistoryLedgerModalProps {
 export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   open,
   initialTab = 'history',
+  initialPresetId = 'all',
+  presets = [],
   onClose,
   onChanged,
   onAiCountsChanged,
@@ -32,11 +42,12 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   windowsFilenames = true,
 }) => {
   const [activeTab, setActiveTab] = useState<HistoryLedgerTab>(initialTab);
+  const [selectedPresetFilter, setSelectedPresetFilter] = useState<string>(initialPresetId || 'all');
   const [search, setSearch] = useState('');
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [aiRecords, setAiRecords] = useState<AiFilterRecord[]>([]);
-  const [aiCounts, setAiCounts] = useState<AiFilterCounts>({ passed: 0, rejected: 0 });
+  const [aiCounts, setAiCounts] = useState<AiFilterCounts>({ passed: 0, rejected: 0, byPreset: {} });
   const [loading, setLoading] = useState(false);
   const [rescuingId, setRescuingId] = useState<number | null>(null);
   const [error, setError] = useState('');
@@ -69,34 +80,41 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
     }
   }, []);
 
-  const loadAiRecords = useCallback(async (verdict: 'rejected' | 'passed', q: string) => {
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    setError('');
-    try {
-      const res = await consoleApi.getAiFilterRecords(verdict, q.trim());
-      if (seq !== loadSeqRef.current) return;
-      setAiRecords(res.records || []);
-      if (res.counts) {
-        setAiCounts(res.counts);
-        onAiCountsChangedRef.current?.(res.counts);
+  const loadAiRecords = useCallback(
+    async (verdict: 'rejected' | 'passed', q: string, presetId: string) => {
+      const seq = ++loadSeqRef.current;
+      setLoading(true);
+      setError('');
+      try {
+        const res = await consoleApi.getAiFilterRecords(
+          verdict,
+          q.trim(),
+          presetId && presetId !== 'all' ? presetId : '',
+        );
+        if (seq !== loadSeqRef.current) return;
+        setAiRecords(res.records || []);
+        if (res.counts) {
+          setAiCounts(res.counts);
+          onAiCountsChangedRef.current?.(res.counts);
+        }
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        setError(formatApiError(err, '读取 AI 识图记录失败'));
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return;
-      setError(formatApiError(err, '读取 AI 识图记录失败'));
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const reloadCurrentTab = useCallback(
-    async (tab: HistoryLedgerTab, q: string) => {
+    async (tab: HistoryLedgerTab, q: string, presetId: string) => {
       if (tab === 'history') {
         await loadHistory(q);
       } else {
-        await loadAiRecords(tab, q);
+        await loadAiRecords(tab, q, presetId);
       }
     },
     [loadHistory, loadAiRecords],
@@ -104,11 +122,13 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const nextPreset = initialPresetId || 'all';
     setActiveTab(initialTab);
+    setSelectedPresetFilter(nextPreset);
     setSearch('');
     setArmedClearAll(false);
     setStatusNotice('');
-    void reloadCurrentTab(initialTab, '');
+    void reloadCurrentTab(initialTab, '', nextPreset);
     if (initialTab === 'history') {
       void consoleApi
         .getAiFilterRecords('rejected', '')
@@ -120,7 +140,32 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         })
         .catch(() => {});
     }
-  }, [open, initialTab, reloadCurrentTab]);
+  }, [open, initialTab, initialPresetId, reloadCurrentTab]);
+
+  const presetFilterOptions = useMemo(() => {
+    const byPreset = aiCounts.byPreset || {};
+    const totalForTab = activeTab === 'passed' ? aiCounts.passed : aiCounts.rejected;
+    const opts: Array<{ value: string; label: string }> = [
+      { value: 'all', label: `全部预设 (${totalForTab})` },
+    ];
+    const seen = new Set<string>();
+    for (const p of presets) {
+      if (!p.id || seen.has(p.id)) continue;
+      seen.add(p.id);
+      const cnt = byPreset[p.id];
+      const n = activeTab === 'passed' ? (cnt?.passed ?? 0) : (cnt?.rejected ?? 0);
+      opts.push({ value: p.id, label: `${p.name} (${n})` });
+    }
+    for (const [pid, cnt] of Object.entries(byPreset)) {
+      if (!pid || seen.has(pid)) continue;
+      seen.add(pid);
+      const n = activeTab === 'passed' ? cnt.passed : cnt.rejected;
+      if (cnt.passed + cnt.rejected > 0 || pid === selectedPresetFilter) {
+        opts.push({ value: pid, label: `${cnt.preset_name || pid} (${n})` });
+      }
+    }
+    return opts;
+  }, [presets, aiCounts, activeTab, selectedPresetFilter]);
 
   if (!open) return null;
 
@@ -128,7 +173,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
     setActiveTab(tab);
     setArmedClearAll(false);
     setStatusNotice('');
-    void reloadCurrentTab(tab, search);
+    void reloadCurrentTab(tab, search, selectedPresetFilter);
   };
 
   const handleRemoveEntry = async (entry: HistoryEntry) => {
@@ -155,7 +200,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         onAiCountsChanged?.(res.counts);
       }
       if (activeTab !== 'history') {
-        await loadAiRecords(activeTab, search);
+        await loadAiRecords(activeTab, search, selectedPresetFilter);
       }
     } catch (err) {
       setError(formatApiError(err, '移除 AI 筛选记录失败'));
@@ -168,9 +213,13 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
     setError('');
     setStatusNotice('');
     try {
+      const matchedPreset = presets.find((p) => p.id === record.preset_id);
       const res = await consoleApi.rescueAiFilterItems({
         items: [
           {
+            preset_id: record.preset_id || '',
+            preset_name: record.preset_name || matchedPreset?.name || '',
+            preset_folder: matchedPreset?.folderName || '',
             x_pair_key: record.x_pair_key,
             x_tweet_id: record.x_tweet_id,
             author: record.author,
@@ -190,15 +239,19 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         setAiCounts(res.counts);
         onAiCountsChanged?.(res.counts);
       }
-      if (res.downloaded > 0) {
+      const savedTotal = res.savedCount ?? res.downloaded ?? (res.saved?.length || 0);
+      if (savedTotal > 0) {
         const msg = `已补下载原图：${record.filename || record.x_pair_key}`;
         setStatusNotice(msg);
         onAiRescued?.(msg);
       } else {
-        const errDetail = res.details?.[0]?.error || '下载失败或链接不可用';
+        const errDetail =
+          (Array.isArray(res.failed) ? res.failed[0]?.error : undefined) ||
+          res.details?.[0]?.error ||
+          '下载失败或链接不可用';
         setError(`补下载失败：${errDetail}`);
       }
-      await loadAiRecords('rejected', search);
+      await loadAiRecords('rejected', search, selectedPresetFilter);
     } catch (err) {
       setError(formatApiError(err, '补下载原图失败'));
     } finally {
@@ -220,13 +273,18 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         onChanged(res.total);
         await loadHistory('');
       } else {
-        const res = await consoleApi.deleteAiFilterRecords({ verdict: activeTab, clearAll: true });
+        const scopedPreset = selectedPresetFilter !== 'all' ? selectedPresetFilter : undefined;
+        const res = await consoleApi.deleteAiFilterRecords({
+          verdict: activeTab,
+          presetId: scopedPreset,
+          clearAll: true,
+        });
         setArmedClearAll(false);
         if (res.counts) {
           setAiCounts(res.counts);
           onAiCountsChanged?.(res.counts);
         }
-        await loadAiRecords(activeTab, '');
+        await loadAiRecords(activeTab, '', selectedPresetFilter);
       }
     } catch (err) {
       setError(formatApiError(err, '清空记录失败'));
@@ -242,27 +300,33 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   };
 
   const activeCount =
-    activeTab === 'history' ? total : activeTab === 'rejected' ? aiCounts.rejected : aiCounts.passed;
+    activeTab === 'history'
+      ? total
+      : selectedPresetFilter !== 'all'
+        ? aiRecords.length
+        : activeTab === 'rejected'
+          ? aiCounts.rejected
+          : aiCounts.passed;
 
   return (
     <div
       id="history-modal"
-      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 backdrop-blur-xs"
+      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="ui-pop w-full max-w-4xl max-h-[85vh] rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-5 pt-4 border-b border-stone-200 dark:border-stone-800 shrink-0 space-y-3">
+      <div className="ui-pop w-full max-w-4xl max-h-[85vh] rounded-xl border border-slate-200 dark:border-[#242936] bg-white dark:bg-[#13161C] shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-5 pt-4 border-b border-slate-200 dark:border-[#242936] shrink-0 space-y-3">
           <div className="flex items-center justify-between gap-3">
-            <h3 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100 flex items-center gap-2">
-              <Database className="w-4 h-4 text-emerald-500" />
+            <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               <span>去重与 AI 识图台账管理</span>
             </h3>
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1B1F27] cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -285,8 +349,8 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                   onClick={() => handleSwitchTab(tab.id)}
                   className={`pb-2.5 font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                     active
-                      ? 'border-[#C96442] dark:border-[#D97757] text-[#C96442] dark:text-[#D97757]'
-                      : 'border-transparent text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
+                      ? 'border-blue-600 dark:border-blue-500 text-blue-600 dark:text-blue-400'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                   }`}
                 >
                   {tab.label}
@@ -296,10 +360,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
           </nav>
         </div>
 
-        <div className="px-5 py-3 border-b border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
-          <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <div className="px-5 py-3 border-b border-slate-200 dark:border-[#242936] bg-slate-50/75 dark:bg-[#0F1116] flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+            <div className="relative flex-1 min-w-[180px] max-w-xs">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 id="history-search-input"
                 type="text"
@@ -307,32 +371,49 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                 onChange={(e) => {
                   const val = e.target.value;
                   setSearch(val);
-                  void reloadCurrentTab(activeTab, val);
+                  void reloadCurrentTab(activeTab, val, selectedPresetFilter);
                 }}
                 placeholder={
                   activeTab === 'history'
                     ? '筛选文件名、推文/消息 ID 或链接...'
-                    : '筛选文件名、作者、推文 ID 或 AI 理由...'
+                    : '筛选文件名、作者、推文 ID、预设名或理由...'
                 }
-                className="w-full h-9 pl-8 pr-3 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
               />
             </div>
+
+            {activeTab !== 'history' && (
+              <SelectField
+                id="select-ledger-preset-filter"
+                ariaLabel="按预设筛选 AI 记录"
+                value={selectedPresetFilter}
+                options={presetFilterOptions}
+                onChange={(val) => {
+                  setSelectedPresetFilter(val);
+                  setArmedClearAll(false);
+                  void loadAiRecords(activeTab, search, val);
+                }}
+                size="md"
+                tone="card"
+              />
+            )}
+
             <button
               type="button"
-              onClick={() => void reloadCurrentTab(activeTab, search)}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
+              onClick={() => void reloadCurrentTab(activeTab, search, selectedPresetFilter)}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1B1F27] cursor-pointer transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>刷新</span>
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {activeTab === 'history' && (
               <button
                 type="button"
                 onClick={handleOpenFile}
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700/80 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1B1F27] cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>打开文本文件</span>
@@ -343,10 +424,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               type="button"
               disabled={activeCount === 0}
               onClick={handleClearAll}
-              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg font-medium disabled:opacity-40 cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg font-medium disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 armedClearAll
                   ? 'bg-rose-600 text-white'
-                  : 'border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                  : 'border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-[#13161C] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
               }`}
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -355,9 +436,11 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                   ? '再次点击确认清空'
                   : activeTab === 'history'
                     ? '清空全部记录'
-                    : activeTab === 'rejected'
-                      ? '清空淘汰记录'
-                      : '清空通过记录'}
+                    : selectedPresetFilter !== 'all'
+                      ? '清空当前预设记录'
+                      : activeTab === 'rejected'
+                        ? '清空淘汰记录'
+                        : '清空通过记录'}
               </span>
             </button>
           </div>
@@ -374,57 +457,82 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
           </div>
         )}
 
-        <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800 text-xs">
+        <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-[#242936] text-xs">
           {activeTab === 'history' ? (
             loading && entries.length === 0 ? (
-              <div className="py-12 text-center text-stone-400">正在加载去重台账...</div>
+              <div className="py-12 text-center text-slate-400">正在加载去重台账...</div>
             ) : entries.length === 0 ? (
-              <div className="py-12 text-center text-stone-400">
+              <div className="py-12 text-center text-slate-400">
                 {search ? '没有匹配的去重记录。' : '当前暂无任何去重记录。'}
               </div>
             ) : (
-              entries.map((entry, idx) => (
-                <div
-                  key={`${entry.id ?? entry.lineIndex}-${idx}`}
-                  className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-stone-50/80 dark:hover:bg-stone-800/40 transition-colors"
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono font-medium text-stone-800 dark:text-stone-100 truncate">
-                        {entry.filename || entry.platformId}
-                      </span>
-                      {entry.platformId && (
-                        <span className="font-mono text-[11px] text-stone-400 dark:text-stone-500 shrink-0 tabular-nums">
-                          · {entry.platformId}
+              entries.map((entry, idx) => {
+                const jumpUrl = resolveRecordJumpUrl({
+                  url: entry.url,
+                  platformId: entry.platformId,
+                  filename: entry.filename,
+                });
+                return (
+                  <div
+                    key={`${entry.id ?? entry.lineIndex}-${idx}`}
+                    className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-[#1B1F27]/70 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono font-medium text-slate-800 dark:text-slate-100 truncate">
+                          {entry.filename || entry.platformId}
                         </span>
-                      )}
-                      {entry.timestamp && (
-                        <span className="text-[11px] text-stone-400 dark:text-stone-500 shrink-0 tabular-nums">
-                          · {entry.timestamp}
-                        </span>
+                        {entry.platformId && (
+                          <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                            · {entry.platformId}
+                          </span>
+                        )}
+                        {entry.timestamp && (
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                            · {entry.timestamp}
+                          </span>
+                        )}
+                      </div>
+                      {jumpUrl && (
+                        <button
+                          type="button"
+                          onClick={() => openExternalSafe(jumpUrl)}
+                          title={`跳转到源地址：${jumpUrl}`}
+                          className="font-mono text-[11px] text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:underline truncate block max-w-full text-left cursor-pointer"
+                        >
+                          {jumpUrl}
+                        </button>
                       )}
                     </div>
-                    {entry.url && (
-                      <div className="font-mono text-[11px] text-stone-400 dark:text-stone-500 truncate">
-                        {entry.url}
-                      </div>
-                    )}
-                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveEntry(entry)}
-                    className="shrink-0 h-7 px-2.5 rounded-md text-xs border border-stone-200 dark:border-stone-700/80 text-stone-600 dark:text-stone-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors"
-                  >
-                    移除
-                  </button>
-                </div>
-              ))
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {jumpUrl && (
+                        <button
+                          type="button"
+                          onClick={() => openExternalSafe(jumpUrl)}
+                          title={`打开源地址：${jumpUrl}`}
+                          className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>源地址</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveEntry(entry)}
+                        className="shrink-0 h-7 px-2.5 rounded-md text-xs border border-slate-200 dark:border-[#2A303E] text-slate-600 dark:text-slate-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors whitespace-nowrap"
+                      >
+                        移除
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
             )
           ) : loading && aiRecords.length === 0 ? (
-            <div className="py-12 text-center text-stone-400">正在加载 AI 识图记录...</div>
+            <div className="py-12 text-center text-slate-400">正在加载 AI 识图记录...</div>
           ) : aiRecords.length === 0 ? (
-            <div className="py-12 text-center text-stone-400">
+            <div className="py-12 text-center text-slate-400">
               {search
                 ? '没有匹配的 AI 识图记录。'
                 : activeTab === 'rejected'
@@ -432,69 +540,91 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                   : '暂无 AI 通过记录。'}
             </div>
           ) : (
-            aiRecords.map((rec) => (
-              <div
-                key={rec.id}
-                className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-stone-50/80 dark:hover:bg-stone-800/40 transition-colors"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono font-medium text-stone-800 dark:text-stone-100 truncate">
-                      {rec.filename || rec.x_pair_key}
-                    </span>
-                    {rec.author && (
-                      <span className="text-[11px] text-stone-500 dark:text-stone-400 shrink-0">
-                        @{rec.author}
+            aiRecords.map((rec) => {
+              const jumpUrl = resolveRecordJumpUrl({
+                sourceUrl: rec.source_url,
+                tweetId: rec.x_tweet_id,
+                filename: rec.filename,
+                author: rec.author,
+              });
+              return (
+                <div
+                  key={rec.id}
+                  className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-[#1B1F27]/70 transition-colors"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                      <span className="font-mono font-medium text-slate-800 dark:text-slate-100 truncate">
+                        {rec.filename || rec.x_pair_key}
                       </span>
-                    )}
-                    {rec.model && (
-                      <span className="font-mono text-[11px] text-stone-400 dark:text-stone-500 shrink-0">
-                        · {rec.model}
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                        · 预设「{rec.preset_name || '历史默认预设'}」
                       </span>
-                    )}
-                    {rec.created_at && (
-                      <span className="text-[11px] text-stone-400 dark:text-stone-500 shrink-0 tabular-nums">
-                        · {rec.created_at}
-                      </span>
-                    )}
+                      {rec.author && (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                          @{rec.author}
+                        </span>
+                      )}
+                      {rec.model && (
+                        <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
+                          · {rec.model}
+                        </span>
+                      )}
+                      {rec.created_at && (
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                          · {rec.created_at}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                      <span className="truncate max-w-xl">AI 原因：{rec.reason || '—'}</span>
+                      {jumpUrl && (
+                        <button
+                          type="button"
+                          onClick={() => openExternalSafe(jumpUrl)}
+                          title={`跳转到源地址：${jumpUrl}`}
+                          className="font-mono text-slate-400 dark:text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:underline truncate max-w-xs cursor-pointer"
+                        >
+                          · {jumpUrl}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-stone-600 dark:text-stone-300 truncate">
-                    AI 原因：{rec.reason || '—'}
-                  </div>
-                </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {rec.source_url && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {jumpUrl && (
+                      <button
+                        type="button"
+                        onClick={() => openExternalSafe(jumpUrl)}
+                        title={`打开原推文 (${jumpUrl})`}
+                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>源地址</span>
+                      </button>
+                    )}
+                    {activeTab === 'rejected' && (
+                      <button
+                        type="button"
+                        disabled={rescuingId === rec.id}
+                        onClick={() => void handleRescueRecord(rec)}
+                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs border border-blue-600/40 dark:border-blue-500/50 text-blue-600 dark:text-blue-400 hover:bg-blue-600/10 dark:hover:bg-blue-500/15 disabled:opacity-50 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>{rescuingId === rec.id ? '下载中...' : '补下原图'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => openExternalSafe(rec.source_url)}
-                      title="打开原推文"
-                      className="h-7 px-2 rounded-md border border-stone-200 dark:border-stone-700/80 text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer transition-colors"
+                      onClick={() => void handleRemoveAiRecord(rec)}
+                      className="h-7 px-2.5 rounded-md text-xs border border-slate-200 dark:border-[#2A303E] text-slate-600 dark:text-slate-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" />
+                      移除
                     </button>
-                  )}
-                  {activeTab === 'rejected' && (
-                    <button
-                      type="button"
-                      disabled={rescuingId === rec.id}
-                      onClick={() => void handleRescueRecord(rec)}
-                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs border border-[#C96442]/40 dark:border-[#D97757]/50 text-[#C96442] dark:text-[#D97757] hover:bg-[#C96442]/10 dark:hover:bg-[#D97757]/15 disabled:opacity-50 cursor-pointer transition-colors"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>{rescuingId === rec.id ? '下载中...' : '补下原图'}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveAiRecord(rec)}
-                    className="h-7 px-2.5 rounded-md text-xs border border-stone-200 dark:border-stone-700/80 text-stone-600 dark:text-stone-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors"
-                  >
-                    移除
-                  </button>
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>

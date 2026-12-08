@@ -7,7 +7,7 @@ import socket
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
 try:
@@ -73,6 +73,10 @@ DEFAULT_AI_MODEL_PARAMS: Dict[str, Any] = {
     "grok_response_format": "json_object",
 }
 
+LEGACY_ARCHIVE_PRESET_ID = "preset-legacy-archive"
+LEGACY_ARCHIVE_PRESET_NAME = "历史默认预设"
+PROMPT_MAJOR_CHANGE_THRESHOLD = 0.45
+
 DEFAULT_AI_FILTER_PROMPT = (
     "二次元插画/同人图，画面必须突出展示脚部或鞋袜特写：1. 角色脱下鞋子、靴子或袜子（如拎在手里、摆在前景展示），"
     "或脚底/穿丝袜网袜的足部在前景特写；2. 最好带有冒热气、臭气烟雾或居高临下俯视/挑逗神态。"
@@ -83,6 +87,9 @@ DEFAULT_AI_FILTER_PROMPT_PRESETS = [
         "id": "preset-default-foot",
         "name": "默认 · 足部/鞋袜特写",
         "prompt": DEFAULT_AI_FILTER_PROMPT,
+        "folderName": "默认_足部鞋袜特写",
+        "skipPassedPresetIds": ["preset-default-foot"],
+        "skipRejectedPresetIds": ["preset-default-foot"],
     }
 ]
 DEFAULT_AI_FILTER_BATCH_SIZE = 5
@@ -91,10 +98,20 @@ DEFAULT_AI_FILTER_SETTINGS: Dict[str, Any] = {
     "ai_filter_enabled": False,
     "ai_filter_batch_size": DEFAULT_AI_FILTER_BATCH_SIZE,
     "ai_filter_prompt": DEFAULT_AI_FILTER_PROMPT,
-    "ai_filter_prompt_presets": [dict(item) for item in DEFAULT_AI_FILTER_PROMPT_PRESETS],
+    "ai_filter_prompt_presets": [
+        {
+            **item,
+            "skipPassedPresetIds": list(item["skipPassedPresetIds"]),
+            "skipRejectedPresetIds": list(item["skipRejectedPresetIds"]),
+        }
+        for item in DEFAULT_AI_FILTER_PROMPT_PRESETS
+    ],
+    "ai_filter_active_preset_id": "preset-default-foot",
     "ai_filter_error_policy": "skip",
     "ai_filter_skip_rejected": True,
     "ai_filter_skip_passed": True,
+    "ai_filter_skip_rejected_preset_ids": ["preset-default-foot"],
+    "ai_filter_skip_passed_preset_ids": ["preset-default-foot"],
     "ai_filter_max_images": DEFAULT_AI_FILTER_MAX_IMAGES,
 }
 
@@ -307,27 +324,66 @@ def normalize_ai_filter_max_images(raw_val: Any) -> int:
     return max(1, min(100000, num)) if num > 0 else DEFAULT_AI_FILTER_MAX_IMAGES
 
 
+_WINDOWS_RESERVED_FOLDER_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+}
+
+
+def sanitize_preset_folder_name(
+    raw_name: str,
+    existing_folder_names: Optional[Iterable[str]] = None,
+    fallback: str = "ai_preset",
+) -> str:
+    def _clean_once(val: str) -> str:
+        s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(val or ""))
+        s = re.sub(r"\.{2,}", "_", s)
+        s = re.sub(r"\s+", " ", s).strip()
+        return s.strip(". _")
+
+    base = _clean_once(raw_name) or _clean_once(fallback) or "ai_preset"
+    if base.upper() in _WINDOWS_RESERVED_FOLDER_NAMES:
+        base = f"_{base}"
+    base = base[:48].rstrip(". ") or "ai_preset"
+
+    used = {str(x or "").strip().lower() for x in (existing_folder_names or []) if str(x or "").strip()}
+    if base.lower() not in used:
+        return base
+    for idx in range(2, 1000):
+        suffix = f"_{idx}"
+        cand = f"{base[: max(1, 48 - len(suffix))]}{suffix}"
+        if cand.lower() not in used:
+            return cand
+    return f"{base[:40]}_extra"
+
+
+def normalize_preset_id_list(raw_val: Any, fallback: Optional[List[str]] = None) -> List[str]:
+    src = raw_val if isinstance(raw_val, list) else (fallback if isinstance(fallback, list) else [])
+    out: List[str] = []
+    seen = set()
+    for item in src:
+        clean = re.sub(r"[^a-zA-Z0-9_-]", "", str(item or "").strip())[:64]
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        out.append(clean)
+        if len(out) >= 64:
+            break
+    return out
+
+
 def normalize_ai_filter_prompt_presets(
     raw_val: Any,
     fallback: Optional[Any] = None,
 ) -> list:
     fb_list = fallback if isinstance(fallback, list) else DEFAULT_AI_FILTER_PROMPT_PRESETS
-    if not isinstance(raw_val, list):
-        cleaned_fb = []
-        for idx, item in enumerate(fb_list):
-            if not isinstance(item, dict):
-                continue
-            prompt = str(item.get("prompt") or "").replace("\r\n", "\n").strip()[:4000]
-            if not prompt:
-                continue
-            pid = re.sub(r"[^a-zA-Z0-9_-]", "", str(item.get("id") or "").strip())[:64] or f"preset-{idx + 1}"
-            pname = str(item.get("name") or "").strip()[:40] or f"预设 {idx + 1}"
-            cleaned_fb.append({"id": pid, "name": pname, "prompt": prompt})
-        return cleaned_fb
+    source_list = raw_val if isinstance(raw_val, list) else fb_list
 
     out = []
     seen_ids = set()
-    for item in raw_val:
+    used_folders = set()
+    for item in source_list:
         if not isinstance(item, dict):
             continue
         prompt = str(item.get("prompt") or "").replace("\r\n", "\n").strip()[:4000]
@@ -339,7 +395,24 @@ def normalize_ai_filter_prompt_presets(
         while pid in seen_ids:
             pid = f"{pid}-{len(out) + 1}"
         seen_ids.add(pid)
-        out.append({"id": pid, "name": pname, "prompt": prompt})
+
+        raw_folder = str(item.get("folderName") or item.get("folder_name") or "").strip()
+        folder_name = sanitize_preset_folder_name(raw_folder or pname, used_folders, pid)
+        used_folders.add(folder_name.lower())
+
+        raw_skip_passed = item.get("skipPassedPresetIds") if "skipPassedPresetIds" in item else item.get("skip_passed_preset_ids")
+        raw_skip_rejected = item.get("skipRejectedPresetIds") if "skipRejectedPresetIds" in item else item.get("skip_rejected_preset_ids")
+        skip_passed_ids = normalize_preset_id_list(raw_skip_passed) if isinstance(raw_skip_passed, list) else [pid]
+        skip_rejected_ids = normalize_preset_id_list(raw_skip_rejected) if isinstance(raw_skip_rejected, list) else [pid]
+
+        out.append({
+            "id": pid,
+            "name": pname,
+            "prompt": prompt,
+            "folderName": folder_name,
+            "skipPassedPresetIds": skip_passed_ids,
+            "skipRejectedPresetIds": skip_rejected_ids,
+        })
         if len(out) >= 50:
             break
     return out
@@ -361,6 +434,7 @@ def normalize_ai_filter_settings(
         if "ai_filter_prompt" in src
         else str(fb.get("ai_filter_prompt") or DEFAULT_AI_FILTER_PROMPT).strip()
     )
+    prompt_val = (raw_prompt or DEFAULT_AI_FILTER_PROMPT)[:4000]
     fb_presets = (
         fb.get("ai_filter_prompt_presets")
         if isinstance(fb.get("ai_filter_prompt_presets"), list)
@@ -371,6 +445,51 @@ def normalize_ai_filter_settings(
         if ("ai_filter_prompt_presets" in src and isinstance(src.get("ai_filter_prompt_presets"), list))
         else normalize_ai_filter_prompt_presets(fb_presets, DEFAULT_AI_FILTER_PROMPT_PRESETS)
     )
+
+    raw_active_id = re.sub(
+        r"[^a-zA-Z0-9_-]",
+        "",
+        str(src.get("ai_filter_active_preset_id") if "ai_filter_active_preset_id" in src else fb.get("ai_filter_active_preset_id") or "").strip(),
+    )[:64]
+    active_preset = next((p for p in presets if p["id"] == raw_active_id), None)
+    if active_preset is None and presets:
+        active_preset = (
+            next((p for p in presets if p["prompt"] == prompt_val), None)
+            or next((p for p in presets if p["id"] == str(fb.get("ai_filter_active_preset_id") or "")), None)
+            or presets[0]
+        )
+    active_preset_id = str(active_preset["id"]) if active_preset else ""
+
+    skip_rejected = bool(src.get("ai_filter_skip_rejected")) if "ai_filter_skip_rejected" in src else bool(fb.get("ai_filter_skip_rejected", True))
+    skip_passed = bool(src.get("ai_filter_skip_passed")) if "ai_filter_skip_passed" in src else bool(fb.get("ai_filter_skip_passed", True))
+
+    default_rej_ids = (
+        active_preset["skipRejectedPresetIds"]
+        if active_preset
+        else (fb.get("ai_filter_skip_rejected_preset_ids") if isinstance(fb.get("ai_filter_skip_rejected_preset_ids"), list) else ([active_preset_id] if active_preset_id else []))
+    )
+    default_pass_ids = (
+        active_preset["skipPassedPresetIds"]
+        if active_preset
+        else (fb.get("ai_filter_skip_passed_preset_ids") if isinstance(fb.get("ai_filter_skip_passed_preset_ids"), list) else ([active_preset_id] if active_preset_id else []))
+    )
+
+    skip_rejected_ids = (
+        normalize_preset_id_list(src.get("ai_filter_skip_rejected_preset_ids"))
+        if ("ai_filter_skip_rejected_preset_ids" in src and isinstance(src.get("ai_filter_skip_rejected_preset_ids"), list))
+        else normalize_preset_id_list(default_rej_ids)
+    )
+    if skip_rejected and not skip_rejected_ids and active_preset_id and "ai_filter_skip_rejected_preset_ids" not in src:
+        skip_rejected_ids = [active_preset_id]
+
+    skip_passed_ids = (
+        normalize_preset_id_list(src.get("ai_filter_skip_passed_preset_ids"))
+        if ("ai_filter_skip_passed_preset_ids" in src and isinstance(src.get("ai_filter_skip_passed_preset_ids"), list))
+        else normalize_preset_id_list(default_pass_ids)
+    )
+    if skip_passed and not skip_passed_ids and active_preset_id and "ai_filter_skip_passed_preset_ids" not in src:
+        skip_passed_ids = [active_preset_id]
+
     return {
         "ai_filter_enabled": bool(src.get("ai_filter_enabled")) if "ai_filter_enabled" in src else bool(fb.get("ai_filter_enabled", False)),
         "ai_filter_batch_size": (
@@ -378,11 +497,14 @@ def normalize_ai_filter_settings(
             if "ai_filter_batch_size" in src
             else normalize_ai_filter_batch_size(fb.get("ai_filter_batch_size"))
         ),
-        "ai_filter_prompt": (raw_prompt or DEFAULT_AI_FILTER_PROMPT)[:4000],
+        "ai_filter_prompt": prompt_val,
         "ai_filter_prompt_presets": presets,
+        "ai_filter_active_preset_id": active_preset_id,
         "ai_filter_error_policy": "download" if raw_policy == "download" else "skip",
-        "ai_filter_skip_rejected": bool(src.get("ai_filter_skip_rejected")) if "ai_filter_skip_rejected" in src else bool(fb.get("ai_filter_skip_rejected", True)),
-        "ai_filter_skip_passed": bool(src.get("ai_filter_skip_passed")) if "ai_filter_skip_passed" in src else bool(fb.get("ai_filter_skip_passed", True)),
+        "ai_filter_skip_rejected": skip_rejected,
+        "ai_filter_skip_passed": skip_passed,
+        "ai_filter_skip_rejected_preset_ids": skip_rejected_ids,
+        "ai_filter_skip_passed_preset_ids": skip_passed_ids,
         "ai_filter_max_images": (
             normalize_ai_filter_max_images(src.get("ai_filter_max_images"))
             if "ai_filter_max_images" in src

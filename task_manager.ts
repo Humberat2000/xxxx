@@ -24,6 +24,8 @@ export interface DownloadedFileItem {
 }
 
 export interface AiFilterLiveItemState {
+  preset_id?: string;
+  preset_name?: string;
   x_pair_key: string;
   x_tweet_id: string;
   author: string;
@@ -40,6 +42,9 @@ export interface AiFilterLiveState {
   enabled: boolean;
   phase: 'collecting' | 'filtering' | 'done';
   model: string;
+  preset_id?: string;
+  preset_name?: string;
+  preset_folder?: string;
   batch_index: number;
   total_batches: number;
   batch_size: number;

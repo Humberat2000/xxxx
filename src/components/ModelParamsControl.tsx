@@ -130,40 +130,40 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
   return (
     <div className="space-y-4">
       {/* Model Adaptation Context Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-stone-100 dark:border-stone-800 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800 text-[11px]">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-medium text-stone-700 dark:text-stone-200 truncate">
+          <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
             {profile.familyLabel}
           </span>
           {model.trim() && (
-            <span className="font-mono text-stone-400 dark:text-stone-500 truncate">
+            <span className="font-mono text-slate-400 dark:text-slate-500 truncate">
               {model.trim()}
             </span>
           )}
         </div>
         {profile.hiddenSummary.length > 0 && (
-          <span className="text-stone-400 dark:text-stone-500">
+          <span className="text-slate-400 dark:text-slate-500">
             本模型已自动隐藏：{profile.hiddenSummary.join('、')}
           </span>
         )}
       </div>
 
-      <div className="divide-y divide-stone-100 dark:divide-stone-800/80">
+      <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
         {/* reasoning_effort */}
         {profile.reasoningEffort.visible && (
           <div className="py-3 first:pt-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-reasoning-effort`}
-                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
+                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-slate-800 dark:text-slate-200"
               >
                 <span className="shrink-0 whitespace-nowrap">思考深度</span>
-                <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
+                <span className="text-[11px] font-mono font-normal text-slate-400 dark:text-slate-500 truncate">
                   reasoning_effort
                 </span>
               </label>
               {profile.reasoningEffort.defaultValue && (
-                <span className="text-[11px] font-mono text-stone-400 dark:text-stone-500 shrink-0 whitespace-nowrap">
+                <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 shrink-0 whitespace-nowrap">
                   默认 {profile.reasoningEffort.defaultValue}
                 </span>
               )}
@@ -188,7 +188,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                 label: getReasoningLabel(opt),
               }))}
             />
-            <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
               {profile.reasoningEffort.hint}
             </p>
           </div>
@@ -200,15 +200,15 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-temperature`}
-                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
+                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-slate-800 dark:text-slate-200"
               >
                 <span className="shrink-0 whitespace-nowrap">随机度</span>
-                <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
+                <span className="text-[11px] font-mono font-normal text-slate-400 dark:text-slate-500 truncate">
                   temperature
                 </span>
               </label>
               <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                <span className="text-xs font-mono tabular-nums text-stone-700 dark:text-stone-300">
+                <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
                   {safeTemp.toFixed(1)}
                 </span>
                 {typeof profile.temperature.softCap === 'number' &&
@@ -224,7 +224,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                       onChange({ grok_temperature: DEFAULT_GROK_TEMPERATURE });
                       onCommit?.({ grok_temperature: DEFAULT_GROK_TEMPERATURE });
                     }}
-                    className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
+                    className="text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-500 cursor-pointer"
                     title={`恢复默认随机度 ${DEFAULT_GROK_TEMPERATURE.toFixed(1)}`}
                   >
                     重置
@@ -263,9 +263,9 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   });
                 }
               }}
-              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer bg-stone-200 dark:bg-stone-700 accent-[#C96442] dark:accent-[#D97757]"
+              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700 accent-blue-600 dark:accent-blue-500"
             />
-            <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
               {profile.temperature.hint}
             </p>
           </div>
@@ -277,15 +277,15 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-top-p`}
-                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
+                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-slate-800 dark:text-slate-200"
               >
                 <span className="shrink-0 whitespace-nowrap">选词范围</span>
-                <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
+                <span className="text-[11px] font-mono font-normal text-slate-400 dark:text-slate-500 truncate">
                   top_p
                 </span>
               </label>
               <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                <span className="text-xs font-mono tabular-nums text-stone-700 dark:text-stone-300">
+                <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
                   {topPActive ? topPSliderVal.toFixed(2) : '默认'}
                 </span>
                 {topPActive && (
@@ -295,7 +295,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                       onChange({ grok_top_p: null });
                       onCommit?.({ grok_top_p: null });
                     }}
-                    className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
+                    className="text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-500 cursor-pointer"
                     title="恢复不限制选词范围"
                   >
                     清除
@@ -328,9 +328,9 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   onCommit?.({ grok_top_p: Math.min(profile.topP.max, Math.max(profile.topP.min, v)) });
                 }
               }}
-              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer bg-stone-200 dark:bg-stone-700 accent-[#C96442] dark:accent-[#D97757]"
+              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700 accent-blue-600 dark:accent-blue-500"
             />
-            <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
               {profile.topP.hint}
             </p>
           </div>
@@ -342,15 +342,15 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-presence-penalty`}
-                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
+                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-slate-800 dark:text-slate-200"
               >
                 <span className="shrink-0 whitespace-nowrap">新词倾向</span>
-                <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
+                <span className="text-[11px] font-mono font-normal text-slate-400 dark:text-slate-500 truncate">
                   presence_penalty
                 </span>
               </label>
               <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                <span className="text-xs font-mono tabular-nums text-stone-700 dark:text-stone-300">
+                <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
                   {presenceActive ? presenceSliderVal.toFixed(1) : '默认'}
                 </span>
                 {presenceActive && (
@@ -360,7 +360,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                       onChange({ grok_presence_penalty: null });
                       onCommit?.({ grok_presence_penalty: null });
                     }}
-                    className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
+                    className="text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-500 cursor-pointer"
                     title="恢复默认新词倾向"
                   >
                     清除
@@ -387,9 +387,9 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                 const v = Math.round(parseFloat((e.target as HTMLInputElement).value) * 10) / 10;
                 if (Number.isFinite(v)) onCommit?.({ grok_presence_penalty: v });
               }}
-              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer bg-stone-200 dark:bg-stone-700 accent-[#C96442] dark:accent-[#D97757]"
+              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700 accent-blue-600 dark:accent-blue-500"
             />
-            <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
               {profile.presencePenalty.hint}
             </p>
           </div>
@@ -401,15 +401,15 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`${idPrefix}-frequency-penalty`}
-                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
+                className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-slate-800 dark:text-slate-200"
               >
                 <span className="shrink-0 whitespace-nowrap">少说重复</span>
-                <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
+                <span className="text-[11px] font-mono font-normal text-slate-400 dark:text-slate-500 truncate">
                   frequency_penalty
                 </span>
               </label>
               <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                <span className="text-xs font-mono tabular-nums text-stone-700 dark:text-stone-300">
+                <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
                   {frequencyActive ? frequencySliderVal.toFixed(1) : '默认'}
                 </span>
                 {frequencyActive && (
@@ -419,7 +419,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                       onChange({ grok_frequency_penalty: null });
                       onCommit?.({ grok_frequency_penalty: null });
                     }}
-                    className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
+                    className="text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-500 cursor-pointer"
                     title="恢复默认重复度控制"
                   >
                     清除
@@ -446,9 +446,9 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                 const v = Math.round(parseFloat((e.target as HTMLInputElement).value) * 10) / 10;
                 if (Number.isFinite(v)) onCommit?.({ grok_frequency_penalty: v });
               }}
-              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer bg-stone-200 dark:bg-stone-700 accent-[#C96442] dark:accent-[#D97757]"
+              className="w-full h-1.5 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700 accent-blue-600 dark:accent-blue-500"
             />
-            <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
               {profile.frequencyPenalty.hint}
             </p>
           </div>
@@ -462,22 +462,22 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor={`${idPrefix}-max-tokens`}
-                    className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
+                    className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-slate-800 dark:text-slate-200"
                   >
                     <span className="shrink-0 whitespace-nowrap">最大字数</span>
-                    <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
+                    <span className="text-[11px] font-mono font-normal text-slate-400 dark:text-slate-500 truncate">
                       {profile.maxTokens.field}
                     </span>
                   </label>
                   <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                    <span className="text-[11px] font-mono text-stone-400 dark:text-stone-500">
+                    <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
                       ≤ {profile.maxTokens.max.toLocaleString()}
                     </span>
                     {maxTokensDraft && (
                       <button
                         type="button"
                         onClick={() => commitMaxTokens('')}
-                        className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
+                        className="text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-500 cursor-pointer"
                       >
                         清除
                       </button>
@@ -500,9 +500,9 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                     }
                   }}
                   placeholder="留空 = 不限制长度（推荐）"
-                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50/70 dark:bg-[#161513] text-xs font-mono text-stone-800 dark:text-stone-200 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#0F1116] text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
                 />
-                <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+                <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
                   {profile.maxTokens.hint}
                 </p>
               </div>
@@ -513,10 +513,10 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor={`${idPrefix}-seed`}
-                    className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-stone-800 dark:text-stone-200"
+                    className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-slate-800 dark:text-slate-200"
                   >
                     <span className="shrink-0 whitespace-nowrap">固定种子</span>
-                    <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500 truncate">
+                    <span className="text-[11px] font-mono font-normal text-slate-400 dark:text-slate-500 truncate">
                       seed
                     </span>
                   </label>
@@ -524,7 +524,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                     <button
                       type="button"
                       onClick={() => commitSeed('')}
-                      className="text-[11px] text-stone-400 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer shrink-0 whitespace-nowrap"
+                      className="text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-500 cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       清除
                     </button>
@@ -546,9 +546,9 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                     }
                   }}
                   placeholder="留空 = 每次随机生成"
-                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50/70 dark:bg-[#161513] text-xs font-mono text-stone-800 dark:text-stone-200 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#0F1116] text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
                 />
-                <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+                <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
                   {profile.seed.hint}
                 </p>
               </div>
@@ -562,14 +562,14 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
             <div className="min-w-[180px] flex-1">
               <label
                 htmlFor={`${idPrefix}-response-format`}
-                className="inline-flex items-baseline gap-1.5 text-xs font-medium text-stone-800 dark:text-stone-200"
+                className="inline-flex items-baseline gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200"
               >
                 <span className="shrink-0 whitespace-nowrap">返回格式</span>
-                <span className="text-[11px] font-mono font-normal text-stone-400 dark:text-stone-500">
+                <span className="text-[11px] font-mono font-normal text-slate-400 dark:text-slate-500">
                   response_format
                 </span>
               </label>
-              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                 {profile.responseFormat.hint}
               </p>
             </div>
@@ -648,14 +648,14 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
         }
         className={`ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium whitespace-nowrap cursor-pointer shrink-0 ${
           open || customizedCount > 0
-            ? 'border-[#C96442]/60 dark:border-[#D97757]/60 bg-[#C96442]/8 dark:bg-[#D97757]/12 text-[#B55535] dark:text-[#F0A88D]'
-            : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-stone-600 dark:text-stone-300 hover:border-stone-300 dark:hover:border-stone-600 hover:text-stone-900 dark:hover:text-stone-100'
+            ? 'border-blue-600/60 dark:border-blue-500/60 bg-blue-600/8 dark:bg-blue-500/12 text-blue-700 dark:text-blue-300'
+            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 hover:text-slate-900 dark:hover:text-slate-100'
         }`}
       >
         <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
         <span>模型参数</span>
         {customizedCount > 0 && (
-          <span className="px-1 py-0.5 rounded bg-[#C96442] dark:bg-[#D97757] text-[10px] leading-none font-mono text-white tabular-nums">
+          <span className="px-1 py-0.5 rounded bg-blue-600 dark:bg-blue-500 text-[10px] leading-none font-mono text-white tabular-nums">
             {customizedCount}
           </span>
         )}
@@ -664,7 +664,7 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
       {open &&
         createPortal(
           <div
-            className="ui-modal-backdrop fixed inset-0 z-50 flex justify-end bg-stone-950/45 backdrop-blur-xs"
+            className="ui-modal-backdrop fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs"
             onClick={(e) => {
               if (e.target === e.currentTarget) setOpen(false);
             }}
@@ -674,16 +674,16 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
               role="dialog"
               aria-modal="true"
               aria-label="模型推理参数"
-              className="ui-drawer-right w-full max-w-lg h-full bg-white dark:bg-[#1C1B19] border-l border-stone-200 dark:border-stone-800 shadow-2xl flex flex-col overflow-hidden"
+              className="ui-drawer-right w-full max-w-lg h-full bg-white dark:bg-[#13161C] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
             >
-              <div className="px-5 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <SlidersHorizontal className="w-4 h-4 text-[#C96442] dark:text-[#D97757] shrink-0" />
-                  <h3 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100 shrink-0">
+                  <SlidersHorizontal className="w-4 h-4 text-blue-600 dark:text-blue-500 shrink-0" />
+                  <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100 shrink-0">
                     模型推理参数
                   </h3>
                   {customizedCount > 0 && (
-                    <span className="text-[11px] font-mono text-[#C96442] dark:text-[#D97757] shrink-0">
+                    <span className="text-[11px] font-mono text-blue-600 dark:text-blue-500 shrink-0">
                       · 已调 {customizedCount} 项
                     </span>
                   )}
@@ -694,7 +694,7 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
                     type="button"
                     disabled={isAllDefault}
                     onClick={onReset}
-                    className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-stone-200 dark:border-stone-700 text-[11px] text-stone-600 dark:text-stone-300 hover:text-[#C96442] dark:hover:text-[#D97757] disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                    className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-500 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>恢复默认</span>
@@ -703,7 +703,7 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
                     type="button"
                     onClick={() => setOpen(false)}
                     aria-label="关闭模型参数面板"
-                    className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer transition-colors"
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -720,11 +720,11 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
                 />
               </div>
 
-              <div className="px-5 py-3 border-t border-stone-200 dark:border-stone-800 flex items-center justify-end shrink-0">
+              <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end shrink-0">
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
-                  className="ui-btn-tactile h-8 px-4 rounded-lg text-xs font-medium bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white cursor-pointer"
+                  className="ui-btn-tactile h-8 px-4 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white cursor-pointer"
                 >
                   完成
                 </button>

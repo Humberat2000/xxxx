@@ -875,3 +875,44 @@ export function getAllChatsScopeLabel(typeFilter: 'all' | 'group' | 'channel'): 
   if (typeFilter === 'channel') return '全部已订阅频道（我的聊天 · 全局搜索）';
   return '全部已加群组与频道（我的聊天 · 全局搜索）';
 }
+
+export function extractTweetIdFromText(text?: string): string {
+  const s = String(text || '');
+  if (!s) return '';
+  if (/^\s*tg:/i.test(s)) return '';
+  const statusMatch = s.match(/\/status\/(\d{15,20})/);
+  if (statusMatch) return statusMatch[1];
+  const xPrefixMatch = s.match(/\bx:(\d{15,20})(?:_\d+)?\b/i);
+  if (xPrefixMatch) return xPrefixMatch[1];
+  const idMatch = s.match(/(?:^|[^0-9])(\d{15,20})(?:[^0-9]|$)/);
+  return idMatch ? idMatch[1] : '';
+}
+
+export function resolveRecordJumpUrl(opts: {
+  url?: string;
+  sourceUrl?: string;
+  platformId?: string;
+  filename?: string;
+  tweetId?: string;
+  author?: string;
+}): string {
+  for (const candidate of [opts.sourceUrl, opts.url]) {
+    const trimmed = String(candidate || '').trim();
+    if (/^https?:\/\/\S+/i.test(trimmed)) return trimmed;
+  }
+  const cleanTweetId = String(opts.tweetId || '').trim();
+  const tid =
+    (/^\d{15,20}$/.test(cleanTweetId) ? cleanTweetId : '') ||
+    extractTweetIdFromText(opts.platformId) ||
+    extractTweetIdFromText(opts.filename);
+  if (tid) {
+    const cleanAuthor = String(opts.author || '')
+      .trim()
+      .replace(/^@+/, '')
+      .replace(/[^a-zA-Z0-9_]/g, '');
+    return cleanAuthor
+      ? `https://x.com/${cleanAuthor}/status/${tid}`
+      : `https://x.com/i/web/status/${tid}`;
+  }
+  return '';
+}

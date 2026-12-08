@@ -4,6 +4,7 @@ import {
   areAiFilterPromptPresetsEqual,
   buildChatCompletionsPayload,
   buildNextCompatiblePayload,
+  calculatePromptDiffRatio,
   countCustomizedExtraModelParams,
   DEFAULT_AI_FILTER_PROMPT_PRESETS,
   DEFAULT_AI_MODEL_PARAMS,
@@ -13,7 +14,9 @@ import {
   normalizeAiFilterPromptPresets,
   normalizeAiFilterSettings,
   normalizeAiModelParams,
+  sanitizePresetFolderName,
 } from './ai_model_params';
+import { extractTweetIdFromText, resolveRecordJumpUrl } from './src/utils/xQuery';
 
 test('DEFAULT_AI_MODELS excludes all image and video models and keeps 27 text/reasoning models', () => {
   assert.equal(DEFAULT_AI_MODELS.length, 27);
@@ -361,4 +364,72 @@ test('normalizeAiFilterSettings preserves custom prompt presets and explicit emp
   assert.deepEqual(cleared.ai_filter_prompt_presets, []);
   assert.deepEqual(normalizeAiFilterPromptPresets([]), []);
 });
+
+test('calculatePromptDiffRatio distinguishes minor tweaks (<45%) vs major rewrites (>=45%)', () => {
+  const base = '二次元插画，突出黑丝过膝袜与高跟鞋特写，排除普通全身站姿立绘。';
+  const minorEdit = '二次元插画，突出黑丝过膝袜与高跟鞋特写，最好带脚底特写，排除普通全身站姿立绘。';
+  const majorEdit = '赛博朋克城市夜景建筑摄影，霓虹灯雨夜反光与广角仰拍构图，不要任何人物出现。';
+
+  const minor = calculatePromptDiffRatio(base, minorEdit);
+  assert.equal(minor.isMajorChange, false);
+  assert.equal(minor.suggestedAction, 'update');
+  assert.ok(minor.diffRatio < 0.45, `expected minor diff < 0.45, got ${minor.diffRatio}`);
+
+  const major = calculatePromptDiffRatio(base, majorEdit);
+  assert.equal(major.isMajorChange, true);
+  assert.equal(major.suggestedAction, 'create');
+  assert.ok(major.diffRatio >= 0.45, `expected major diff >= 0.45, got ${major.diffRatio}`);
+});
+
+test('sanitizePresetFolderName sanitizes invalid characters, reserved names, and collisions', () => {
+  assert.equal(sanitizePresetFolderName('黑丝 / 高跟:特写*'), '黑丝 _ 高跟_特写_');
+  assert.equal(sanitizePresetFolderName('CON'), '_CON');
+  assert.equal(sanitizePresetFolderName('白丝', ['白丝', '白丝_2']), '白丝_3');
+});
+
+test('normalizeAiFilterSettings preserves per-preset dedup IDs and active preset folderName', () => {
+  const settings = normalizeAiFilterSettings({
+    ai_filter_active_preset_id: 'p-a',
+    ai_filter_prompt_presets: [
+      {
+        id: 'p-a',
+        name: '预设A',
+        prompt: '规则A',
+        folderName: '预设A',
+        skipPassedPresetIds: ['p-a'],
+        skipRejectedPresetIds: ['p-a', 'p-b'],
+      },
+      {
+        id: 'p-b',
+        name: '预设B',
+        prompt: '规则B',
+      },
+    ],
+    ai_filter_skip_passed_preset_ids: ['p-a'],
+    ai_filter_skip_rejected_preset_ids: ['p-a', 'p-b'],
+  });
+  assert.equal(settings.ai_filter_active_preset_id, 'p-a');
+  assert.equal(settings.ai_filter_prompt_presets[0].folderName, '预设A');
+  assert.equal(settings.ai_filter_prompt_presets[1].folderName, '预设B');
+  assert.deepEqual(settings.ai_filter_skip_passed_preset_ids, ['p-a']);
+  assert.deepEqual(settings.ai_filter_skip_rejected_preset_ids, ['p-a', 'p-b']);
+});
+
+test('resolveRecordJumpUrl and extractTweetIdFromText synthesize X status links and ignore tg IDs', () => {
+  assert.equal(extractTweetIdFromText('1897421583019241472_1.jpg'), '1897421583019241472');
+  assert.equal(extractTweetIdFromText('tg:1897421583019241472'), '');
+  assert.equal(
+    resolveRecordJumpUrl({ platformId: 'x:1897421583019241472_2', filename: 'img.png' }),
+    'https://x.com/i/web/status/1897421583019241472',
+  );
+  assert.equal(
+    resolveRecordJumpUrl({ tweetId: '1897421583019241472', author: '@artist_test' }),
+    'https://x.com/artist_test/status/1897421583019241472',
+  );
+  assert.equal(
+    resolveRecordJumpUrl({ url: 'https://t.me/channel/123', platformId: 'tg:123' }),
+    'https://t.me/channel/123',
+  );
+});
+
 

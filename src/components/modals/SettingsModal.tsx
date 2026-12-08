@@ -888,22 +888,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div
       id="settings-modal"
-      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 backdrop-blur-xs"
+      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="ui-pop w-full max-w-3xl h-[min(680px,88vh)] flex flex-col rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] shadow-2xl overflow-hidden">
+      <div className="ui-pop w-full max-w-3xl h-[min(680px,88vh)] flex flex-col rounded-2xl border border-slate-200 dark:border-[#242936] bg-white dark:bg-[#13161C] shadow-2xl overflow-hidden">
         {/* Clean Header + Underline Tab Bar */}
-        <div className="px-6 pt-5 border-b border-stone-200/80 dark:border-stone-800 shrink-0">
+        <div className="px-6 pt-5 border-b border-slate-200/80 dark:border-[#242936] shrink-0">
           <div className="flex items-center justify-between gap-4 pb-4">
-            <h3 className="text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+            <h3 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               Token 与代理设置
             </h3>
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#1B1F27] transition-colors cursor-pointer"
               aria-label="关闭设置"
             >
               <X className="w-4 h-4" />
@@ -927,8 +927,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={() => setActiveTab(tab.id)}
                   className={`pb-3 text-[13px] font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                     active
-                      ? 'border-[#C96442] dark:border-[#D97757] text-[#C96442] dark:text-[#D97757]'
-                      : 'border-transparent text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
+                      ? 'border-blue-600 dark:border-blue-500 text-blue-600 dark:text-blue-400'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                   }`}
                 >
                   {tab.label}
@@ -941,14 +941,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <form onSubmit={handleSave} className="flex-1 min-h-0 flex flex-col">
           <div className="ui-scroll flex-1 overflow-y-auto px-6 py-6">
             {loading ? (
-              <div className="py-16 text-center text-sm text-stone-400">正在加载设置...</div>
+              <div className="py-16 text-center text-sm text-slate-400">正在加载设置...</div>
             ) : activeTab === 'general' ? (
               <div className="space-y-6">
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <label
                       htmlFor="cfg-auth-token"
-                      className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                      className="text-[13px] font-medium text-slate-800 dark:text-slate-200"
                     >
                       X Cookie: auth_token
                     </label>
@@ -958,7 +958,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       disabled={syncingToken}
                       onClick={() => void syncTokenFromExtension(false)}
                       title="从当前 Chrome 中已登录的 X 页面立即同步最新 auth_token"
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-[#C96442] dark:text-[#D97757] hover:bg-[#C96442]/10 dark:hover:bg-[#D97757]/15 disabled:opacity-50 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-600/10 dark:hover:bg-blue-500/15 disabled:opacity-50 transition-colors cursor-pointer"
                     >
                       <RefreshCw className={`w-3 h-3 ${syncingToken ? 'animate-spin' : ''}`} />
                       <span>{syncingToken ? '同步中...' : '从 X 同步'}</span>
@@ -971,12 +971,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={authToken}
                       onChange={(e) => setAuthToken(e.target.value)}
                       placeholder="填入 auth_token"
-                      className="w-full h-10 pr-10 pl-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] font-mono text-[13px] text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15"
+                      className="w-full h-10 pr-10 pl-3.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0F1116] font-mono text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-600/15"
                     />
                     <button
                       type="button"
                       onClick={() => setShowToken((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                       title={showToken ? '隐藏' : '显示'}
                     >
                       {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -984,23 +984,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="border-t border-stone-100 dark:border-stone-800 pt-6 space-y-3">
+                <div className="border-t border-slate-100 dark:border-[#242936] pt-6 space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <label
                       htmlFor="cfg-proxy"
-                      className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                      className="text-[13px] font-medium text-slate-800 dark:text-slate-200"
                     >
                       网络代理地址
                     </label>
 
-                    <div className="inline-flex items-center p-0.5 rounded-lg bg-stone-100 dark:bg-stone-800 border border-stone-200/80 dark:border-stone-700">
+                    <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1B1F27] border border-slate-200/80 dark:border-[#2A303E]">
                       <button
                         type="button"
                         onClick={() => setProxyMode('auto')}
                         className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                           proxyMode === 'auto'
-                            ? 'bg-white dark:bg-[#1C1B19] text-[#C96442] dark:text-[#D97757] shadow-xs'
-                            : 'text-stone-500 dark:text-stone-400 hover:text-stone-800'
+                            ? 'bg-white dark:bg-[#13161C] text-blue-600 dark:text-blue-400 shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                         }`}
                       >
                         自动系统
@@ -1010,8 +1010,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => setProxyMode('manual')}
                         className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                           proxyMode === 'manual'
-                            ? 'bg-white dark:bg-[#1C1B19] text-[#C96442] dark:text-[#D97757] shadow-xs'
-                            : 'text-stone-500 dark:text-stone-400 hover:text-stone-800'
+                            ? 'bg-white dark:bg-[#13161C] text-blue-600 dark:text-blue-400 shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                         }`}
                       >
                         手动
@@ -1029,14 +1029,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         setProxyMode('manual');
                       }}
                       placeholder="http://127.0.0.1:7890"
-                      className="flex-1 min-w-0 h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] font-mono text-[13px] text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15"
+                      className="flex-1 min-w-0 h-10 px-3.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0F1116] font-mono text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-600/15"
                     />
                     <button
                       type="button"
                       onClick={handleProbeProxy}
-                      className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer shrink-0 transition-colors"
+                      className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] hover:bg-slate-50 dark:hover:bg-[#1B1F27] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 transition-colors"
                     >
-                      <RefreshCw className="w-3.5 h-3.5 text-stone-500" />
+                      <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
                       <span>探测系统代理</span>
                     </button>
                   </div>
@@ -1049,7 +1049,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="cfg-grok-model"
-                      className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                      className="text-[13px] font-medium text-slate-800 dark:text-slate-200"
                     >
                       当前调用模型
                     </label>
@@ -1058,7 +1058,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className={`text-xs ${
                           activeKeyReady && activeBaseReady
                             ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-[#C96442] dark:text-[#D97757]'
+                            : 'text-amber-600 dark:text-amber-400'
                         }`}
                       >
                         {activeBoundInfo.group.name || 'API 组'} · {activeBoundInfo.key.name || 'Key'}
@@ -1091,21 +1091,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }
                       className={`inline-flex items-center gap-2 h-10 px-3.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         grokUseProxy
-                          ? 'border-[#C96442] dark:border-[#D97757] bg-[#C96442]/10 dark:bg-[#D97757]/15 text-[#B55535] dark:text-[#F0A88D]'
-                          : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-stone-600 dark:text-stone-300 hover:border-stone-300 dark:hover:border-stone-600 hover:bg-stone-50 dark:hover:bg-stone-800/60'
+                          ? 'border-blue-600 dark:border-blue-500 bg-blue-600/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0F1116] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-[#1B1F27]'
                       }`}
                     >
                       <Globe
                         className={`w-3.5 h-3.5 shrink-0 ${
-                          grokUseProxy ? 'text-[#C96442] dark:text-[#D97757]' : 'text-stone-400 dark:text-stone-500'
+                          grokUseProxy ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'
                         }`}
                       />
                       <span>API 请求走代理</span>
                       <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
                           grokUseProxy
-                            ? 'bg-[#C96442] dark:bg-[#D97757]'
-                            : 'bg-stone-300 dark:bg-stone-600'
+                            ? 'bg-blue-600 dark:bg-blue-400'
+                            : 'bg-slate-300 dark:bg-slate-600'
                         }`}
                         aria-hidden="true"
                       />
@@ -1113,14 +1113,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   {/* Dedicated AI Vision Model Selector (Optional) */}
-                  <div className="pt-3 space-y-2 border-t border-stone-100 dark:border-stone-800/80">
+                  <div className="pt-3 space-y-2 border-t border-slate-100 dark:border-[#242936]">
                     <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor="cfg-ai-vision-model"
-                        className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                        className="text-[13px] font-medium text-slate-800 dark:text-slate-200"
                       >
                         识图专用模型
-                        <span className="ml-1.5 text-xs font-normal text-stone-500 dark:text-stone-400">
+                        <span className="ml-1.5 text-xs font-normal text-slate-500 dark:text-slate-400">
                           （可选 · 留空默认复用主模型 {grokModel ? `「${grokModel}」` : ''}）
                         </span>
                       </label>
@@ -1130,7 +1130,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             className={`text-xs ${
                               visionKeyReady && visionBaseReady
                                 ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-[#C96442] dark:text-[#D97757]'
+                                : 'text-amber-600 dark:text-amber-400'
                             }`}
                           >
                             {visionBoundInfo.group.name || 'API 组'} · {visionBoundInfo.key.name || 'Key'}
@@ -1165,7 +1165,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           id="btn-clear-ai-vision-model"
                           type="button"
                           onClick={() => setAiVisionModel('')}
-                          className="inline-flex items-center gap-1 h-10 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-xs font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800/60 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                          className="inline-flex items-center gap-1 h-10 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0F1116] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1B1F27] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>复用主模型</span>
@@ -1201,7 +1201,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             aria-expanded={showExtraModelParams}
                             title={`当前模型可调参数：${visibleExtraKeys.join(' / ')}`}
                             onClick={() => setShowExtraModelParams((v) => !v)}
-                            className="inline-flex items-center gap-1.5 min-w-0 text-xs font-medium text-stone-700 dark:text-stone-300 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer text-left"
+                            className="inline-flex items-center gap-1.5 min-w-0 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer text-left"
                           >
                             {showExtraModelParams ? (
                               <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -1212,7 +1212,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               模型参数调节（{activeProfile.familyLabel} · 当前可调 {visibleExtraKeys.length} 项）
                             </span>
                               {customizedExtraCount > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-[#C96442]/12 dark:bg-[#D97757]/18 text-[11px] font-mono text-[#C96442] dark:text-[#D97757] shrink-0">
+                                <span className="px-1.5 py-0.5 rounded bg-blue-600/12 dark:bg-blue-500/18 text-[11px] font-mono text-blue-600 dark:text-blue-400 shrink-0">
                                   已调 {customizedExtraCount} 项
                                 </span>
                               )}
@@ -1223,7 +1223,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 id="cfg-reset-model-params"
                                 type="button"
                                 onClick={() => setModelParams({ ...DEFAULT_AI_MODEL_PARAMS })}
-                                className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer shrink-0 whitespace-nowrap"
+                                className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer shrink-0 whitespace-nowrap"
                               >
                                 <RotateCcw className="w-3 h-3" />
                                 <span>恢复全部默认</span>
@@ -1232,7 +1232,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
 
                           {showExtraModelParams && (
-                            <div className="mt-3 rounded-xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#181715] p-3.5">
+                            <div className="mt-3 rounded-xl border border-slate-200/80 dark:border-[#242936] bg-white dark:bg-[#0F1116] p-3.5">
                               <ModelParamsEditorFields
                                 idPrefix="cfg"
                                 model={grokModel}
@@ -1251,20 +1251,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {/* API Endpoint Groups */}
-                <div className="border-t border-stone-100 dark:border-stone-800 pt-6 space-y-4">
+                <div className="border-t border-slate-100 dark:border-[#242936] pt-6 space-y-4">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-baseline gap-3 min-w-0">
-                      <span className="text-[13px] font-semibold text-stone-900 dark:text-stone-100">
+                      <span className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">
                         API 地址分组
                       </span>
-                      <span className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
+                      <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                         {apiGroups.length} 组 · {totalKeysCount} Key · {allBoundModels.length} 模型
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={handleAddApiGroup}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-medium cursor-pointer shrink-0 transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-400 text-white text-xs font-medium cursor-pointer shrink-0 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>添加 API 组</span>
@@ -1280,7 +1280,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       return (
                         <div
                           key={group.id}
-                          className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] overflow-hidden"
+                          className="rounded-xl border border-slate-200 dark:border-[#242936] bg-white dark:bg-[#13161C] overflow-hidden"
                         >
                           {/* Group Header Row */}
                           <div
@@ -1293,13 +1293,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 toggleGroupExpanded(group.id);
                               }
                             }}
-                            className="px-4 py-3 flex items-center justify-between gap-3 bg-stone-50/70 dark:bg-stone-900/50 hover:bg-stone-100/70 dark:hover:bg-stone-800/60 transition-colors cursor-pointer select-none"
+                            className="px-4 py-3 flex items-center justify-between gap-3 bg-slate-50/75 dark:bg-[#0F1116] hover:bg-slate-100/75 dark:hover:bg-[#1B1F27] transition-colors cursor-pointer select-none"
                           >
                             <div className="flex items-center gap-2 min-w-0 flex-1">
                               {isGroupExpanded ? (
-                                <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
+                                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
                               ) : (
-                                <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
+                                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                               )}
                               <input
                                 type="text"
@@ -1311,12 +1311,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 }
                                 placeholder={`API 组 ${gIdx + 1}`}
                                 aria-label={`API 组 ${gIdx + 1} 名称`}
-                                className="w-28 sm:w-32 px-1.5 py-0.5 rounded border border-transparent hover:border-stone-300 dark:hover:border-stone-700 focus:border-[#C96442] dark:focus:border-[#D97757] bg-transparent font-semibold text-[13px] text-stone-900 dark:text-stone-100 focus:outline-none cursor-text"
+                                className="w-28 sm:w-32 px-1.5 py-0.5 rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 dark:focus:border-blue-500 bg-transparent font-semibold text-[13px] text-slate-900 dark:text-slate-100 focus:outline-none cursor-text"
                               />
-                              <span className="hidden sm:inline font-mono text-xs text-stone-400 dark:text-stone-500 truncate max-w-[200px]">
+                              <span className="hidden sm:inline font-mono text-xs text-slate-400 dark:text-slate-500 truncate max-w-[200px]">
                                 {group.api_base.trim() || '未填 Base URL'}
                               </span>
-                              <span className="text-xs text-stone-400 dark:text-stone-500 tabular-nums shrink-0">
+                              <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                                 · {group.keys.length} Key · {groupBoundCount} 模型
                               </span>
                             </div>
@@ -1328,9 +1328,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   e.stopPropagation();
                                   handleAddKeyToGroup(group.id);
                                 }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757] text-stone-700 dark:text-stone-200 text-xs font-medium cursor-pointer transition-colors"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer transition-colors"
                               >
-                                <Plus className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
+                                <Plus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                                 <span>添加 Key</span>
                               </button>
                               <button
@@ -1343,8 +1343,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 aria-label={`删除 ${group.name || `API 组 ${gIdx + 1}`}`}
                                 className={`p-1.5 rounded-md ${
                                   canDeleteGroup
-                                    ? 'text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
-                                    : 'text-stone-300 dark:text-stone-700 opacity-50 cursor-not-allowed'
+                                    ? 'text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
+                                    : 'text-slate-300 dark:text-slate-700 opacity-50 cursor-not-allowed'
                                 }`}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1354,9 +1354,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                           {/* Group Body: Base URL + Flat Hairline-Divided Key List (NO nested Key boxes!) */}
                           {isGroupExpanded && (
-                            <div className="border-t border-stone-100 dark:border-stone-800">
-                              <div className="px-4 py-3.5 border-b border-stone-100 dark:border-stone-800">
-                                <label className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5">
+                            <div className="border-t border-slate-100 dark:border-[#242936]">
+                              <div className="px-4 py-3.5 border-b border-slate-100 dark:border-[#242936]">
+                                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                                   Base URL
                                 </label>
                                 <input
@@ -1366,11 +1366,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     handleUpdateApiGroup(group.id, (prev) => ({ ...prev, api_base: e.target.value }))
                                   }
                                   placeholder="https://api.example.com/v1"
-                                  className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] font-mono text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                                  className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0F1116] font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
                                 />
                               </div>
 
-                              <div className="divide-y divide-stone-100 dark:divide-stone-800/80">
+                              <div className="divide-y divide-slate-100 dark:divide-[#242936]">
                                 {group.keys.map((slot, kIdx) => {
                                   const isKeyExpanded = Boolean(expandedKeyIds[slot.id]);
                                   const canDeleteKey = group.keys.length > 1;
@@ -1394,13 +1394,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                             toggleKeyExpanded(slot.id);
                                           }
                                         }}
-                                        className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-stone-50/70 dark:hover:bg-stone-800/35 transition-colors cursor-pointer select-none"
+                                        className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/75 dark:hover:bg-[#1B1F27]/60 transition-colors cursor-pointer select-none"
                                       >
                                         <div className="flex items-center gap-2 min-w-0 flex-1">
                                           {isKeyExpanded ? (
-                                            <ChevronDown className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                                            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                           ) : (
-                                            <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                           )}
                                           <input
                                             type="text"
@@ -1415,7 +1415,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                             }
                                             placeholder={`Key ${kIdx + 1}`}
                                             aria-label={`${group.name} Key ${kIdx + 1} 名称`}
-                                            className="w-24 sm:w-28 px-1.5 py-0.5 rounded border border-transparent hover:border-stone-300 dark:hover:border-stone-700 focus:border-[#C96442] dark:focus:border-[#D97757] bg-transparent font-medium text-[13px] text-stone-900 dark:text-stone-100 focus:outline-none cursor-text"
+                                            className="w-24 sm:w-28 px-1.5 py-0.5 rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 dark:focus:border-blue-500 bg-transparent font-medium text-[13px] text-slate-900 dark:text-slate-100 focus:outline-none cursor-text"
                                           />
                                           <span
                                             className={`text-xs font-mono tabular-nums truncate ${
@@ -1423,12 +1423,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                 ? 'text-rose-600 dark:text-rose-400'
                                                 : slot.has_api_key || slot.api_key_input.trim()
                                                   ? 'text-emerald-700 dark:text-emerald-400'
-                                                  : 'text-stone-400 dark:text-stone-500'
+                                                  : 'text-slate-400 dark:text-slate-500'
                                             }`}
                                           >
                                             {keyStatusLabel}
                                           </span>
-                                          <span className="text-xs text-stone-400 dark:text-stone-500 tabular-nums shrink-0">
+                                          <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                                             · 已绑 {slot.bound_models.length}
                                           </span>
                                         </div>
@@ -1459,8 +1459,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                             aria-label={`删除 ${slot.name || `Key ${kIdx + 1}`}`}
                                             className={`p-1.5 rounded-md ${
                                               canDeleteKey
-                                                ? 'text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
-                                                : 'text-stone-300 dark:text-stone-700 opacity-50 cursor-not-allowed'
+                                                ? 'text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
+                                                : 'text-slate-300 dark:text-slate-700 opacity-50 cursor-not-allowed'
                                             }`}
                                           >
                                             <Trash2 className="w-3.5 h-3.5" />
@@ -1469,10 +1469,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       </div>
 
                                       {isKeyExpanded && (
-                                        <div className="pl-10 pr-4 pb-3.5 pt-1.5 space-y-2.5 bg-stone-50/50 dark:bg-stone-950/30">
+                                        <div className="pl-10 pr-4 pb-3.5 pt-1.5 space-y-2.5 bg-slate-50/60 dark:bg-[#0B0D11]/60">
                                           <div>
                                             <div className="flex items-center justify-between gap-2 mb-1">
-                                              <label className="text-xs font-medium text-stone-600 dark:text-stone-300">
+                                              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                                                 API Key
                                               </label>
                                               {slot.has_api_key && !slot.clear_api_key && (
@@ -1510,7 +1510,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                       ? `已保存 (${slot.api_key_masked})，留空不变`
                                                       : '请输入 API Key'
                                                 }
-                                                className="w-full h-9 pr-9 pl-3 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] font-mono text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                                                className="w-full h-9 pr-9 pl-3 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0F1116] font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
                                               />
                                               <button
                                                 type="button"
@@ -1520,7 +1520,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                     show_key: !prev.show_key,
                                                   }))
                                                 }
-                                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                                                 title={slot.show_key ? '隐藏' : '显示'}
                                               >
                                                 {slot.show_key ? (
@@ -1537,7 +1537,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                               {slot.bound_models.map((m) => (
                                                 <span
                                                   key={m}
-                                                  className="inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] font-mono text-xs text-stone-700 dark:text-stone-200"
+                                                  className="inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-md border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] font-mono text-xs text-slate-700 dark:text-slate-200"
                                                 >
                                                   <VendorIcon vendor={detectModelVendor(m)} className="w-3.5 h-3.5 shrink-0" />
                                                   <span>{m}</span>
@@ -1545,7 +1545,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                     type="button"
                                                     onClick={() => handleToggleModelBinding(slot.id, m)}
                                                     aria-label={`解除绑定 ${m}`}
-                                                    className="p-0.5 rounded text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                                                    className="p-0.5 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
                                                   >
                                                     <X className="w-3 h-3" />
                                                   </button>
@@ -1574,12 +1574,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex items-center gap-2.5">
                     <label
                       htmlFor="cfg-grok-system-prompt"
-                      className="text-[13px] font-medium text-stone-800 dark:text-stone-200"
+                      className="text-[13px] font-medium text-slate-800 dark:text-slate-200"
                     >
                       翻译系统提示词
                     </label>
                     {isPromptCustomized && (
-                      <span className="text-xs text-[#C96442] dark:text-[#D97757]">· 已自定义</span>
+                      <span className="text-xs text-blue-600 dark:text-blue-400">· 已自定义</span>
                     )}
                   </div>
 
@@ -1587,9 +1587,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setGrokSystemPrompt(defaultSystemPrompt)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer shrink-0 transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] hover:bg-slate-50 dark:hover:bg-[#1B1F27] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 transition-colors"
                     >
-                      <RotateCcw className="w-3.5 h-3.5 text-stone-500" />
+                      <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
                       <span>恢复默认</span>
                     </button>
                   )}
@@ -1600,19 +1600,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={grokSystemPrompt}
                   onChange={(e) => setGrokSystemPrompt(e.target.value)}
                   placeholder="输入翻译系统提示词"
-                  className="ui-scroll flex-1 min-h-[340px] w-full p-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50/50 dark:bg-[#161513] font-mono text-xs leading-relaxed text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15 resize-none"
+                  className="ui-scroll flex-1 min-h-[340px] w-full p-3.5 rounded-xl border border-slate-200 dark:border-[#2A303E] bg-slate-50/50 dark:bg-[#0F1116] font-mono text-xs leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-600/15 resize-none"
                 />
               </div>
             ) : (
               /* Backup & Migration Tab */
               <div className="space-y-6">
-                <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50/60 dark:bg-[#161513]/70 p-4 space-y-3">
+                <div className="rounded-xl border border-slate-200 dark:border-[#242936] bg-slate-50/60 dark:bg-[#0F1116] p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h4 className="text-[13px] font-semibold text-stone-900 dark:text-stone-100">
+                      <h4 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">
                         导出配置与词库备份
                       </h4>
-                      <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         打包当前代理/模型设置、内置四语词库分组与词条、以及自定义翻译记忆，用于换机迁移或版本备份。
                       </p>
                     </div>
@@ -1621,31 +1621,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       disabled={exportingBackup}
                       onClick={handleExportBackup}
-                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-400 text-white text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>{exportingBackup ? '正在导出...' : '导出 JSON 备份'}</span>
                     </button>
                   </div>
 
-                  <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs text-stone-700 dark:text-stone-300">
+                  <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs text-slate-700 dark:text-slate-300">
                     <input
                       type="checkbox"
                       checked={backupIncludeSecrets}
                       onChange={(e) => setBackupIncludeSecrets(e.target.checked)}
-                      className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
+                      className="rounded border-slate-300 dark:border-slate-600 accent-blue-600 dark:accent-blue-500"
                     />
                     <span>包含 X auth_token 与各模型 API Key（明文凭据，仅用于可信设备迁移）</span>
                   </label>
                 </div>
 
-                <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#1C1B19] p-4 space-y-4">
+                <div className="rounded-xl border border-slate-200 dark:border-[#242936] bg-white dark:bg-[#13161C] p-4 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h4 className="text-[13px] font-semibold text-stone-900 dark:text-stone-100">
+                      <h4 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">
                         从备份文件恢复
                       </h4>
-                      <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         导入脱敏备份时将自动保留本机已保存的 auth_token 与 API Key，不会被空值覆盖。
                       </p>
                     </div>
@@ -1659,50 +1659,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => backupFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer shrink-0 transition-colors"
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] hover:bg-slate-50 dark:hover:bg-[#1B1F27] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 transition-colors"
                     >
-                      <Upload className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
+                      <Upload className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                       <span>选择备份文件 (.json)</span>
                     </button>
                   </div>
 
                   {importDraft && (
-                    <div className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-[#161513] p-3.5 space-y-3 text-xs">
+                    <div className="rounded-lg border border-slate-200 dark:border-[#242936] bg-slate-50/75 dark:bg-[#0F1116] p-3.5 space-y-3 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono font-medium text-stone-800 dark:text-stone-200 truncate">
+                        <span className="font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
                           {importDraft.fileName}
                         </span>
-                        <span className="text-stone-500 dark:text-stone-400">
+                        <span className="text-slate-500 dark:text-slate-400">
                           导出时间: {importDraft.exportedAt} ·{' '}
                           {importDraft.includeSecrets ? '含敏感凭据' : '已脱敏'}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-stone-600 dark:text-stone-300">
-                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#1C1B19] border border-stone-200/80 dark:border-stone-800">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#13161C] border border-slate-200/80 dark:border-[#242936]">
                           API 分组：{importDraft.groupsCount}
                         </div>
-                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#1C1B19] border border-stone-200/80 dark:border-stone-800">
+                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#13161C] border border-slate-200/80 dark:border-[#242936]">
                           模型列表：{importDraft.modelsCount}
                         </div>
-                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#1C1B19] border border-stone-200/80 dark:border-stone-800">
+                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#13161C] border border-slate-200/80 dark:border-[#242936]">
                           内置词库：{importDraft.builtinEntriesCount} 词 / {importDraft.builtinCategoriesCount} 类
                         </div>
-                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#1C1B19] border border-stone-200/80 dark:border-stone-800">
+                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#13161C] border border-slate-200/80 dark:border-[#242936]">
                           自定义记忆：{importDraft.customLexiconCount} 条
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                         <div className="flex flex-wrap items-center gap-4">
-                          <div className="inline-flex items-center p-0.5 rounded-md bg-stone-200/70 dark:bg-stone-800 border border-stone-200 dark:border-stone-700">
+                          <div className="inline-flex items-center p-0.5 rounded-md bg-slate-200/70 dark:bg-[#1B1F27] border border-slate-200 dark:border-[#2A303E]">
                             <button
                               type="button"
                               onClick={() => setImportMode('merge')}
                               className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition-colors ${
                                 importMode === 'merge'
-                                  ? 'bg-white dark:bg-[#1C1B19] text-[#C96442] dark:text-[#D97757] shadow-xs'
-                                  : 'text-stone-500 dark:text-stone-400'
+                                  ? 'bg-white dark:bg-[#13161C] text-blue-600 dark:text-blue-400 shadow-xs'
+                                  : 'text-slate-500 dark:text-slate-400'
                               }`}
                             >
                               增量合并
@@ -1712,30 +1712,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               onClick={() => setImportMode('overwrite')}
                               className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition-colors ${
                                 importMode === 'overwrite'
-                                  ? 'bg-white dark:bg-[#1C1B19] text-rose-600 dark:text-rose-400 shadow-xs'
-                                  : 'text-stone-500 dark:text-stone-400'
+                                  ? 'bg-white dark:bg-[#13161C] text-rose-600 dark:text-rose-400 shadow-xs'
+                                  : 'text-slate-500 dark:text-slate-400'
                               }`}
                             >
                               完全覆盖词库
                             </button>
                           </div>
 
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-stone-700 dark:text-stone-300">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-700 dark:text-slate-300">
                             <input
                               type="checkbox"
                               checked={importSettingsFlag}
                               onChange={(e) => setImportSettingsFlag(e.target.checked)}
-                              className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442]"
+                              className="rounded border-slate-300 dark:border-slate-600 accent-blue-600"
                             />
                             <span>恢复设置与密钥</span>
                           </label>
 
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-stone-700 dark:text-stone-300">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-700 dark:text-slate-300">
                             <input
                               type="checkbox"
                               checked={importLexiconFlag}
                               onChange={(e) => setImportLexiconFlag(e.target.checked)}
-                              className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442]"
+                              className="rounded border-slate-300 dark:border-slate-600 accent-blue-600"
                             />
                             <span>恢复词库数据</span>
                           </label>
@@ -1746,7 +1746,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           type="button"
                           disabled={importingBackup || (!importSettingsFlag && !importLexiconFlag)}
                           onClick={handleConfirmImportBackup}
-                          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+                          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-400 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
                         >
                           {importingBackup ? '导入中...' : '确认导入备份'}
                         </button>
@@ -1766,7 +1766,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
                   : feedback.kind === 'error'
                     ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
-                    : 'bg-stone-50 dark:bg-stone-800 border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200'
+                    : 'bg-slate-50 dark:bg-[#1B1F27] border-slate-200 dark:border-[#2A303E] text-slate-700 dark:text-slate-200'
               }`}
             >
               {feedback.kind === 'error' ? (
@@ -1778,13 +1778,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          <div className="px-6 py-4 border-t border-stone-200/80 dark:border-stone-800 bg-stone-50/50 dark:bg-[#1C1B19] flex items-center justify-between gap-3 shrink-0">
+          <div className="px-6 py-4 border-t border-slate-200/80 dark:border-[#242936] bg-slate-50/75 dark:bg-[#0F1116] flex items-center justify-between gap-3 shrink-0">
             <button
               id="btn-test-proxy"
               type="button"
               disabled={testing}
               onClick={handleTestProxy}
-              className="px-4 py-2 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer disabled:opacity-50 transition-colors"
+              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] hover:bg-slate-50 dark:hover:bg-[#1B1F27] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50 transition-colors"
             >
               {testing ? '检测中...' : '测试代理与连通性'}
             </button>
@@ -1793,7 +1793,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer transition-colors"
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] hover:bg-slate-50 dark:hover:bg-[#1B1F27] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
               >
                 {activeTab === 'backup' ? '关闭' : '取消'}
               </button>
@@ -1802,7 +1802,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   id="btn-save-settings"
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+                  className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-400 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
                 >
                   {saving ? '保存中...' : '保存设置'}
                 </button>

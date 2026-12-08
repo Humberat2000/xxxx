@@ -4,9 +4,9 @@
 @theme {
   --font-sans: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --color-clay: #C96442;
-  --color-clay-hover: #B55535;
-  --color-clay-bright: #D97757;
+  --color-clay: #2563EB;
+  --color-clay-hover: #1D4ED8;
+  --color-clay-bright: #3B82F6;
 }
 
 html {
@@ -109,9 +109,9 @@ html {
 .ui-progress-active {
   background-image: linear-gradient(
     90deg,
-    #C96442 0%,
-    #E38968 45%,
-    #C96442 90%
+    #2563EB 0%,
+    #60A5FA 45%,
+    #2563EB 90%
   );
   background-size: 200% 100%;
   animation: ui-progress-flow 1.8s linear infinite;
@@ -120,9 +120,9 @@ html {
 .dark .ui-progress-active {
   background-image: linear-gradient(
     90deg,
-    #D97757 0%,
-    #F0A88D 45%,
-    #D97757 90%
+    #3B82F6 0%,
+    #93C5FD 45%,
+    #3B82F6 90%
   );
 }
 

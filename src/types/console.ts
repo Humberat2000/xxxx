@@ -95,14 +95,24 @@ export interface HealthData {
   telegram?: TgStatus;
 }
 
+export interface AiFilterPresetCounts {
+  preset_id: string;
+  preset_name: string;
+  passed: number;
+  rejected: number;
+}
+
 export interface AiFilterCounts {
   passed: number;
   rejected: number;
+  byPreset?: Record<string, AiFilterPresetCounts>;
 }
 
 export interface AiFilterRecord {
   id: number;
   verdict: 'passed' | 'rejected';
+  preset_id?: string;
+  preset_name?: string;
   x_pair_key: string;
   x_tweet_id: string;
   author: string;
@@ -117,6 +127,8 @@ export interface AiFilterRecord {
 }
 
 export interface AiFilterLiveItem {
+  preset_id?: string;
+  preset_name?: string;
   x_pair_key: string;
   x_tweet_id: string;
   author: string;
@@ -134,6 +146,9 @@ export interface AiFilterLiveStatus {
   enabled: boolean;
   phase: 'collecting' | 'filtering' | 'done';
   model: string;
+  preset_id?: string;
+  preset_name?: string;
+  preset_folder?: string;
   batch_index: number;
   total_batches: number;
   batch_size: number;
@@ -192,10 +207,13 @@ export interface SettingsData {
   ai_filter_batch_size?: number;
   ai_filter_prompt?: string;
   ai_filter_prompt_presets?: AiFilterPromptPreset[];
+  ai_filter_active_preset_id?: string;
   default_ai_filter_prompt?: string;
   ai_filter_error_policy?: AiFilterErrorPolicy;
   ai_filter_skip_rejected?: boolean;
   ai_filter_skip_passed?: boolean;
+  ai_filter_skip_rejected_preset_ids?: string[];
+  ai_filter_skip_passed_preset_ids?: string[];
   ai_filter_max_images?: number;
   grok_temperature?: number;
   grok_top_p?: number | null;
@@ -398,9 +416,12 @@ export interface SaveOptionsState {
   aiFilterBatchSize: number;
   aiFilterPrompt: string;
   aiFilterPromptPresets: AiFilterPromptPreset[];
+  aiFilterActivePresetId: string;
   aiFilterErrorPolicy: AiFilterErrorPolicy;
   aiFilterSkipRejected: boolean;
   aiFilterSkipPassed: boolean;
+  aiFilterSkipRejectedPresetIds: string[];
+  aiFilterSkipPassedPresetIds: string[];
   aiFilterMaxImages: number;
 }
 

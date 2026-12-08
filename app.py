@@ -28,12 +28,14 @@ from py_backend.db import (
     list_custom_lexicon_entries,
     list_task_runs,
     load_history_index,
+    rename_ai_filter_preset_records,
     replace_custom_lexicon_entries,
     upsert_custom_lexicon_entry,
 )
 from py_backend.ai_vision_service import rescue_rejected_items
 from py_backend.files_service import (
     batch_delete_downloaded_files,
+    ensure_ai_filter_preset_folder,
     list_downloaded_files,
     open_folder_native,
     pick_folder_native,
@@ -470,6 +472,9 @@ async def api_save_settings(req: Request):
         config.user_settings["ai_api_groups"] = ai_api_groups
         config.user_settings["ai_api_keys"] = ai_api_keys
         config.save_user_settings(config.user_settings)
+        for p in next_ai_filter.get("ai_filter_prompt_presets") or []:
+            if isinstance(p, dict) and p.get("id") and p.get("name"):
+                rename_ai_filter_preset_records(str(p["id"]), str(p["name"]))
         clear_translate_cache()
 
         if proxy_mode == "auto":
@@ -559,9 +564,26 @@ async def api_save_ai_filter(req: Request):
         )
         config.user_settings.update(next_cfg)
         config.save_user_settings(config.user_settings)
-        return {"ok": True, "ai_filter_settings": next_cfg}
+        for p in next_cfg.get("ai_filter_prompt_presets") or []:
+            if isinstance(p, dict) and p.get("id") and p.get("name"):
+                rename_ai_filter_preset_records(str(p["id"]), str(p["name"]))
+        return {"ok": True, "ai_filter_settings": next_cfg, "ai_filter_counts": get_ai_filter_counts()}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/ai-filter/presets/ensure-folder")
+async def api_ai_filter_ensure_folder(req: Request):
+    body = await req.json()
+    if not isinstance(body, dict):
+        body = {}
+    return ensure_ai_filter_preset_folder(
+        output_dir=str(body.get("output_dir") or "./downloads"),
+        folder_name=str(body.get("folder_name") or body.get("folderName") or ""),
+        old_folder_name=str(body.get("old_folder_name") or body.get("oldFolderName") or ""),
+        preset_id=str(body.get("preset_id") or body.get("presetId") or ""),
+        preset_name=str(body.get("preset_name") or body.get("presetName") or ""),
+    )
 
 
 @app.get("/api/system-proxy")
@@ -899,17 +921,25 @@ async def api_history_open():
 
 
 @app.get("/api/ai-filter/records")
-async def api_ai_filter_records(verdict: str = Query("all"), q: str = Query("")):
-    data = list_ai_filter_records(verdict, q)
+async def api_ai_filter_records(
+    verdict: str = Query("all"),
+    q: str = Query(""),
+    preset_id: str = Query(""),
+):
+    data = list_ai_filter_records(verdict, q, preset_id)
     return {"ok": True, **data}
 
 
 @app.post("/api/ai-filter/records/delete")
 async def api_ai_filter_records_delete(req: Request):
     body = await req.json()
+    raw_pid = body.get("preset_id") if isinstance(body, dict) else None
+    if not raw_pid and isinstance(body, dict):
+        raw_pid = body.get("presetId")
     res = delete_ai_filter_records(
         record_id=body.get("id") if isinstance(body.get("id"), int) else None,
         verdict=body.get("verdict") if isinstance(body.get("verdict"), str) else None,
+        preset_id=raw_pid if isinstance(raw_pid, str) else None,
         clear_all=bool(body.get("clearAll")),
     )
     return {"ok": True, **res}

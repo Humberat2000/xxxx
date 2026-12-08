@@ -1,18 +1,25 @@
-import React, { useEffect, useState } from 'react';
-import { ChevronDown, Plus, RotateCcw, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, FolderOpen, Pencil, Plus, RotateCcw, Save, X } from 'lucide-react';
 import {
+  calculatePromptDiffRatio,
   DEFAULT_AI_FILTER_PROMPT,
   DEFAULT_AI_FILTER_PROMPT_PRESETS,
+  LEGACY_ARCHIVE_PRESET_ID,
+  LEGACY_ARCHIVE_PRESET_NAME,
   normalizeAiFilterBatchSize,
   normalizeAiFilterMaxImages,
+  sanitizePresetFolderName,
 } from '../../ai_model_params';
 import type {
+  AiFilterCounts,
   AiFilterErrorPolicy,
   AiFilterPromptPreset,
   SaveOptionsState,
 } from '../types/console';
 import { CollapsibleBody } from './CollapsibleBody';
 import { SelectField } from './SelectField';
+
+export type PromptEditCommitMode = 'auto' | 'update' | 'create';
 
 interface AiVisionFilterPanelProps {
   saveOpts: SaveOptionsState;
@@ -21,11 +28,22 @@ interface AiVisionFilterPanelProps {
   aiVisionModel?: string;
   aiRejectedCount?: number;
   aiPassedCount?: number;
-  onOpenAiFilterHistory?: (tab: 'rejected' | 'passed') => void;
-  collapsed: boolean;
-  onToggleCollapse: () => void;
-  onSetCollapsed: (collapsed: boolean) => void;
-  dragHandle?: React.ReactNode;
+  aiFilterCounts?: AiFilterCounts;
+  promptCommitMode?: PromptEditCommitMode;
+  onChangePromptCommitMode?: (mode: PromptEditCommitMode) => void;
+  onEnsurePresetFolder?: (opts: {
+    folderName: string;
+    oldFolderName?: string;
+    presetId?: string;
+    presetName?: string;
+  }) => Promise<void> | void;
+  onOpenAiFilterHistory?: (tab: 'rejected' | 'passed', presetId?: string) => void;
+}
+
+function joinPreviewSubdir(baseDir: string, folderName: string): string {
+  const cleanBase = String(baseDir || './downloads').trim().replace(/[\\/]+$/, '');
+  const sep = cleanBase.includes('\\') && !cleanBase.includes('/') ? '\\' : '/';
+  return `${cleanBase}${sep}${folderName}`;
 }
 
 export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
@@ -35,11 +53,11 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   aiVisionModel = '',
   aiRejectedCount = 0,
   aiPassedCount = 0,
+  aiFilterCounts,
+  promptCommitMode = 'auto',
+  onChangePromptCommitMode,
+  onEnsurePresetFolder,
   onOpenAiFilterHistory,
-  collapsed,
-  onToggleCollapse,
-  onSetCollapsed,
-  dragHandle,
 }) => {
   const [batchSizeDraft, setBatchSizeDraft] = useState(() => String(saveOpts.aiFilterBatchSize));
   const [maxImagesDraft, setMaxImagesDraft] = useState(() => String(saveOpts.aiFilterMaxImages));
@@ -49,6 +67,11 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   const [presetNameDraft, setPresetNameDraft] = useState('');
   const [presetPromptDraft, setPresetPromptDraft] = useState('');
   const [presetError, setPresetError] = useState('');
+  const [renamingPreset, setRenamingPreset] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [newVariantNameDraft, setNewVariantNameDraft] = useState('');
+  const [crossPresetOpen, setCrossPresetOpen] = useState(false);
+  const [presetStatusHint, setPresetStatusHint] = useState('');
 
   useEffect(() => {
     if (!editingBatchSize) {
@@ -66,16 +89,150 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
     ? saveOpts.aiFilterPromptPresets
     : DEFAULT_AI_FILTER_PROMPT_PRESETS;
 
-  const activePreset = presets.find(
-    (p) => p.prompt.trim() === (saveOpts.aiFilterPrompt || '').trim(),
-  );
+  const activePreset = useMemo(() => {
+    if (presets.length === 0) return null;
+    return (
+      presets.find((p) => p.id === saveOpts.aiFilterActivePresetId) ||
+      presets.find((p) => p.prompt.trim() === (saveOpts.aiFilterPrompt || '').trim()) ||
+      presets[0]
+    );
+  }, [presets, saveOpts.aiFilterActivePresetId, saveOpts.aiFilterPrompt]);
+
+  const activePresetId = activePreset?.id || '';
+  const byPreset = aiFilterCounts?.byPreset || {};
+  const activePresetCounts = activePresetId ? byPreset[activePresetId] : undefined;
+  const activePassedCount = activePresetCounts?.passed ?? 0;
+  const activeRejectedCount = activePresetCounts?.rejected ?? 0;
+
   const effectiveVisionModel = (aiVisionModel || activeModel || '').trim();
+
+  const currentPromptTrimmed = (saveOpts.aiFilterPrompt || '').replace(/\r\n/g, '\n').trim();
+  const hasUnsavedPromptDiff = Boolean(
+    activePreset && currentPromptTrimmed && currentPromptTrimmed !== activePreset.prompt.trim(),
+  );
+
+  const promptDiff = useMemo(() => {
+    if (!activePreset || !hasUnsavedPromptDiff) return null;
+    return calculatePromptDiffRatio(activePreset.prompt, currentPromptTrimmed);
+  }, [activePreset, hasUnsavedPromptDiff, currentPromptTrimmed]);
+
+  const effectiveEditAction: 'update' | 'create' =
+    promptCommitMode === 'auto'
+      ? (promptDiff?.suggestedAction ?? 'update')
+      : promptCommitMode;
+
+  useEffect(() => {
+    setRenamingPreset(false);
+    setNewVariantNameDraft('');
+  }, [activePresetId]);
+
+  const otherPresetEntries = useMemo(() => {
+    const rows: Array<{ id: string; name: string; passed: number; rejected: number; isLegacy?: boolean }> = [];
+    const seen = new Set<string>();
+    for (const p of presets) {
+      if (p.id === activePresetId) continue;
+      seen.add(p.id);
+      const cnt = byPreset[p.id];
+      rows.push({
+        id: p.id,
+        name: p.name,
+        passed: cnt?.passed ?? 0,
+        rejected: cnt?.rejected ?? 0,
+      });
+    }
+    const legacyCnt = byPreset[LEGACY_ARCHIVE_PRESET_ID];
+    if (
+      !seen.has(LEGACY_ARCHIVE_PRESET_ID) &&
+      activePresetId !== LEGACY_ARCHIVE_PRESET_ID &&
+      legacyCnt &&
+      legacyCnt.passed + legacyCnt.rejected > 0
+    ) {
+      rows.push({
+        id: LEGACY_ARCHIVE_PRESET_ID,
+        name: legacyCnt.preset_name || LEGACY_ARCHIVE_PRESET_NAME,
+        passed: legacyCnt.passed,
+        rejected: legacyCnt.rejected,
+        isLegacy: true,
+      });
+    }
+    return rows;
+  }, [presets, activePresetId, byPreset]);
+
+  const passedSet = useMemo(
+    () => new Set(saveOpts.aiFilterSkipPassedPresetIds || []),
+    [saveOpts.aiFilterSkipPassedPresetIds],
+  );
+  const rejectedSet = useMemo(
+    () => new Set(saveOpts.aiFilterSkipRejectedPresetIds || []),
+    [saveOpts.aiFilterSkipRejectedPresetIds],
+  );
+
+  const extraSelectedCount = useMemo(() => {
+    let count = 0;
+    for (const row of otherPresetEntries) {
+      if (passedSet.has(row.id) || rejectedSet.has(row.id)) count += 1;
+    }
+    return count;
+  }, [otherPresetEntries, passedSet, rejectedSet]);
+
+  const applyDedupIdsUpdate = (nextPassedIds: string[], nextRejectedIds: string[]) => {
+    const cleanPassed = Array.from(new Set(nextPassedIds));
+    const cleanRejected = Array.from(new Set(nextRejectedIds));
+    const nextPresets = activePreset
+      ? presets.map((p) =>
+          p.id === activePreset.id
+            ? {
+                ...p,
+                skipPassedPresetIds: cleanPassed,
+                skipRejectedPresetIds: cleanRejected,
+              }
+            : p,
+        )
+      : presets;
+    onUpdateSaveOpts({
+      aiFilterPromptPresets: nextPresets,
+      aiFilterSkipPassedPresetIds: cleanPassed,
+      aiFilterSkipRejectedPresetIds: cleanRejected,
+      aiFilterSkipPassed: cleanPassed.length > 0,
+      aiFilterSkipRejected: cleanRejected.length > 0,
+    });
+  };
+
+  const togglePresetPassedId = (targetId: string, checked: boolean) => {
+    const next = checked
+      ? [...(saveOpts.aiFilterSkipPassedPresetIds || []), targetId]
+      : (saveOpts.aiFilterSkipPassedPresetIds || []).filter((id) => id !== targetId);
+    applyDedupIdsUpdate(next, saveOpts.aiFilterSkipRejectedPresetIds || []);
+  };
+
+  const togglePresetRejectedId = (targetId: string, checked: boolean) => {
+    const next = checked
+      ? [...(saveOpts.aiFilterSkipRejectedPresetIds || []), targetId]
+      : (saveOpts.aiFilterSkipRejectedPresetIds || []).filter((id) => id !== targetId);
+    applyDedupIdsUpdate(saveOpts.aiFilterSkipPassedPresetIds || [], next);
+  };
 
   const handleToggleEnabled = (nextEnabled: boolean) => {
     onUpdateSaveOpts({ aiFilterEnabled: nextEnabled });
-    if (nextEnabled && collapsed) {
-      onSetCollapsed(false);
-    }
+  };
+
+  const handleSelectPreset = (preset: AiFilterPromptPreset) => {
+    onChangePromptCommitMode?.('auto');
+    setPresetStatusHint('');
+    const nextPassed = Array.isArray(preset.skipPassedPresetIds)
+      ? preset.skipPassedPresetIds
+      : [preset.id];
+    const nextRejected = Array.isArray(preset.skipRejectedPresetIds)
+      ? preset.skipRejectedPresetIds
+      : [preset.id];
+    onUpdateSaveOpts({
+      aiFilterActivePresetId: preset.id,
+      aiFilterPrompt: preset.prompt,
+      aiFilterSkipPassedPresetIds: nextPassed,
+      aiFilterSkipRejectedPresetIds: nextRejected,
+      aiFilterSkipPassed: nextPassed.length > 0,
+      aiFilterSkipRejected: nextRejected.length > 0,
+    });
   };
 
   const openAddPreset = () => {
@@ -86,112 +243,187 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
     setAddingPreset(true);
   };
 
+  const createPresetAndFolder = (rawName: string, cleanPrompt: string) => {
+    const newId = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const fallbackTitle =
+      cleanPrompt.replace(/\s+/g, ' ').slice(0, 12) + (cleanPrompt.length > 12 ? '…' : '');
+    const cleanName = rawName.trim().slice(0, 40) || fallbackTitle || `预设 ${presets.length + 1}`;
+    const existingFolders = presets.map((p) => p.folderName || p.name);
+    const folderName = sanitizePresetFolderName(cleanName, existingFolders, newId);
+    const nextPreset: AiFilterPromptPreset = {
+      id: newId,
+      name: cleanName,
+      prompt: cleanPrompt,
+      folderName,
+      skipPassedPresetIds: [newId],
+      skipRejectedPresetIds: [newId],
+    };
+    onChangePromptCommitMode?.('auto');
+    onUpdateSaveOpts({
+      aiFilterPromptPresets: [...presets, nextPreset],
+      aiFilterActivePresetId: newId,
+      aiFilterPrompt: cleanPrompt,
+      aiFilterSkipPassedPresetIds: [newId],
+      aiFilterSkipRejectedPresetIds: [newId],
+      aiFilterSkipPassed: true,
+      aiFilterSkipRejected: true,
+    });
+    void onEnsurePresetFolder?.({
+      folderName,
+      presetId: newId,
+      presetName: cleanName,
+    });
+    setPresetStatusHint(`已新建预设「${cleanName}」并创建专属子目录 ${folderName}/`);
+  };
+
   const handleSaveNewPreset = () => {
     const cleanPrompt = presetPromptDraft.replace(/\r\n/g, '\n').trim().slice(0, 4000);
     if (!cleanPrompt) {
       setPresetError('请输入预设提示词内容');
       return;
     }
-    const rawName = presetNameDraft.trim().slice(0, 40);
-    const fallbackTitle =
-      cleanPrompt.replace(/\s+/g, ' ').slice(0, 10) + (cleanPrompt.length > 10 ? '…' : '');
-    const cleanName = rawName || fallbackTitle || `预设 ${presets.length + 1}`;
-    const nextPreset: AiFilterPromptPreset = {
-      id: `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      name: cleanName,
-      prompt: cleanPrompt,
-    };
-    onUpdateSaveOpts({
-      aiFilterPromptPresets: [...presets, nextPreset],
-      aiFilterPrompt: cleanPrompt,
-    });
+    createPresetAndFolder(presetNameDraft, cleanPrompt);
     setAddingPreset(false);
     setPresetNameDraft('');
     setPresetPromptDraft('');
     setPresetError('');
   };
 
+  const handleCommitPromptEdit = () => {
+    if (!activePreset || !currentPromptTrimmed) return;
+    if (effectiveEditAction === 'create') {
+      createPresetAndFolder(newVariantNameDraft, currentPromptTrimmed);
+      setNewVariantNameDraft('');
+      return;
+    }
+    const nextPresets = presets.map((p) =>
+      p.id === activePreset.id ? { ...p, prompt: currentPromptTrimmed } : p,
+    );
+    onChangePromptCommitMode?.('auto');
+    onUpdateSaveOpts({
+      aiFilterPromptPresets: nextPresets,
+      aiFilterPrompt: currentPromptTrimmed,
+    });
+    setPresetStatusHint(`已更新预设「${activePreset.name}」的提示词（保留原有通过/淘汰库与文件夹）`);
+  };
+
+  const handleConfirmRename = () => {
+    if (!activePreset) return;
+    const trimmed = renameDraft.trim().slice(0, 40);
+    if (!trimmed) {
+      setRenamingPreset(false);
+      return;
+    }
+    const otherFolders = presets
+      .filter((p) => p.id !== activePreset.id)
+      .map((p) => p.folderName || p.name);
+    const oldFolder = activePreset.folderName || sanitizePresetFolderName(activePreset.name, [], activePreset.id);
+    const nextFolder = sanitizePresetFolderName(trimmed, otherFolders, activePreset.id);
+    const nextPresets = presets.map((p) =>
+      p.id === activePreset.id ? { ...p, name: trimmed, folderName: nextFolder } : p,
+    );
+    onUpdateSaveOpts({ aiFilterPromptPresets: nextPresets });
+    void onEnsurePresetFolder?.({
+      folderName: nextFolder,
+      oldFolderName: oldFolder,
+      presetId: activePreset.id,
+      presetName: trimmed,
+    });
+    setRenamingPreset(false);
+    setPresetStatusHint(`已重命名预设为「${trimmed}」，子目录已同步为 ${nextFolder}/`);
+  };
+
   const handleDeletePreset = (id: string) => {
     const next = presets.filter((item) => item.id !== id);
-    onUpdateSaveOpts({ aiFilterPromptPresets: next });
+    const deletingActive = activePresetId === id;
+    if (deletingActive) {
+      const nextActive = next[0] || null;
+      onChangePromptCommitMode?.('auto');
+      const nextPassed = nextActive?.skipPassedPresetIds ?? (nextActive ? [nextActive.id] : []);
+      const nextRejected = nextActive?.skipRejectedPresetIds ?? (nextActive ? [nextActive.id] : []);
+      onUpdateSaveOpts({
+        aiFilterPromptPresets: next,
+        aiFilterActivePresetId: nextActive?.id || '',
+        aiFilterPrompt: nextActive?.prompt || DEFAULT_AI_FILTER_PROMPT,
+        aiFilterSkipPassedPresetIds: nextPassed,
+        aiFilterSkipRejectedPresetIds: nextRejected,
+        aiFilterSkipPassed: nextPassed.length > 0,
+        aiFilterSkipRejected: nextRejected.length > 0,
+      });
+    } else {
+      onUpdateSaveOpts({ aiFilterPromptPresets: next });
+    }
+    setPresetStatusHint('已删除该预设入口，原文件夹和历史图片均已保留。');
   };
 
   const handleRestoreDefaultPresets = () => {
-    const defaults = DEFAULT_AI_FILTER_PROMPT_PRESETS.map((item) => ({ ...item }));
+    const defaults = DEFAULT_AI_FILTER_PROMPT_PRESETS.map((item) => ({
+      ...item,
+      skipPassedPresetIds: [...(item.skipPassedPresetIds || [item.id])],
+      skipRejectedPresetIds: [...(item.skipRejectedPresetIds || [item.id])],
+    }));
+    const first = defaults[0];
+    onChangePromptCommitMode?.('auto');
     onUpdateSaveOpts({
       aiFilterPromptPresets: defaults,
-      aiFilterPrompt: DEFAULT_AI_FILTER_PROMPT,
+      aiFilterActivePresetId: first?.id || '',
+      aiFilterPrompt: first?.prompt || DEFAULT_AI_FILTER_PROMPT,
+      aiFilterSkipPassedPresetIds: first ? [first.id] : [],
+      aiFilterSkipRejectedPresetIds: first ? [first.id] : [],
+      aiFilterSkipPassed: true,
+      aiFilterSkipRejected: true,
     });
+    if (first?.folderName) {
+      void onEnsurePresetFolder?.({
+        folderName: first.folderName,
+        presetId: first.id,
+        presetName: first.name,
+      });
+    }
   };
 
-  const summaryText = saveOpts.aiFilterEnabled
-    ? `已启用 · ${activePreset ? `预设「${activePreset.name}」` : '自定义规则'} · 每次 ${saveOpts.aiFilterMaxImages} 张新图 / 每批 ${saveOpts.aiFilterBatchSize} 张`
-    : '已关闭 · 开启后可在下载原图前自动用 AI 识别筛图';
+  const activeFolderName =
+    activePreset?.folderName ||
+    (activePreset ? sanitizePresetFolderName(activePreset.name, [], activePreset.id) : '默认_AI筛选');
+  const activeSubdirPreview = joinPreviewSubdir(saveOpts.outputDir, activeFolderName);
 
-  const isPanelExpanded = saveOpts.aiFilterEnabled && !collapsed;
+  const isActivePassedChecked = activePresetId
+    ? passedSet.has(activePresetId)
+    : saveOpts.aiFilterSkipPassed;
+  const isActiveRejectedChecked = activePresetId
+    ? rejectedSet.has(activePresetId)
+    : saveOpts.aiFilterSkipRejected;
 
   return (
     <section
       id="ai-vision-section"
-      className={`ui-section-card rounded-xl border border-stone-200/90 dark:border-stone-800 bg-white dark:bg-[#1C1B19] ${
-        saveOpts.aiFilterEnabled ? 'p-5 sm:p-6' : 'px-5 py-3.5'
-      }`}
+      className="p-5 sm:p-6 space-y-5"
     >
       {/* Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-start gap-2 min-w-0">
-          {dragHandle}
-          {saveOpts.aiFilterEnabled ? (
-            <button
-              id="btn-collapse-ai-vision"
-              type="button"
-              onClick={onToggleCollapse}
-              aria-expanded={!collapsed}
-              className="group flex items-center gap-2 min-w-0 text-left cursor-pointer"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm sm:text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
-                    AI 视觉识图筛选
-                  </h2>
-                  <ChevronDown
-                    className={`w-4 h-4 text-stone-400 group-hover:text-[#C96442] dark:group-hover:text-[#D97757] transition-transform duration-200 shrink-0 ${
-                      collapsed ? '-rotate-90' : 'rotate-0'
-                    }`}
-                  />
-                </div>
-                {collapsed && (
-                  <p className="text-xs text-stone-500 dark:text-stone-400 font-mono truncate mt-0.5 max-w-2xl">
-                    {summaryText}
-                  </p>
-                )}
-              </div>
-            </button>
-          ) : (
-            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
-              <h2 className="text-sm sm:text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100 whitespace-nowrap">
-                AI 视觉识图筛选
-              </h2>
-              <span className="text-xs text-stone-400 dark:text-stone-500 truncate">
-                未开启 · 启用后先压缩送审，命中再下载原图
-              </span>
-            </div>
-          )}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            AI 视觉识图工作室
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono truncate max-w-2xl">
+            {aiVisionModel.trim()
+              ? `专用识图模型: ${aiVisionModel.trim()}`
+              : effectiveVisionModel
+                ? `复用主模型: ${effectiveVisionModel}`
+                : '未配置模型（请先在接口与代理设置中绑定）'}
+          </p>
         </div>
 
         {/* Always-accessible Right Controls */}
-        <div
-          className="flex flex-wrap items-center gap-2.5"
-          onClick={(e) => e.stopPropagation()}
-        >
+        <div className="flex flex-wrap items-center gap-2">
           <button
             id="btn-open-ai-rejected"
             type="button"
-            onClick={() => onOpenAiFilterHistory?.('rejected')}
-            className="ui-btn-tactile inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-white dark:bg-[#1C1B19] text-xs text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer whitespace-nowrap shrink-0"
+            onClick={() => onOpenAiFilterHistory?.('rejected', 'all')}
+            className="ui-btn-tactile inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#13161C] text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
           >
             <span>淘汰库</span>
-            <span className="font-mono tabular-nums text-stone-800 dark:text-stone-200">
+            <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
               {aiRejectedCount}
             </span>
           </button>
@@ -199,11 +431,11 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
           <button
             id="btn-open-ai-passed"
             type="button"
-            onClick={() => onOpenAiFilterHistory?.('passed')}
-            className="ui-btn-tactile inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-white dark:bg-[#1C1B19] text-xs text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer whitespace-nowrap shrink-0"
+            onClick={() => onOpenAiFilterHistory?.('passed', 'all')}
+            className="ui-btn-tactile inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#13161C] text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
           >
             <span>通过库</span>
-            <span className="font-mono tabular-nums text-stone-800 dark:text-stone-200">
+            <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
               {aiPassedCount}
             </span>
           </button>
@@ -216,15 +448,15 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
             onClick={() => handleToggleEnabled(!saveOpts.aiFilterEnabled)}
             className={`ui-btn-tactile inline-flex items-center gap-2 h-8 pl-2 pr-2.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
               saveOpts.aiFilterEnabled
-                ? 'border-[#C96442]/60 dark:border-[#D97757]/60 bg-[#C96442]/10 dark:bg-[#D97757]/15 text-[#B55535] dark:text-[#F0A88D]'
-                : 'border-stone-200 dark:border-stone-700/80 bg-stone-50 dark:bg-[#161513] text-stone-600 dark:text-stone-300 hover:border-stone-300 dark:hover:border-stone-600'
+                ? 'border-blue-600/60 dark:border-blue-500/60 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                : 'border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0F1116] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
             }`}
           >
             <span
               className={`relative inline-flex w-7 h-4 rounded-full transition-colors duration-200 ${
                 saveOpts.aiFilterEnabled
-                  ? 'bg-[#C96442] dark:bg-[#D97757]'
-                  : 'bg-stone-300 dark:bg-stone-700'
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-700'
               }`}
               aria-hidden="true"
             >
@@ -239,315 +471,603 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
         </div>
       </div>
 
-      {/* Collapsible Workbench Body */}
-      <CollapsibleBody open={isPanelExpanded} className="pt-4">
-        <div className="pt-4 border-t border-stone-100 dark:border-stone-800 space-y-4 text-xs">
-          {saveOpts.aiFilterEnabled && (
-            <div className="ui-enter space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-stone-500 dark:text-stone-400">
-                <span>
-                  自动跳过视频/GIF 与已记录图片，只凑够下方数量的新图送审，命中后再下载原图。
-                </span>
-                <span className="font-mono text-[11px]">
-                  {aiVisionModel.trim()
-                    ? `专用识图模型: ${aiVisionModel.trim()}`
-                    : effectiveVisionModel
-                      ? `复用主模型: ${effectiveVisionModel}`
-                      : '未配置模型（请先在设置中绑定）'}
-                </span>
-              </div>
+      {/* Studio Configuration Body */}
+      <div className="space-y-5 text-xs">
+        <p className="text-slate-500 dark:text-slate-400">
+          每个预设拥有独立的通过/淘汰记录与同名保存目录，仅按勾选的 AI 库去重，命中后同时写入全局去重台账。
+          {!saveOpts.aiFilterEnabled && '（当前识图开关为关闭状态，可先在此预配预设并在右上角随时开启）'}
+        </p>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label
-                    htmlFor="opt-ai-filter-batch-size"
-                    className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1"
-                  >
-                    每批并发送审数
-                  </label>
-                  <input
-                    id="opt-ai-filter-batch-size"
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={batchSizeDraft}
-                    onFocus={() => setEditingBatchSize(true)}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      setBatchSizeDraft(raw);
-                      const trimmed = raw.trim();
-                      if (/^\d+$/.test(trimmed)) {
-                        const parsed = Number(trimmed);
-                        if (Number.isFinite(parsed) && parsed >= 1) {
-                          onUpdateSaveOpts({ aiFilterBatchSize: normalizeAiFilterBatchSize(parsed) });
-                        }
-                      }
-                    }}
-                    onBlur={() => {
-                      setEditingBatchSize(false);
-                      const committed = normalizeAiFilterBatchSize(batchSizeDraft);
-                      onUpdateSaveOpts({ aiFilterBatchSize: committed });
-                      setBatchSizeDraft(String(committed));
-                    }}
-                    className="w-full h-9 px-2.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs font-mono text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] transition-colors"
-                  />
-                </div>
+        {/* Numeric + Policy Controls Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div>
+            <label
+              htmlFor="opt-ai-filter-batch-size"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+            >
+              每批并发送审数
+            </label>
+            <input
+              id="opt-ai-filter-batch-size"
+              type="number"
+              min={1}
+              step={1}
+              value={batchSizeDraft}
+              onFocus={() => setEditingBatchSize(true)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setBatchSizeDraft(raw);
+                const trimmed = raw.trim();
+                if (/^\d+$/.test(trimmed)) {
+                  const parsed = Number(trimmed);
+                  if (Number.isFinite(parsed) && parsed >= 1) {
+                    onUpdateSaveOpts({ aiFilterBatchSize: normalizeAiFilterBatchSize(parsed) });
+                  }
+                }
+              }}
+              onBlur={() => {
+                setEditingBatchSize(false);
+                const committed = normalizeAiFilterBatchSize(batchSizeDraft);
+                onUpdateSaveOpts({ aiFilterBatchSize: committed });
+                setBatchSizeDraft(String(committed));
+              }}
+              className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0F1116] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+            />
+          </div>
 
-                <div>
-                  <label
-                    htmlFor="opt-ai-filter-max-images"
-                    className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1"
-                  >
-                    每次新增识图数
-                  </label>
-                  <input
-                    id="opt-ai-filter-max-images"
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={maxImagesDraft}
-                    onFocus={() => setEditingMaxImages(true)}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      setMaxImagesDraft(raw);
-                      const trimmed = raw.trim();
-                      if (/^\d+$/.test(trimmed)) {
-                        const parsed = Number(trimmed);
-                        if (Number.isFinite(parsed) && parsed >= 1) {
-                          onUpdateSaveOpts({ aiFilterMaxImages: normalizeAiFilterMaxImages(parsed) });
-                        }
-                      }
-                    }}
-                    onBlur={() => {
-                      setEditingMaxImages(false);
-                      const committed = normalizeAiFilterMaxImages(maxImagesDraft);
-                      onUpdateSaveOpts({ aiFilterMaxImages: committed });
-                      setMaxImagesDraft(String(committed));
-                    }}
-                    title="每次任务要识别多少张未处理过的新图（会自动跳过视频、已下载及 AI 已筛选的图片）"
-                    className="w-full h-9 px-2.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs font-mono text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] transition-colors"
-                  />
-                </div>
+          <div>
+            <label
+              htmlFor="opt-ai-filter-max-images"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+            >
+              每次新增识图数
+            </label>
+            <input
+              id="opt-ai-filter-max-images"
+              type="number"
+              min={1}
+              step={1}
+              value={maxImagesDraft}
+              onFocus={() => setEditingMaxImages(true)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setMaxImagesDraft(raw);
+                const trimmed = raw.trim();
+                if (/^\d+$/.test(trimmed)) {
+                  const parsed = Number(trimmed);
+                  if (Number.isFinite(parsed) && parsed >= 1) {
+                    onUpdateSaveOpts({ aiFilterMaxImages: normalizeAiFilterMaxImages(parsed) });
+                  }
+                }
+              }}
+              onBlur={() => {
+                setEditingMaxImages(false);
+                const committed = normalizeAiFilterMaxImages(maxImagesDraft);
+                onUpdateSaveOpts({ aiFilterMaxImages: committed });
+                setMaxImagesDraft(String(committed));
+              }}
+              title="每次任务要识别多少张未处理过的新图"
+              className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0F1116] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+            />
+          </div>
 
-                <div>
-                  <label
-                    htmlFor="opt-ai-filter-error-policy"
-                    className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1"
-                  >
-                    异常 / 拒答策略
-                  </label>
-                  <SelectField
-                    id="opt-ai-filter-error-policy"
-                    value={saveOpts.aiFilterErrorPolicy}
-                    fullWidth
-                    tone="soft"
-                    textSize="xs"
-                    onChange={(val) =>
-                      onUpdateSaveOpts({ aiFilterErrorPolicy: val as AiFilterErrorPolicy })
-                    }
-                    options={[
-                      { value: 'skip', label: '跳过不下载（默认，不记入淘汰库）' },
-                      { value: 'download', label: '无法判断时仍下载原图' },
-                    ]}
-                  />
-                </div>
-              </div>
+          <div>
+            <label
+              htmlFor="opt-ai-filter-error-policy"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+            >
+              异常 / 拒答策略
+            </label>
+            <SelectField
+              id="opt-ai-filter-error-policy"
+              value={saveOpts.aiFilterErrorPolicy}
+              fullWidth
+              tone="soft"
+              textSize="xs"
+              onChange={(val) =>
+                onUpdateSaveOpts({ aiFilterErrorPolicy: val as AiFilterErrorPolicy })
+              }
+              options={[
+                { value: 'skip', label: '跳过不下载（默认，不记入淘汰库）' },
+                { value: 'download', label: '无法判断时仍下载原图' },
+              ]}
+            />
+          </div>
+        </div>
 
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <label
-                    htmlFor="opt-ai-filter-prompt"
-                    className="text-xs font-medium text-stone-700 dark:text-stone-300"
-                  >
-                    筛选规则提示词（Prompt 可随时修改）
-                  </label>
-                  <div className="flex items-center gap-3">
-                    <button
-                      id="btn-add-ai-filter-preset"
-                      type="button"
-                      onClick={() => (addingPreset ? setAddingPreset(false) : openAddPreset())}
-                      className="ui-btn-tactile inline-flex items-center gap-1 text-xs font-medium text-[#C96442] dark:text-[#D97757] hover:opacity-80 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{addingPreset ? '收起新增' : '新增预设'}</span>
-                    </button>
-                    <button
-                      id="btn-reset-ai-filter-prompt"
-                      type="button"
-                      onClick={() => onUpdateSaveOpts({ aiFilterPrompt: DEFAULT_AI_FILTER_PROMPT })}
-                      className="ui-btn-tactile inline-flex items-center gap-1 text-xs text-stone-500 hover:text-[#C96442] dark:hover:text-[#D97757] cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>恢复默认规则</span>
-                    </button>
-                  </div>
-                </div>
+        {/* Presets + Folder Info + Prompt Editor */}
+        <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="opt-ai-filter-prompt"
+              className="text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              筛选预设与提示词规则（各预设独立建库与子目录）
+            </label>
+            <div className="flex items-center gap-3">
+              <button
+                id="btn-add-ai-filter-preset"
+                type="button"
+                onClick={() => (addingPreset ? setAddingPreset(false) : openAddPreset())}
+                className="ui-btn-tactile inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:opacity-80 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{addingPreset ? '收起新增' : '新增预设'}</span>
+              </button>
+              <button
+                id="btn-reset-ai-filter-prompt"
+                type="button"
+                onClick={() => {
+                  onChangePromptCommitMode?.('auto');
+                  onUpdateSaveOpts({ aiFilterPrompt: DEFAULT_AI_FILTER_PROMPT });
+                }}
+                className="ui-btn-tactile inline-flex items-center gap-1 text-xs text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>恢复默认文本</span>
+              </button>
+            </div>
+          </div>
 
-                {/* Saved Prompt Presets Bar */}
-                <div className="flex flex-wrap items-center gap-1.5 mb-2">
-                  {presets.map((preset) => {
-                    const isActive =
-                      preset.prompt.trim() === (saveOpts.aiFilterPrompt || '').trim();
-                    return (
-                      <div
-                        key={preset.id}
-                        className={`ui-btn-tactile inline-flex items-center rounded-md border text-[11px] ${
-                          isActive
-                            ? 'border-[#C96442]/70 bg-[#C96442]/10 text-[#C96442] dark:border-[#D97757]/70 dark:bg-[#D97757]/15 dark:text-[#D97757]'
-                            : 'border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-stone-700 dark:text-stone-300 hover:border-stone-300 dark:hover:border-stone-600'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onUpdateSaveOpts({ aiFilterPrompt: preset.prompt })}
-                          title={preset.prompt}
-                          className="px-2.5 py-1 font-medium cursor-pointer truncate max-w-[180px]"
-                        >
-                          {preset.name}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeletePreset(preset.id)}
-                          aria-label={`删除预设 ${preset.name}`}
-                          title={`删除预设「${preset.name}」`}
-                          className="pr-1.5 pl-0.5 py-1 text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                  {presets.length === 0 && (
-                    <div className="inline-flex items-center gap-2 text-[11px] text-stone-400 dark:text-stone-500">
-                      <span>暂无预设，可点击「新增预设」保存常用筛选词</span>
-                      <button
-                        type="button"
-                        onClick={handleRestoreDefaultPresets}
-                        className="text-stone-500 hover:text-[#C96442] dark:hover:text-[#D97757] underline underline-offset-2 cursor-pointer"
-                      >
-                        恢复默认预设
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Inline Add Preset Form */}
-                <CollapsibleBody open={addingPreset}>
-                  <div className="mb-2.5 p-3 rounded-lg border border-[#C96442]/40 dark:border-[#D97757]/40 bg-stone-50/90 dark:bg-[#161513] space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        id="input-ai-preset-name"
-                        type="text"
-                        value={presetNameDraft}
-                        maxLength={40}
-                        onChange={(e) => {
-                          setPresetNameDraft(e.target.value);
-                          if (presetError) setPresetError('');
-                        }}
-                        placeholder="输入预设名称（留空则自动按内容命名）"
-                        className="flex-1 min-w-[180px] h-8 px-2.5 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-                      />
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          id="btn-save-ai-preset"
-                          type="button"
-                          onClick={handleSaveNewPreset}
-                          className="ui-btn-tactile h-8 px-3 rounded-md bg-[#C96442] dark:bg-[#D97757] text-white text-xs font-medium hover:opacity-90 cursor-pointer"
-                        >
-                          保存并应用
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAddingPreset(false);
-                            setPresetError('');
-                          }}
-                          className="ui-btn-tactile h-8 px-2.5 rounded-md border border-stone-200 dark:border-stone-700 text-xs text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
-                        >
-                          取消
-                        </button>
-                      </div>
-                    </div>
-                    <textarea
-                      id="input-ai-preset-prompt"
-                      rows={2}
-                      value={presetPromptDraft}
-                      onChange={(e) => {
-                        setPresetPromptDraft(e.target.value);
-                        if (presetError) setPresetError('');
-                      }}
-                      placeholder="输入或修改要保存为预设的筛选提示词..."
-                      className="ui-scroll w-full px-2.5 py-2 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 leading-relaxed focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
-                    />
-                    {presetError && (
-                      <p className="text-[11px] text-rose-600 dark:text-rose-400">{presetError}</p>
-                    )}
-                  </div>
-                </CollapsibleBody>
-
-                <textarea
-                  id="opt-ai-filter-prompt"
-                  rows={3}
-                  value={saveOpts.aiFilterPrompt}
-                  onChange={(e) => onUpdateSaveOpts({ aiFilterPrompt: e.target.value })}
-                  placeholder={DEFAULT_AI_FILTER_PROMPT}
-                  className="ui-scroll w-full px-3 py-2.5 rounded-lg border border-stone-200 dark:border-stone-700/80 bg-stone-50/70 dark:bg-[#161513] text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 leading-relaxed focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:bg-white dark:focus:bg-[#161513] transition-colors"
-                />
-              </div>
-
-              {/* Independent AI Dedup Ledgers (single / all / none) */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-stone-700 dark:text-stone-300">
-                <div className="flex flex-wrap items-center gap-5">
-                  <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                    <input
-                      id="opt-ai-skip-rejected"
-                      type="checkbox"
-                      checked={saveOpts.aiFilterSkipRejected}
-                      onChange={(e) => onUpdateSaveOpts({ aiFilterSkipRejected: e.target.checked })}
-                      className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
-                    />
-                    <span>跳过 AI 已淘汰图（{aiRejectedCount}）</span>
-                  </label>
-
-                  <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                    <input
-                      id="opt-ai-skip-passed"
-                      type="checkbox"
-                      checked={saveOpts.aiFilterSkipPassed}
-                      onChange={(e) => onUpdateSaveOpts({ aiFilterSkipPassed: e.target.checked })}
-                      className="rounded border-stone-300 dark:border-stone-600 accent-[#C96442] dark:accent-[#D97757]"
-                    />
-                    <span>跳过 AI 已通过图（{aiPassedCount}）</span>
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-2 text-xs">
+          {/* Saved Prompt Presets Bar */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {presets.map((preset) => {
+              const isActive = preset.id === activePresetId;
+              const cnt = byPreset[preset.id];
+              const totalRec = cnt ? cnt.passed + cnt.rejected : 0;
+              return (
+                <div
+                  key={preset.id}
+                  className={`ui-btn-tactile inline-flex items-center rounded-md border text-[11px] ${
+                    isActive
+                      ? 'border-blue-600/70 bg-blue-50 text-blue-700 dark:border-blue-500/70 dark:bg-blue-950/50 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0F1116] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                  }`}
+                >
                   <button
-                    id="btn-ai-dedup-select-all"
                     type="button"
-                    onClick={() =>
-                      onUpdateSaveOpts({ aiFilterSkipRejected: true, aiFilterSkipPassed: true })
-                    }
-                    className="ui-btn-tactile px-2 py-1 rounded border border-stone-200 dark:border-stone-700/80 text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
+                    onClick={() => handleSelectPreset(preset)}
+                    title={`${preset.name}\n子目录: ${preset.folderName || preset.name}\n${preset.prompt}`}
+                    className="px-2.5 py-1 font-medium cursor-pointer truncate max-w-[200px] whitespace-nowrap"
                   >
-                    全选
+                    {preset.name}
+                    {totalRec > 0 && (
+                      <span className="ml-1 font-mono tabular-nums opacity-75">
+                        ({cnt.passed}/{cnt.rejected})
+                      </span>
+                    )}
                   </button>
                   <button
-                    id="btn-ai-dedup-select-none"
                     type="button"
-                    onClick={() =>
-                      onUpdateSaveOpts({ aiFilterSkipRejected: false, aiFilterSkipPassed: false })
-                    }
-                    className="ui-btn-tactile px-2 py-1 rounded border border-stone-200 dark:border-stone-700/80 text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
+                    onClick={() => handleDeletePreset(preset.id)}
+                    aria-label={`删除预设 ${preset.name}`}
+                    title={`删除预设「${preset.name}」（仅移除入口，不删除已下载图片与文件夹）`}
+                    className="pr-1.5 pl-0.5 py-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors shrink-0"
                   >
-                    全不选
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+            {presets.length === 0 && (
+              <div className="inline-flex items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                <span>暂无预设，可点击「新增预设」保存并创建独立保存目录</span>
+                <button
+                  type="button"
+                  onClick={handleRestoreDefaultPresets}
+                  className="text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 underline underline-offset-2 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  恢复默认预设
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Active Preset Subfolder Strip */}
+          {activePreset && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-[#0F1116] text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                <FolderOpen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                {renamingPreset ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      id="input-rename-ai-preset"
+                      type="text"
+                      value={renameDraft}
+                      maxLength={40}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleConfirmRename();
+                        if (e.key === 'Escape') setRenamingPreset(false);
+                      }}
+                      placeholder="输入新预设名称"
+                      className="h-7 px-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                    />
+                    <button
+                      id="btn-confirm-rename-preset"
+                      type="button"
+                      onClick={handleConfirmRename}
+                      className="h-7 px-2.5 rounded bg-blue-600 dark:bg-blue-500 text-white font-medium cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      保存名称
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRenamingPreset(false)}
+                      className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      当前预设保存路径
+                    </span>
+                    <span
+                      id="ai-preset-folder-preview"
+                      className="font-mono text-slate-800 dark:text-slate-200 truncate max-w-md"
+                      title={activeSubdirPreview}
+                    >
+                      {activeSubdirPreview}
+                    </span>
+                    <button
+                      id="btn-rename-ai-preset"
+                      type="button"
+                      onClick={() => {
+                        setRenameDraft(activePreset.name);
+                        setRenamingPreset(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>重命名</span>
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2.5 text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+                <button
+                  type="button"
+                  onClick={() => onOpenAiFilterHistory?.('passed', activePreset.id)}
+                  className="hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  本预设通过 {activePassedCount}
+                </button>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={() => onOpenAiFilterHistory?.('rejected', activePreset.id)}
+                  className="hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  本预设淘汰 {activeRejectedCount}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Inline Add Preset Form */}
+          <CollapsibleBody open={addingPreset}>
+            <div className="p-3 rounded-lg border border-blue-200 dark:border-blue-800 bg-slate-50 dark:bg-[#0F1116] space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="input-ai-preset-name"
+                  type="text"
+                  value={presetNameDraft}
+                  maxLength={40}
+                  onChange={(e) => {
+                    setPresetNameDraft(e.target.value);
+                    if (presetError) setPresetError('');
+                  }}
+                  placeholder="输入预设名称（同时作为根目录下子文件夹名，留空自动命名）"
+                  className="flex-1 min-w-[200px] h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                />
+                <div className="flex items-center gap-1.5">
+                  <button
+                    id="btn-save-ai-preset"
+                    type="button"
+                    onClick={handleSaveNewPreset}
+                    className="ui-btn-tactile h-8 px-3 rounded-md bg-blue-600 dark:bg-blue-500 text-white text-xs font-medium hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    新建并建目录
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddingPreset(false);
+                      setPresetError('');
+                    }}
+                    className="ui-btn-tactile h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+              <textarea
+                id="input-ai-preset-prompt"
+                rows={2}
+                value={presetPromptDraft}
+                onChange={(e) => {
+                  setPresetPromptDraft(e.target.value);
+                  if (presetError) setPresetError('');
+                }}
+                placeholder="输入要保存为新预设的筛选提示词..."
+                className="ui-scroll w-full px-2.5 py-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 leading-relaxed focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+              />
+              {presetError && (
+                <p className="text-[11px] text-rose-600 dark:text-rose-400">{presetError}</p>
+              )}
+            </div>
+          </CollapsibleBody>
+
+          <textarea
+            id="opt-ai-filter-prompt"
+            rows={5}
+            value={saveOpts.aiFilterPrompt}
+            onChange={(e) => {
+              setPresetStatusHint('');
+              onUpdateSaveOpts({ aiFilterPrompt: e.target.value });
+            }}
+            placeholder={DEFAULT_AI_FILTER_PROMPT}
+            className="ui-scroll w-full px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0F1116] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 leading-relaxed focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+          />
+
+          {/* Prompt Edit 45% Diff Assessment + Manual Override */}
+          {hasUnsavedPromptDiff && promptDiff && activePreset && (
+            <div
+              id="ai-prompt-diff-bar"
+              className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0F1116] space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="text-slate-700 dark:text-slate-200">
+                  <span>相对预设「{activePreset.name}」提示词差异约 </span>
+                  <strong className="font-mono tabular-nums text-blue-600 dark:text-blue-400">
+                    {promptDiff.diffPct}%
+                  </strong>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {promptDiff.isMajorChange
+                      ? ' · 改动超过 45%，建议新建预设并建独立文件夹与干净库'
+                      : ' · 改动低于 45%，建议更新当前预设并沿用原库与文件夹'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    id="btn-mode-update-preset"
+                    type="button"
+                    onClick={() => onChangePromptCommitMode?.('update')}
+                    className={`px-2 py-1 rounded border text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      effectiveEditAction === 'update'
+                        ? 'border-blue-600/70 bg-blue-50 text-blue-700 dark:border-blue-500/70 dark:bg-blue-950/50 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    更新当前预设
+                  </button>
+                  <button
+                    id="btn-mode-create-preset"
+                    type="button"
+                    onClick={() => onChangePromptCommitMode?.('create')}
+                    className={`px-2 py-1 rounded border text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      effectiveEditAction === 'create'
+                        ? 'border-blue-600/70 bg-blue-50 text-blue-700 dark:border-blue-500/70 dark:bg-blue-950/50 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    新建预设与文件夹
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {effectiveEditAction === 'create' ? (
+                  <input
+                    id="input-variant-preset-name"
+                    type="text"
+                    value={newVariantNameDraft}
+                    maxLength={40}
+                    onChange={(e) => setNewVariantNameDraft(e.target.value)}
+                    placeholder="新预设名称（可留空自动命名，保存时同步新建同名子目录）"
+                    className="flex-1 min-w-[210px] h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
+                  />
+                ) : (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    直接点击「开始下载」也会按所选方式自动保存本次规则改动
+                  </span>
+                )}
+
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangePromptCommitMode?.('auto');
+                      onUpdateSaveOpts({ aiFilterPrompt: activePreset.prompt });
+                    }}
+                    className="ui-btn-tactile h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    还原预设词
+                  </button>
+                  <button
+                    id="btn-commit-prompt-diff"
+                    type="button"
+                    onClick={handleCommitPromptEdit}
+                    className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-blue-600 dark:bg-blue-500 text-white text-xs font-medium hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      {effectiveEditAction === 'create'
+                        ? '确认新建预设并建文件夹'
+                        : '确认更新当前预设'}
+                    </span>
                   </button>
                 </div>
               </div>
             </div>
           )}
+
+          {presetStatusHint && (
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+              {presetStatusHint}
+            </p>
+          )}
         </div>
-      </CollapsibleBody>
+
+        {/* Per-preset AI Dedup Ledgers + Cross-preset Checkboxes */}
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5 text-slate-700 dark:text-slate-300">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-5">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  id="opt-ai-skip-rejected"
+                  type="checkbox"
+                  checked={isActiveRejectedChecked}
+                  onChange={(e) => {
+                    if (activePresetId) {
+                      togglePresetRejectedId(activePresetId, e.target.checked);
+                    } else {
+                      onUpdateSaveOpts({ aiFilterSkipRejected: e.target.checked });
+                    }
+                  }}
+                  className="rounded border-slate-300 dark:border-slate-600 accent-blue-600 dark:accent-blue-500"
+                />
+                <span className="tabular-nums">
+                  跳过本预设已淘汰（{activeRejectedCount}）
+                </span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  id="opt-ai-skip-passed"
+                  type="checkbox"
+                  checked={isActivePassedChecked}
+                  onChange={(e) => {
+                    if (activePresetId) {
+                      togglePresetPassedId(activePresetId, e.target.checked);
+                    } else {
+                      onUpdateSaveOpts({ aiFilterSkipPassed: e.target.checked });
+                    }
+                  }}
+                  className="rounded border-slate-300 dark:border-slate-600 accent-blue-600 dark:accent-blue-500"
+                />
+                <span className="tabular-nums">
+                  跳过本预设已通过（{activePassedCount}）
+                </span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {otherPresetEntries.length > 0 && (
+                <button
+                  id="btn-toggle-cross-preset-dedup"
+                  type="button"
+                  onClick={() => setCrossPresetOpen((v) => !v)}
+                  className={`ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                    extraSelectedCount > 0 || crossPresetOpen
+                      ? 'border-blue-500/50 text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40'
+                      : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <span className="tabular-nums">
+                    {extraSelectedCount > 0
+                      ? `已额外跳过 ${extraSelectedCount} 个预设库`
+                      : `同时跳过其他预设记录 (${otherPresetEntries.length})`}
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                      crossPresetOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              )}
+
+              {activePresetId && (
+                <button
+                  id="btn-ai-dedup-only-current"
+                  type="button"
+                  onClick={() => applyDedupIdsUpdate([activePresetId], [activePresetId])}
+                  className="ui-btn-tactile px-2 py-1 rounded border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  仅当前预设
+                </button>
+              )}
+
+              <button
+                id="btn-ai-dedup-select-all"
+                type="button"
+                onClick={() => {
+                  const allIds = [
+                    ...(activePresetId ? [activePresetId] : []),
+                    ...otherPresetEntries.map((r) => r.id),
+                  ];
+                  applyDedupIdsUpdate(allIds, allIds);
+                }}
+                className="ui-btn-tactile px-2 py-1 rounded border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                全选
+              </button>
+
+              <button
+                id="btn-ai-dedup-select-none"
+                type="button"
+                onClick={() => applyDedupIdsUpdate([], [])}
+                className="ui-btn-tactile px-2 py-1 rounded border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                全不选
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible Cross-Preset Selection Table */}
+          {otherPresetEntries.length > 0 && (
+            <CollapsibleBody open={crossPresetOpen}>
+              <div
+                id="cross-preset-dedup-panel"
+                className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-[#0F1116] divide-y divide-slate-200/70 dark:divide-slate-800"
+              >
+                {otherPresetEntries.map((row) => (
+                  <div
+                    key={row.id}
+                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                        {row.name}
+                      </span>
+                      {row.isLegacy && (
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                          · 历史迁移库
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-4 shrink-0 tabular-nums">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-600 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={passedSet.has(row.id)}
+                          onChange={(e) => togglePresetPassedId(row.id, e.target.checked)}
+                          className="rounded border-slate-300 dark:border-slate-600 accent-blue-600 dark:accent-blue-500"
+                        />
+                        <span>跳过已通过 ({row.passed})</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-600 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={rejectedSet.has(row.id)}
+                          onChange={(e) => togglePresetRejectedId(row.id, e.target.checked)}
+                          className="rounded border-slate-300 dark:border-slate-600 accent-blue-600 dark:accent-blue-500"
+                        />
+                        <span>跳过已淘汰 ({row.rejected})</span>
+                      </label>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </CollapsibleBody>
+          )}
+        </div>
+      </div>
     </section>
   );
 };

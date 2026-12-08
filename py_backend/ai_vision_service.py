@@ -27,7 +27,7 @@ from .db import (
     load_ai_filter_index,
     upsert_ai_filter_record,
 )
-from .files_service import strip_ext_lower
+from .files_service import scan_folder_media_index, strip_ext_lower
 from .tasks import task_manager
 from .translate_service import (
     GrokTimeoutError,
@@ -655,16 +655,72 @@ def _resolve_target_file_path(
     folder_mode: str,
     author_name: str,
     filename: str,
+    include_twitter_subdir: bool = True,
 ) -> Path:
     base_root = resolved_dir.resolve()
     safe_name = Path(filename).name
     if str(folder_mode or "flat").strip().lower() != "flat":
         safe_author = config.sanitize_filename_part(author_name or "unknown")
-        candidate = (base_root / "twitter" / safe_author / safe_name).resolve()
+        if include_twitter_subdir:
+            candidate = (base_root / "twitter" / safe_author / safe_name).resolve()
+        else:
+            candidate = (base_root / safe_author / safe_name).resolve()
     else:
         candidate = (base_root / safe_name).resolve()
     candidate.relative_to(base_root)
     return candidate
+
+
+def _resolve_ai_preset_context(
+    payload: Dict[str, Any],
+    resolved_dir: Path,
+) -> Dict[str, Any]:
+    ai_cfg = config.normalize_ai_filter_settings(payload, config.user_settings)
+    presets = ai_cfg.get("ai_filter_prompt_presets") or []
+    req_preset_id = re.sub(
+        r"[^a-zA-Z0-9_-]",
+        "",
+        str(payload.get("ai_filter_active_preset_id") or ai_cfg.get("ai_filter_active_preset_id") or "").strip(),
+    )[:64]
+    matched_preset = next((p for p in presets if str(p.get("id") or "") == req_preset_id), None)
+    if matched_preset is None and presets:
+        matched_preset = next(
+            (p for p in presets if str(p.get("id") or "") == str(ai_cfg.get("ai_filter_active_preset_id") or "")),
+            presets[0],
+        )
+
+    preset_id = (
+        req_preset_id
+        or str((matched_preset or {}).get("id") or "")
+        or config.LEGACY_ARCHIVE_PRESET_ID
+    )
+    preset_name = (
+        str(payload.get("ai_filter_active_preset_name") or "").strip()
+        or str((matched_preset or {}).get("name") or "").strip()
+        or (config.LEGACY_ARCHIVE_PRESET_NAME if preset_id == config.LEGACY_ARCHIVE_PRESET_ID else preset_id)
+    )[:60]
+    raw_folder = (
+        str(payload.get("ai_filter_active_preset_folder") or "").strip()
+        or str((matched_preset or {}).get("folderName") or "").strip()
+        or preset_name
+        or "ai_preset"
+    )
+    folder_name = config.sanitize_preset_folder_name(raw_folder, None, preset_id)
+    base_root = resolved_dir.resolve()
+    preset_dir = (base_root / folder_name).resolve()
+    try:
+        preset_dir.relative_to(base_root)
+    except ValueError:
+        preset_dir = (base_root / config.sanitize_preset_folder_name(preset_id)).resolve()
+    preset_dir.mkdir(parents=True, exist_ok=True)
+    return {
+        "ai_cfg": ai_cfg,
+        "preset_id": preset_id,
+        "preset_name": preset_name,
+        "folder_name": folder_name,
+        "preset_dir": preset_dir,
+        "base_root": base_root,
+    }
 
 
 def _write_atomic_bytes(target: Path, data: bytes) -> None:
@@ -715,6 +771,7 @@ def _write_tweet_sidecar(
     meta: Dict[str, Any],
     tid: str,
     no_skip: bool,
+    include_twitter_subdir: bool = True,
 ) -> None:
     mode = str(caption_mode or "txt").strip().lower()
     if mode not in {"txt", "json"} or not tid:
@@ -723,7 +780,13 @@ def _write_tweet_sidecar(
     author_name = str(author_obj.get("name") or meta.get("author_name") or "unknown").strip()
     safe_tid = config.sanitize_filename_part(tid)
     sidecar_name = f"{safe_tid}.txt" if mode == "txt" else f"{safe_tid}.json"
-    sidecar_path = _resolve_target_file_path(resolved_dir, folder_mode, author_name, sidecar_name)
+    sidecar_path = _resolve_target_file_path(
+        resolved_dir,
+        folder_mode,
+        author_name,
+        sidecar_name,
+        include_twitter_subdir=include_twitter_subdir,
+    )
     if sidecar_path.exists() and not no_skip:
         return
     if mode == "txt":
@@ -907,15 +970,24 @@ def start_x_ai_filtered_task(
     bin_path: str,
     resolved_dir: Path,
     urls: List[str],
-    hist: Dict[str, Any],
-    folder_idx: Dict[str, Any],
+    _legacy_hist: Optional[Dict[str, Any]] = None,
+    _legacy_folder_idx: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    ai_cfg = config.normalize_ai_filter_settings(payload, config.user_settings)
+    preset_ctx = _resolve_ai_preset_context(payload, resolved_dir)
+    ai_cfg = preset_ctx["ai_cfg"]
+    active_preset_id = str(preset_ctx["preset_id"])
+    active_preset_name = str(preset_ctx["preset_name"])
+    preset_folder_name = str(preset_ctx["folder_name"])
+    preset_dir: Path = preset_ctx["preset_dir"]
+    base_root: Path = preset_ctx["base_root"]
+
     batch_size = int(ai_cfg["ai_filter_batch_size"])
     filter_prompt = str(ai_cfg["ai_filter_prompt"])
     error_policy = str(ai_cfg["ai_filter_error_policy"])
     skip_rejected = bool(ai_cfg["ai_filter_skip_rejected"])
     skip_passed = bool(ai_cfg["ai_filter_skip_passed"])
+    skip_rejected_preset_ids = list(ai_cfg.get("ai_filter_skip_rejected_preset_ids") or ([active_preset_id] if active_preset_id else []))
+    skip_passed_preset_ids = list(ai_cfg.get("ai_filter_skip_passed_preset_ids") or ([active_preset_id] if active_preset_id else []))
     max_images = int(ai_cfg["ai_filter_max_images"])
 
     vision_override = str(payload.get("ai_vision_model") or config.user_settings.get("ai_vision_model") or "").strip()
@@ -933,21 +1005,27 @@ def start_x_ai_filtered_task(
     is_sim = bool(payload.get("simulate"))
     task_type = "simulate" if is_sim else "download"
 
-    use_archive = bool(payload.get("use_archive", True))
     skip_by_name = bool(payload.get("skip_existing_by_name", True))
     no_skip = bool(payload.get("no_skip", False))
-    ai_idx = load_ai_filter_index() if ((skip_rejected or skip_passed) and not no_skip) else {
-        "passed_pairs": set(),
-        "passed_ids": set(),
-        "rejected_pairs": set(),
-        "rejected_ids": set(),
-    }
+
+    # AI filtering is strictly isolated from 全局去重记录 (history_records).
+    # Folder-level dedup scans ONLY the active preset's own subfolder (preset_dir).
+    folder_idx = (
+        scan_folder_media_index(preset_dir)
+        if (skip_by_name and not no_skip)
+        else {"count": 0, "stems": set(), "x_pair_keys": set(), "x_tweet_ids": set()}
+    )
+
+    eff_passed_ids = skip_passed_preset_ids if (skip_passed and not no_skip) else []
+    eff_rejected_ids = skip_rejected_preset_ids if (skip_rejected and not no_skip) else []
+    ai_idx = load_ai_filter_index(
+        passed_preset_ids=eff_passed_ids,
+        rejected_preset_ids=eff_rejected_ids,
+    )
+
     dedup_for_gdl: Dict[str, set] = {"x_pair_keys": set(), "x_tweet_ids": set()}
     range_buffer = 0
     if not no_skip:
-        if use_archive:
-            dedup_for_gdl["x_pair_keys"].update(hist.get("x_pair_keys") or set())
-            dedup_for_gdl["x_tweet_ids"].update(hist.get("x_tweet_ids") or set())
         if skip_by_name:
             dedup_for_gdl["x_pair_keys"].update(folder_idx.get("x_pair_keys") or set())
             dedup_for_gdl["x_tweet_ids"].update(folder_idx.get("x_tweet_ids") or set())
@@ -971,7 +1049,10 @@ def start_x_ai_filtered_task(
         dedup=dedup_for_gdl,
         range_buffer=range_buffer,
     )
-    display_cmd = " ".join(cmd_template) + f" | AI-Vision(model={active_model}, batch={batch_size}, new_target={max_images})"
+    display_cmd = (
+        " ".join(cmd_template)
+        + f" | AI-Vision(preset={preset_folder_name}, model={active_model}, batch={batch_size}, new_target={max_images})"
+    )
     target_summary = urls[0] if len(urls) == 1 else f"{urls[0]} (+{len(urls) - 1})"
 
     async def _run_pipeline(stop_ev: Optional[threading.Event]) -> None:
@@ -1006,6 +1087,9 @@ def start_x_ai_filtered_task(
                 "enabled": True,
                 "phase": "collecting",
                 "model": active_model,
+                "preset_id": active_preset_id,
+                "preset_name": active_preset_name,
+                "preset_folder": preset_folder_name,
                 "batch_size": batch_size,
                 "batch_index": 0,
                 "total_batches": 0,
@@ -1021,10 +1105,13 @@ def start_x_ai_filtered_task(
             }
             task_manager.set_ai_filter(state)
             task_manager.append_log(
-                f"[AI 视觉筛选] 已启用｜识图模型: {active_model}｜每批并发: {batch_size} 张｜新增识图目标: {max_images} 张｜异常策略: {'跳过不下载' if error_policy == 'skip' else '无法判断时仍下载'}",
+                f"[AI 视觉筛选] 当前预设: 「{active_preset_name}」｜独立目录: {preset_folder_name}/｜识图模型: {active_model}｜每批并发: {batch_size} 张｜目标: {max_images} 张｜异常策略: {'跳过不下载' if error_policy == 'skip' else '无法判断时仍下载'}",
                 "info",
             )
-            task_manager.append_log("正在抓取未处理的新图（已自动跳过视频/GIF 及历史去重/AI 记录）...", "info")
+            task_manager.append_log(
+                f"正在抓取未处理的新图（独立去重模式：仅校验所选 AI 预设通过/淘汰库及 {preset_folder_name}/ 目录内已有图片）...",
+                "info",
+            )
 
             rc, raw_stdout, raw_stderr = await asyncio.to_thread(_run_gallery_dl_dump_sync, cmd, stop_ev)
             if stop_ev and stop_ev.is_set():
@@ -1077,22 +1164,19 @@ def start_x_ai_filtered_task(
                 stem_lower = strip_ext_lower(target_filename)
                 source_url = f"https://x.com/{author_name}/status/{tid}" if tid else ""
 
-                # Dedup checks (global history / folder files / AI passed / AI rejected)
+                # Dedup checks strictly isolated to preset folder files / selected AI passed / selected AI rejected
                 is_dup = False
-                dup_label = ""
                 if not no_skip:
-                    if use_archive and ((pair_key in hist["x_pair_keys"]) or (tid and tid in hist["x_tweet_ids"])):
+                    if skip_by_name and (
+                        (pair_key in folder_idx["x_pair_keys"])
+                        or (tid and tid in folder_idx["x_tweet_ids"])
+                        or (stem_lower and stem_lower in folder_idx["stems"])
+                    ):
                         is_dup = True
-                        dup_label = "全局历史已存在"
-                    elif skip_by_name and ((pair_key in folder_idx["x_pair_keys"]) or (tid and tid in folder_idx["x_tweet_ids"]) or (stem_lower and stem_lower in folder_idx["stems"])):
-                        is_dup = True
-                        dup_label = "目录文件已存在"
                     elif skip_passed and ((pair_key in ai_idx["passed_pairs"]) or (tid and tid in ai_idx["passed_ids"])):
                         is_dup = True
-                        dup_label = "AI 已通过记录"
                     elif skip_rejected and ((pair_key in ai_idx["rejected_pairs"]) or (tid and tid in ai_idx["rejected_ids"])):
                         is_dup = True
-                        dup_label = "AI 淘汰记录"
 
                 if is_dup:
                     dedup_skipped += 1
@@ -1132,8 +1216,8 @@ def start_x_ai_filtered_task(
             if videos_filtered > 0:
                 extra_stats.append(f"视频/GIF 过滤 {videos_filtered} 条")
             if dedup_skipped > 0:
-                extra_stats.append(f"二次去重跳过 {dedup_skipped} 条")
-            suffix_note = f"（{'，'.join(extra_stats)}）" if extra_stats else "（已自动过滤视频/GIF 及历史去重记录）"
+                extra_stats.append(f"预设去重跳过 {dedup_skipped} 条")
+            suffix_note = f"（{'，'.join(extra_stats)}）" if extra_stats else "（已自动过滤视频/GIF 及所选预设历史记录）"
             task_manager.append_log(
                 f"[AI 视觉筛选] 本次收集到新增待识图 {len(candidates)} 张（分 {total_batches} 批）{suffix_note}。",
                 "info",
@@ -1148,7 +1232,7 @@ def start_x_ai_filtered_task(
                 state["phase"] = "done"
                 task_manager.set_ai_filter(state)
                 for c in candidates[:30]:
-                    task_manager.append_log(f"# [模拟送审] {c['filename']} | {c['source_url'] or c['thumb_url']}", "simulate", "downloaded")
+                    task_manager.append_log(f"# [模拟送审] {c['filename']} -> {preset_folder_name}/ | {c['source_url'] or c['thumb_url']}", "simulate", "downloaded")
                 if len(candidates) > 30:
                     task_manager.append_log(f"... 以及其余 {len(candidates) - 30} 张待送审缩略图（模拟模式未调用视觉 API）。", "info")
                 return
@@ -1227,7 +1311,6 @@ def start_x_ai_filtered_task(
                 if stop_ev and stop_ev.is_set():
                     break
 
-                # Wait for all AI determinations in this batch, then download matched HD originals before next batch.
                 for item_res in results:
                     if stop_ev and stop_ev.is_set():
                         break
@@ -1263,9 +1346,13 @@ def start_x_ai_filtered_task(
                                 source_url=cand["source_url"],
                                 reason=reason_text,
                                 model=model_used,
+                                preset_id=active_preset_id,
+                                preset_name=active_preset_name,
                             )
                             _push_recent(
                                 {
+                                    "preset_id": active_preset_id,
+                                    "preset_name": active_preset_name,
                                     "x_pair_key": cand["pair_key"],
                                     "x_tweet_id": cand["tweet_id"],
                                     "author": cand["author"],
@@ -1300,6 +1387,8 @@ def start_x_ai_filtered_task(
                         else:
                             _push_recent(
                                 {
+                                    "preset_id": active_preset_id,
+                                    "preset_name": active_preset_name,
                                     "x_pair_key": cand["pair_key"],
                                     "x_tweet_id": cand["tweet_id"],
                                     "author": cand["author"],
@@ -1335,28 +1424,35 @@ def start_x_ai_filtered_task(
                                 cand["num"],
                                 win_names,
                             )
-                            target_path = _resolve_target_file_path(resolved_dir, folder_mode, cand["author"], final_name)
+                            target_path = _resolve_target_file_path(
+                                preset_dir,
+                                folder_mode,
+                                cand["author"],
+                                final_name,
+                                include_twitter_subdir=False,
+                            )
                             if target_path.exists() and not no_skip and skip_by_name:
-                                task_manager.append_log(f"# [本地已存在跳过] {target_path.name}", "skip", "skipped")
+                                task_manager.append_log(f"# [预设目录已存在跳过] {preset_folder_name}/{target_path.name}", "skip", "skipped")
                             else:
                                 await asyncio.to_thread(_write_atomic_bytes, target_path, hd_bytes)
                                 await asyncio.to_thread(_apply_meta_mtime, target_path, cand["meta"], sync_mtime)
                                 if cand["tweet_id"] and cand["tweet_id"] not in written_sidecar_tids:
                                     await asyncio.to_thread(
                                         _write_tweet_sidecar,
-                                        resolved_dir,
+                                        preset_dir,
                                         folder_mode,
                                         caption_mode,
                                         cand["meta"],
                                         cand["tweet_id"],
                                         no_skip,
+                                        include_twitter_subdir=False,
                                     )
                                     written_sidecar_tids.add(cand["tweet_id"])
 
-                                if use_archive:
-                                    append_history_entry(final_name, f"x:{cand['pair_key']}", cand["source_url"])
+                                # Record ALL genuinely downloaded files (including AI downloads) into 全局去重记录
+                                append_history_entry(final_name, f"x:{cand['pair_key']}", cand["source_url"])
 
-                                rel = target_path.relative_to(resolved_dir.resolve()).as_posix()
+                                rel = target_path.relative_to(base_root).as_posix()
                                 task_manager.add_artifact(
                                     {
                                         "name": target_path.name,
@@ -1380,9 +1476,13 @@ def start_x_ai_filtered_task(
                                         source_url=cand["source_url"],
                                         reason=reason_text,
                                         model=model_used,
+                                        preset_id=active_preset_id,
+                                        preset_name=active_preset_name,
                                     )
                                     _push_recent(
                                         {
+                                            "preset_id": active_preset_id,
+                                            "preset_name": active_preset_name,
                                             "x_pair_key": cand["pair_key"],
                                             "x_tweet_id": cand["tweet_id"],
                                             "author": cand["author"],
@@ -1418,7 +1518,7 @@ def start_x_ai_filtered_task(
             state["phase"] = "done"
             task_manager.set_ai_filter(state)
             task_manager.append_log(
-                f"[AI 视觉筛选完成] 已识别 {state['processed']}/{state['queued_images']} 张｜命中下载 {state['matched']} 张｜AI 跳过 {state['skipped']} 张｜异常 {state['errors']} 条。",
+                f"[AI 视觉筛选完成] 预设「{active_preset_name}」已识别 {state['processed']}/{state['queued_images']} 张｜命中下载 {state['matched']} 张（保存至 {preset_folder_name}/）｜AI 跳过 {state['skipped']} 张｜异常 {state['errors']} 条。",
                 "info",
             )
         finally:
@@ -1449,11 +1549,14 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
 
     raw_dir = str(body.get("output_dir") or "./downloads")
     folder_mode = str(body.get("folder_mode") or "flat")
-    use_archive = bool(body.get("use_archive", True))
     win_names = bool(body.get("windows_filenames", True))
     resolved_dir, _ = config.resolve_local_output_dir(raw_dir)
-    resolved_dir.mkdir(parents=True, exist_ok=True)
-    config.last_output_dir = resolved_dir
+    base_root = resolved_dir.resolve()
+    base_root.mkdir(parents=True, exist_ok=True)
+    config.last_output_dir = base_root
+
+    ai_cfg = config.normalize_ai_filter_settings(config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS)
+    preset_lookup = {str(p.get("id") or ""): p for p in (ai_cfg.get("ai_filter_prompt_presets") or [])}
 
     config.auto_sync_system_proxy()
     x_proxy = str(config.user_settings.get("proxy") or "").strip()
@@ -1473,6 +1576,30 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
             failed.append({"x_pair_key": str(item.get("x_pair_key") or ""), "error": "缺少有效的高清原图地址"})
             continue
 
+        item_preset_id = re.sub(
+            r"[^a-zA-Z0-9_-]",
+            "",
+            str(item.get("preset_id") or body.get("preset_id") or "").strip(),
+        )[:64] or config.LEGACY_ARCHIVE_PRESET_ID
+        matched_preset = preset_lookup.get(item_preset_id)
+        item_preset_name = (
+            str(item.get("preset_name") or "").strip()
+            or str((matched_preset or {}).get("name") or "").strip()
+            or (config.LEGACY_ARCHIVE_PRESET_NAME if item_preset_id == config.LEGACY_ARCHIVE_PRESET_ID else item_preset_id)
+        )[:60]
+        raw_preset_folder = (
+            str(item.get("preset_folder") or body.get("preset_folder") or "").strip()
+            or str((matched_preset or {}).get("folderName") or "").strip()
+            or item_preset_name
+        )
+        safe_preset_folder = config.sanitize_preset_folder_name(raw_preset_folder, None, item_preset_id)
+        preset_dir = (base_root / safe_preset_folder).resolve()
+        try:
+            preset_dir.relative_to(base_root)
+        except ValueError:
+            preset_dir = base_root
+        preset_dir.mkdir(parents=True, exist_ok=True)
+
         _, orig_candidates = to_x_thumb_and_orig(orig_url)
         if orig_url not in orig_candidates:
             orig_candidates.insert(0, orig_url)
@@ -1489,12 +1616,17 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
             if "." not in Path(raw_fname).name:
                 raw_fname = f"{raw_fname}.{real_ext}"
 
-            target_path = _resolve_target_file_path(resolved_dir, folder_mode, author, raw_fname)
+            target_path = _resolve_target_file_path(
+                preset_dir,
+                folder_mode,
+                author,
+                raw_fname,
+                include_twitter_subdir=False,
+            )
             await asyncio.to_thread(_write_atomic_bytes, target_path, hd_bytes)
             source_url = str(item.get("source_url") or (f"https://x.com/{author}/status/{tid}" if tid else "")).strip()
 
-            if use_archive:
-                append_history_entry(target_path.name, f"x:{pair_key}", source_url)
+            append_history_entry(target_path.name, f"x:{pair_key}", source_url)
             upsert_ai_filter_record(
                 verdict="passed",
                 x_pair_key=pair_key,
@@ -1507,9 +1639,17 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
                 source_url=source_url,
                 reason="人工复核补下载",
                 model="manual_rescue",
+                preset_id=item_preset_id,
+                preset_name=item_preset_name,
             )
-            rel = target_path.relative_to(resolved_dir.resolve()).as_posix()
-            saved.append({"x_pair_key": pair_key, "filename": target_path.name, "relPath": rel, "size": len(hd_bytes)})
+            rel = target_path.relative_to(base_root).as_posix()
+            saved.append({
+                "preset_id": item_preset_id,
+                "x_pair_key": pair_key,
+                "filename": target_path.name,
+                "relPath": rel,
+                "size": len(hd_bytes),
+            })
         except Exception as exc:
             failed.append({"x_pair_key": str(item.get("x_pair_key") or ""), "error": str(exc)})
 

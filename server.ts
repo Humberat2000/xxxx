@@ -21,8 +21,10 @@ import {
   listCustomLexiconEntries,
   listHistoryEntries,
   listTaskRuns,
+  loadAiFilterIndex,
   loadHistoryIndex,
   recordXDownloadLine,
+  renameAiFilterPresetRecords,
   replaceCustomLexiconEntries,
   scanFolderMediaIndex,
   upsertAiFilterRecord,
@@ -37,9 +39,13 @@ import {
   DEFAULT_AI_MODEL_PARAMS,
   DEFAULT_AI_MODELS,
   isRemovedMediaModel,
+  LEGACY_ARCHIVE_PRESET_ID,
+  LEGACY_ARCHIVE_PRESET_NAME,
   normalizeAiFilterSettings,
   normalizeAiModelParams,
   normalizeGrokTemperature,
+  normalizePresetIdList,
+  sanitizePresetFolderName,
   type AiFilterErrorPolicy,
   type AiFilterSettings,
   type AiModelParams,
@@ -199,6 +205,11 @@ interface RunTaskPayload {
   ai_filter_error_policy?: AiFilterErrorPolicy;
   ai_filter_skip_rejected?: boolean;
   ai_filter_skip_passed?: boolean;
+  ai_filter_active_preset_id?: string;
+  ai_filter_active_preset_name?: string;
+  ai_filter_active_preset_folder?: string;
+  ai_filter_skip_rejected_preset_ids?: string[];
+  ai_filter_skip_passed_preset_ids?: string[];
   ai_filter_max_images?: number;
   ai_vision_model?: string;
 }
@@ -1370,12 +1381,148 @@ function buildCliPreview(
 
 const taskManager = new TaskManager();
 
+const SAMPLE_SIM_PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+interface ResolvedAiPresetContext {
+  activePresetId: string;
+  activePresetName: string;
+  presetFolderName: string;
+  presetDir: string;
+  skipPassedPresetIds: string[];
+  skipRejectedPresetIds: string[];
+  aiCfg: AiFilterSettings;
+}
+
+function resolveAiPresetContext(
+  payload: Partial<RunTaskPayload>,
+  resolvedDir: string,
+  settings: UserSettings,
+): ResolvedAiPresetContext {
+  const settingsAi = normalizeAiFilterSettings(settings, DEFAULT_AI_FILTER_SETTINGS);
+  const aiCfg = normalizeAiFilterSettings(payload as Partial<Record<string, unknown>>, settingsAi);
+  const presets = aiCfg.ai_filter_prompt_presets;
+
+  const rawPresetId = String(payload.ai_filter_active_preset_id || aiCfg.ai_filter_active_preset_id || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  const matchedPreset = presets.find((p) => p.id === rawPresetId) || presets[0] || null;
+  const activePresetId = (matchedPreset?.id || rawPresetId || LEGACY_ARCHIVE_PRESET_ID).trim();
+  const activePresetName = (
+    String(payload.ai_filter_active_preset_name || '').trim() ||
+    matchedPreset?.name ||
+    (activePresetId === LEGACY_ARCHIVE_PRESET_ID ? LEGACY_ARCHIVE_PRESET_NAME : activePresetId)
+  ).slice(0, 60);
+
+  const rawFolder =
+    String(payload.ai_filter_active_preset_folder || '').trim() ||
+    String(matchedPreset?.folderName || '').trim() ||
+    activePresetName;
+  const presetFolderName = sanitizePresetFolderName(rawFolder, undefined, activePresetId);
+  const baseRoot = path.resolve(resolvedDir);
+  let presetDir = path.resolve(baseRoot, presetFolderName);
+  if (presetDir !== baseRoot && !presetDir.startsWith(baseRoot + path.sep)) {
+    presetDir = baseRoot;
+  }
+
+  const rawSkipPassed =
+    payload.ai_filter_skip_passed_preset_ids !== undefined
+      ? payload.ai_filter_skip_passed_preset_ids
+      : matchedPreset?.skipPassedPresetIds ?? aiCfg.ai_filter_skip_passed_preset_ids;
+  const rawSkipRejected =
+    payload.ai_filter_skip_rejected_preset_ids !== undefined
+      ? payload.ai_filter_skip_rejected_preset_ids
+      : matchedPreset?.skipRejectedPresetIds ?? aiCfg.ai_filter_skip_rejected_preset_ids;
+
+  const skipPassedPresetIds = Array.isArray(rawSkipPassed)
+    ? normalizePresetIdList(rawSkipPassed)
+    : activePresetId
+      ? [activePresetId]
+      : [];
+  const skipRejectedPresetIds = Array.isArray(rawSkipRejected)
+    ? normalizePresetIdList(rawSkipRejected)
+    : activePresetId
+      ? [activePresetId]
+      : [];
+
+  return {
+    activePresetId,
+    activePresetName,
+    presetFolderName,
+    presetDir,
+    skipPassedPresetIds,
+    skipRejectedPresetIds,
+    aiCfg,
+  };
+}
+
+function ensureAiFilterPresetFolder(opts: {
+  outputDir?: string;
+  folderName?: string;
+  oldFolderName?: string;
+  presetId?: string;
+  presetName?: string;
+}): { ok: boolean; root: string; folderName: string; folderPath: string; renamed: boolean } {
+  const { resolvedDir } = resolveConfinedOutputDir(opts.outputDir || './downloads');
+  const baseRoot = path.resolve(resolvedDir);
+  fs.mkdirSync(baseRoot, { recursive: true });
+
+  const safeFolder = sanitizePresetFolderName(
+    opts.folderName || opts.presetName || 'ai_preset',
+    undefined,
+    opts.presetId || 'ai_preset',
+  );
+  const targetDir = path.resolve(baseRoot, safeFolder);
+  if (targetDir !== baseRoot && !targetDir.startsWith(baseRoot + path.sep)) {
+    throw new Error('预设子目录路径越界');
+  }
+
+  let renamed = false;
+  const cleanOld = String(opts.oldFolderName || '').trim();
+  if (cleanOld) {
+    const safeOld = sanitizePresetFolderName(cleanOld, undefined, 'ai_preset');
+    const oldDir = path.resolve(baseRoot, safeOld);
+    if (
+      oldDir !== baseRoot &&
+      oldDir.startsWith(baseRoot + path.sep) &&
+      oldDir !== targetDir &&
+      fs.existsSync(oldDir) &&
+      fs.statSync(oldDir).isDirectory() &&
+      !fs.existsSync(targetDir)
+    ) {
+      try {
+        fs.renameSync(oldDir, targetDir);
+        renamed = true;
+      } catch {
+        // ignore cross-device or permission rename issues
+      }
+    }
+  }
+
+  fs.mkdirSync(targetDir, { recursive: true });
+  if (String(opts.presetId || '').trim() && String(opts.presetName || '').trim()) {
+    renameAiFilterPresetRecords(String(opts.presetId), String(opts.presetName));
+  }
+  return {
+    ok: true,
+    root: baseRoot,
+    folderName: safeFolder,
+    folderPath: targetDir,
+    renamed,
+  };
+}
+
 function buildSimulatedSteps(
   payload: RunTaskPayload,
   urls: string[],
-  outputDir: string,
+  displayDir: string,
+  resolvedDir: string,
   configData: Record<string, unknown>,
   settings: UserSettings,
+  presetCtx?: ResolvedAiPresetContext,
 ): Array<{
   delayMs: number;
   text: string;
@@ -1408,46 +1555,95 @@ function buildSimulatedSteps(
 
   const authorHandle = (payload.author || '').trim().replace(/^@+/, '') || 'x_creator';
 
-  if (payload.ai_filter_enabled) {
-    const aiCfg = normalizeAiFilterSettings(
-      payload as Partial<Record<string, unknown>>,
-      normalizeAiFilterSettings(settings, DEFAULT_AI_FILTER_SETTINGS),
+  if (payload.ai_filter_enabled && presetCtx) {
+    const {
+      activePresetId,
+      activePresetName,
+      presetFolderName,
+      presetDir,
+      skipPassedPresetIds,
+      skipRejectedPresetIds,
+      aiCfg,
+    } = presetCtx;
+    const visionModel = String(
+      payload.ai_vision_model || settings.ai_vision_model || settings.grok_model || 'gemini-4-hydrogen',
     );
-    const visionModel = String(payload.ai_vision_model || settings.ai_vision_model || settings.grok_model || 'gemini-4-hydrogen');
     const batchSize = aiCfg.ai_filter_batch_size;
-    const sampleItems = [
+    const skipByName = payload.skip_existing_by_name ?? true;
+    const noSkip = Boolean(payload.no_skip);
+
+    fs.mkdirSync(presetDir, { recursive: true });
+    const folderIdx = skipByName && !noSkip ? scanFolderMediaIndex(presetDir) : { count: 0, stems: new Set<string>(), xPairKeys: new Set<string>(), xTweetIds: new Set<string>() };
+    const aiIdx = loadAiFilterIndex({
+      passedPresetIds: aiCfg.ai_filter_skip_passed && !noSkip ? skipPassedPresetIds : [],
+      rejectedPresetIds: aiCfg.ai_filter_skip_rejected && !noSkip ? skipRejectedPresetIds : [],
+    });
+
+    const samplePool = [
       { id: '1897421583019241472_1', tid: '1897421583019241472', match: true, reason: '前景脱靴展示黑丝足底' },
       { id: '1897420911243890688_1', tid: '1897420911243890688', match: false, reason: '普通半身立绘未突出鞋袜' },
       { id: '1897419442018230272_1', tid: '1897419442018230272', match: true, reason: '手拎乐福鞋与白袜特写' },
     ];
+
+    const candidates: typeof samplePool = [];
+    let dedupSkipped = 0;
+    for (const s of samplePool) {
+      let isDup = false;
+      if (!noSkip) {
+        if (
+          skipByName &&
+          (folderIdx.xPairKeys.has(s.id) || folderIdx.xTweetIds.has(s.tid) || folderIdx.stems.has(s.id.toLowerCase()))
+        ) {
+          isDup = true;
+        } else if (aiCfg.ai_filter_skip_passed && (aiIdx.passedPairs.has(s.id) || aiIdx.passedIds.has(s.tid))) {
+          isDup = true;
+        } else if (aiCfg.ai_filter_skip_rejected && (aiIdx.rejectedPairs.has(s.id) || aiIdx.rejectedIds.has(s.tid))) {
+          isDup = true;
+        }
+      }
+      if (isDup) {
+        dedupSkipped += 1;
+      } else {
+        candidates.push(s);
+      }
+    }
+
     steps.push({
       delayMs: 360,
-      text: `[AI 视觉筛选] 已启用（云端演练）｜识图模型: ${visionModel}｜每批并发: ${batchSize}｜已排除视频与 GIF`,
+      text: `[AI 视觉筛选] 当前预设: 「${activePresetName}」｜独立目录: ${presetFolderName}/｜识图模型: ${visionModel}｜待审 ${candidates.length} 张（预设去重跳过 ${dedupSkipped} 条）`,
       level: 'info',
       onTrigger: (mgr) => {
         mgr.setAiFilter({
           enabled: true,
-          phase: 'collecting',
+          phase: candidates.length === 0 ? 'done' : 'collecting',
           model: visionModel,
+          preset_id: activePresetId,
+          preset_name: activePresetName,
+          preset_folder: presetFolderName,
           batch_index: 0,
-          total_batches: 1,
+          total_batches: candidates.length > 0 ? 1 : 0,
           batch_size: batchSize,
-          total_candidates: 4,
-          queued_images: 3,
+          total_candidates: samplePool.length + 1,
+          queued_images: candidates.length,
           processed: 0,
           matched: 0,
           skipped: 0,
-          dedup_skipped: 0,
+          dedup_skipped: dedupSkipped,
           videos_filtered: 1,
           errors: 0,
           recent_items: [],
         });
       },
     });
+
+    if (candidates.length === 0) {
+      return steps;
+    }
+
     if (simulate) {
       steps.push({
         delayMs: 700,
-        text: `# [模拟送审] 发现 3 张图片待送审（每批 ${batchSize} 张），模拟模式未调用视觉 API`,
+        text: `# [模拟送审] 发现 ${candidates.length} 张图片待送审 -> ${presetFolderName}/（模拟模式未调用视觉 API）`,
         level: 'simulate',
         statDelta: 'downloaded',
         onTrigger: (mgr) => {
@@ -1455,15 +1651,18 @@ function buildSimulatedSteps(
             enabled: true,
             phase: 'done',
             model: visionModel,
+            preset_id: activePresetId,
+            preset_name: activePresetName,
+            preset_folder: presetFolderName,
             batch_index: 0,
             total_batches: 1,
             batch_size: batchSize,
-            total_candidates: 4,
-            queued_images: 3,
+            total_candidates: samplePool.length + 1,
+            queued_images: candidates.length,
             processed: 0,
             matched: 0,
             skipped: 0,
-            dedup_skipped: 0,
+            dedup_skipped: dedupSkipped,
             videos_filtered: 1,
             errors: 0,
             recent_items: [],
@@ -1474,6 +1673,8 @@ function buildSimulatedSteps(
     }
 
     const recent: Array<{
+      preset_id?: string;
+      preset_name?: string;
       x_pair_key: string;
       x_tweet_id: string;
       author: string;
@@ -1487,45 +1688,106 @@ function buildSimulatedSteps(
     }> = [];
     let matchedCnt = 0;
     let skippedCnt = 0;
-    sampleItems.forEach((s, i) => {
+    const folderMode = payload.folder_mode || 'flat';
+
+    candidates.forEach((s, i) => {
       if (s.match) matchedCnt += 1;
       else skippedCnt += 1;
+      const fname = `${s.id}.png`;
+      const sourceUrl = `https://x.com/${authorHandle}/status/${s.tid}`;
+      const mediaUrl = `https://pbs.twimg.com/media/${s.id}.jpg`;
+      const thumbUrl = `https://pbs.twimg.com/media/${s.id}?format=jpg&name=small`;
+      const origUrl = `https://pbs.twimg.com/media/${s.id}?format=jpg&name=orig`;
+
       recent.push({
+        preset_id: activePresetId,
+        preset_name: activePresetName,
         x_pair_key: s.id,
         x_tweet_id: s.tid,
         author: authorHandle,
-        filename: `${s.id}.jpg`,
-        media_url: `https://pbs.twimg.com/media/${s.id}.jpg`,
-        thumb_url: `https://pbs.twimg.com/media/${s.id}?format=jpg&name=small`,
-        orig_url: `https://pbs.twimg.com/media/${s.id}?format=jpg&name=orig`,
-        source_url: `https://x.com/${authorHandle}/status/${s.tid}`,
+        filename: fname,
+        media_url: mediaUrl,
+        thumb_url: thumbUrl,
+        orig_url: origUrl,
+        source_url: sourceUrl,
         verdict: s.match ? 'match' : 'skip',
         reason: s.reason,
       });
       const snapRecent = [...recent];
       const mSnap = matchedCnt;
       const skSnap = skippedCnt;
+      const relPath =
+        folderMode === 'author'
+          ? `${presetFolderName}/${authorHandle}/${fname}`
+          : `${presetFolderName}/${fname}`;
       steps.push({
-        delayMs: 650 + i * 420,
+        delayMs: 650 + i * 320,
         text: s.match
-          ? `[AI 命中] ${outputDir}/${s.id}.jpg | ${s.reason}`
-          : `# [AI 跳过] ${s.id}.jpg | ${s.reason} | https://x.com/${authorHandle}/status/${s.tid}`,
+          ? `[AI 命中] ${relPath} | ${s.reason}`
+          : `# [AI 跳过] ${fname} | ${s.reason} | ${sourceUrl}`,
         level: s.match ? 'success' : 'skip',
         statDelta: s.match ? 'downloaded' : 'skipped',
         onTrigger: (mgr) => {
+          if (s.match) {
+            const subDir = folderMode === 'author' ? path.join(presetDir, authorHandle) : presetDir;
+            fs.mkdirSync(subDir, { recursive: true });
+            const targetFile = path.join(subDir, fname);
+            fs.writeFileSync(targetFile, SAMPLE_SIM_PNG_BYTES);
+            appendHistoryEntry({ filename: fname, platformId: `x:${s.id}`, url: sourceUrl });
+            upsertAiFilterRecord({
+              preset_id: activePresetId,
+              preset_name: activePresetName,
+              verdict: 'passed',
+              x_pair_key: s.id,
+              x_tweet_id: s.tid,
+              author: authorHandle,
+              filename: fname,
+              media_url: mediaUrl,
+              thumb_url: thumbUrl,
+              orig_url: origUrl,
+              source_url: sourceUrl,
+              reason: s.reason,
+              model: visionModel,
+            });
+            mgr.addArtifact({
+              name: fname,
+              relPath,
+              kind: 'image',
+              size: SAMPLE_SIM_PNG_BYTES.length,
+            });
+          } else {
+            upsertAiFilterRecord({
+              preset_id: activePresetId,
+              preset_name: activePresetName,
+              verdict: 'rejected',
+              x_pair_key: s.id,
+              x_tweet_id: s.tid,
+              author: authorHandle,
+              filename: fname,
+              media_url: mediaUrl,
+              thumb_url: thumbUrl,
+              orig_url: origUrl,
+              source_url: sourceUrl,
+              reason: s.reason,
+              model: visionModel,
+            });
+          }
           mgr.setAiFilter({
             enabled: true,
-            phase: i === sampleItems.length - 1 ? 'done' : 'filtering',
+            phase: i === candidates.length - 1 ? 'done' : 'filtering',
             model: visionModel,
+            preset_id: activePresetId,
+            preset_name: activePresetName,
+            preset_folder: presetFolderName,
             batch_index: 1,
             total_batches: 1,
             batch_size: batchSize,
-            total_candidates: 4,
-            queued_images: 3,
+            total_candidates: samplePool.length + 1,
+            queued_images: candidates.length,
             processed: i + 1,
             matched: mSnap,
             skipped: skSnap,
-            dedup_skipped: 0,
+            dedup_skipped: dedupSkipped,
             videos_filtered: 1,
             errors: 0,
             recent_items: snapRecent,
@@ -1543,8 +1805,11 @@ function buildSimulatedSteps(
   });
 
   const { videosOnly } = resolveEffectiveMediaMode(payload);
-  const ext = videosOnly ? 'mp4' : 'jpg';
+  const ext = videosOnly ? 'mp4' : 'png';
   const tpl = payload.filename_template?.trim() || '{tweet_id}_{num}.{extension}';
+  const useArchive = payload.use_archive ?? true;
+  const noSkip = Boolean(payload.no_skip);
+  const hist = useArchive && !noSkip ? loadHistoryIndex() : null;
 
   const sampleIds = ['1897421583019241472', '1897420911243890688', '1897419442018230272'];
   urls.slice(0, 3).forEach((targetUrl, uIdx) => {
@@ -1555,6 +1820,7 @@ function buildSimulatedSteps(
     });
 
     const tweetId = sampleIds[uIdx % sampleIds.length];
+    const pairKey = `${tweetId}_1`;
     const resolvedName = tpl
       .replace(/\{tweet_id\}/g, tweetId)
       .replace(/\{num\}/g, '1')
@@ -1564,8 +1830,11 @@ function buildSimulatedSteps(
 
     const fullFilePath =
       payload.folder_mode === 'author'
-        ? `${outputDir}/twitter/${authorHandle}/${resolvedName}`
-        : `${outputDir}/${resolvedName}`;
+        ? `${displayDir}/twitter/${authorHandle}/${resolvedName}`
+        : `${displayDir}/${resolvedName}`;
+
+    const isInGlobalHist =
+      Boolean(hist) && (hist!.xPairKeys.has(pairKey) || hist!.xTweetIds.has(tweetId));
 
     if (simulate) {
       steps.push({
@@ -1574,18 +1843,54 @@ function buildSimulatedSteps(
         level: 'simulate',
         statDelta: 'downloaded',
       });
-    } else {
+    } else if (isInGlobalHist) {
       steps.push({
         delayMs: 740 + uIdx * 650,
-        text: `${fullFilePath} (来源: https://x.com/${authorHandle}/status/${tweetId})`,
+        text: `# ${fullFilePath} (已在全局去重记录中，自动跳过)`,
+        level: 'skip',
+        statDelta: 'skipped',
+      });
+    } else {
+      const sourceUrl = `https://x.com/${authorHandle}/status/${tweetId}`;
+      steps.push({
+        delayMs: 740 + uIdx * 650,
+        text: `${fullFilePath} (来源: ${sourceUrl})`,
         level: 'success',
         statDelta: 'downloaded',
+        onTrigger: (mgr) => {
+          if (!videosOnly) {
+            const targetSubDir =
+              payload.folder_mode === 'author'
+                ? path.join(resolvedDir, 'twitter', authorHandle)
+                : resolvedDir;
+            fs.mkdirSync(targetSubDir, { recursive: true });
+            const targetFile = path.join(targetSubDir, resolvedName);
+            fs.writeFileSync(targetFile, SAMPLE_SIM_PNG_BYTES);
+            const rel =
+              payload.folder_mode === 'author'
+                ? `twitter/${authorHandle}/${resolvedName}`
+                : resolvedName;
+            mgr.addArtifact({
+              name: resolvedName,
+              relPath: rel,
+              kind: 'image',
+              size: SAMPLE_SIM_PNG_BYTES.length,
+            });
+          }
+          if (useArchive) {
+            appendHistoryEntry({
+              filename: resolvedName,
+              platformId: `x:${pairKey}`,
+              url: sourceUrl,
+            });
+          }
+        },
       });
-      if (uIdx === 1 && (payload.use_archive ?? true)) {
+      if (uIdx === 1 && useArchive) {
         const skippedId = '1897415022310891520';
         steps.push({
           delayMs: 920 + uIdx * 650,
-          text: `# ${outputDir}/${skippedId}_1.${ext} (已在本地去重记录中，自动跳过)`,
+          text: `# ${displayDir}/${skippedId}_1.${ext} (已在本地去重记录中，自动跳过)`,
           level: 'skip',
           statDelta: 'skipped',
         });
@@ -2194,6 +2499,11 @@ async function createServer() {
         ai_api_keys: aiApiKeys,
       };
       saveLocalUserSettings(userSettings);
+      for (const preset of nextAiFilter.ai_filter_prompt_presets) {
+        if (preset.id && preset.name) {
+          renameAiFilterPresetRecords(preset.id, preset.name);
+        }
+      }
       translateCache.clear();
       if (proxyMode === 'auto') {
         autoSyncSystemProxy({ forceProbe: true });
@@ -2287,7 +2597,28 @@ async function createServer() {
         ...nextCfg,
       };
       saveLocalUserSettings(userSettings);
-      res.json({ ok: true, ai_filter_settings: nextCfg });
+      for (const preset of nextCfg.ai_filter_prompt_presets) {
+        if (preset.id && preset.name) {
+          renameAiFilterPresetRecords(preset.id, preset.name);
+        }
+      }
+      res.json({ ok: true, ai_filter_settings: nextCfg, ai_filter_counts: getAiFilterCounts() });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/ai-filter/presets/ensure-folder', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const result = ensureAiFilterPresetFolder({
+        outputDir: String(body.output_dir || './downloads'),
+        folderName: String(body.folder_name || body.folderName || ''),
+        oldFolderName: String(body.old_folder_name || body.oldFolderName || ''),
+        presetId: String(body.preset_id || body.presetId || ''),
+        presetName: String(body.preset_name || body.presetName || ''),
+      });
+      res.json(result);
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
     }
@@ -3888,20 +4219,66 @@ async function createServer() {
 
     const useArchive = payload.use_archive ?? true;
     const skipByName = payload.skip_existing_by_name ?? true;
-    const hist = useArchive && !payload.no_skip ? loadHistoryIndex() : null;
-    const folderIdx =
-      skipByName && !payload.no_skip
-        ? scanFolderMediaIndex(resolvedDir)
-        : { count: 0, stems: new Set<string>(), xPairKeys: new Set<string>(), xTweetIds: new Set<string>() };
+    const isAiFilter = Boolean(payload.ai_filter_enabled);
+    const presetCtx = isAiFilter ? resolveAiPresetContext(payload, resolvedDir, userSettings) : undefined;
+
     const mergedXPairKeys = new Set<string>();
     const mergedXTweetIds = new Set<string>();
-    if (hist) {
-      hist.xPairKeys.forEach((k) => mergedXPairKeys.add(k));
-      hist.xTweetIds.forEach((k) => mergedXTweetIds.add(k));
-    }
-    if (skipByName && !payload.no_skip) {
-      folderIdx.xPairKeys.forEach((k) => mergedXPairKeys.add(k));
-      folderIdx.xTweetIds.forEach((k) => mergedXTweetIds.add(k));
+    const preLogs: string[] = [];
+    let effectiveRunDir = resolvedDir;
+    let effectiveDisplayDir = displayDir;
+
+    if (isAiFilter && presetCtx) {
+      effectiveRunDir = presetCtx.presetDir;
+      effectiveDisplayDir = `${displayDir.replace(/[\\/]+$/, '')}/${presetCtx.presetFolderName}`;
+      fs.mkdirSync(presetCtx.presetDir, { recursive: true });
+      const aiIdx = loadAiFilterIndex({
+        passedPresetIds: presetCtx.aiCfg.ai_filter_skip_passed && !payload.no_skip ? presetCtx.skipPassedPresetIds : [],
+        rejectedPresetIds: presetCtx.aiCfg.ai_filter_skip_rejected && !payload.no_skip ? presetCtx.skipRejectedPresetIds : [],
+      });
+      const folderIdx =
+        skipByName && !payload.no_skip
+          ? scanFolderMediaIndex(presetCtx.presetDir)
+          : { count: 0, stems: new Set<string>(), xPairKeys: new Set<string>(), xTweetIds: new Set<string>() };
+      if (!payload.no_skip) {
+        if (presetCtx.aiCfg.ai_filter_skip_passed) {
+          aiIdx.passedPairs.forEach((k) => mergedXPairKeys.add(k));
+          aiIdx.passedIds.forEach((k) => mergedXTweetIds.add(k));
+        }
+        if (presetCtx.aiCfg.ai_filter_skip_rejected) {
+          aiIdx.rejectedPairs.forEach((k) => mergedXPairKeys.add(k));
+          aiIdx.rejectedIds.forEach((k) => mergedXTweetIds.add(k));
+        }
+        if (skipByName) {
+          folderIdx.xPairKeys.forEach((k) => mergedXPairKeys.add(k));
+          folderIdx.xTweetIds.forEach((k) => mergedXTweetIds.add(k));
+        }
+      }
+      preLogs.push(
+        `已加载预设「${presetCtx.activePresetName}」独立去重库（通过 ${aiIdx.passedPairs.size + aiIdx.passedIds.size} 条，淘汰 ${aiIdx.rejectedPairs.size + aiIdx.rejectedIds.size} 条）与目录「${presetCtx.presetFolderName}/」（已有媒体 ${folderIdx.count} 个），已忽略全局去重记录。`,
+      );
+    } else {
+      const hist = useArchive && !payload.no_skip ? loadHistoryIndex() : null;
+      const folderIdx =
+        skipByName && !payload.no_skip
+          ? scanFolderMediaIndex(resolvedDir)
+          : { count: 0, stems: new Set<string>(), xPairKeys: new Set<string>(), xTweetIds: new Set<string>() };
+      if (hist) {
+        hist.xPairKeys.forEach((k) => mergedXPairKeys.add(k));
+        hist.xTweetIds.forEach((k) => mergedXTweetIds.add(k));
+      }
+      if (skipByName && !payload.no_skip) {
+        folderIdx.xPairKeys.forEach((k) => mergedXPairKeys.add(k));
+        folderIdx.xTweetIds.forEach((k) => mergedXTweetIds.add(k));
+      }
+      if (!payload.no_skip && (useArchive || skipByName)) {
+        const notes: string[] = [];
+        if (hist) notes.push(`全局去重文本（${hist.total} 条记录）`);
+        if (skipByName) notes.push(`保存目录已有媒体（${folderIdx.count} 个）`);
+        if (notes.length > 0) {
+          preLogs.push(`已加载${notes.join('与')}，命中将自动跳过。`);
+        }
+      }
     }
 
     const configData = buildTwitterConfig(payload, userSettings, {
@@ -3910,28 +4287,19 @@ async function createServer() {
     });
     const bin = findGalleryDlBinary();
     const exeLabel = bin || 'gallery-dl';
-    const cmd = buildCliPreview(exeLabel, payload, userSettings, urls, displayDir);
+    const cmd = buildCliPreview(exeLabel, payload, userSettings, urls, effectiveDisplayDir);
     const displayCmd = cmd.join(' ');
     const taskType = payload.simulate ? 'simulate' : 'download';
-    const preLogs: string[] = [];
-    if (!payload.no_skip && (useArchive || skipByName)) {
-      const notes: string[] = [];
-      if (hist) notes.push(`全局去重文本（${hist.total} 条记录）`);
-      if (skipByName) notes.push(`保存目录已有媒体（${folderIdx.count} 个）`);
-      if (notes.length > 0) {
-        preLogs.push(`已加载${notes.join('与')}，命中将自动跳过。`);
-      }
-    }
 
     try {
       if (bin) {
-        fs.mkdirSync(resolvedDir, { recursive: true });
+        fs.mkdirSync(effectiveRunDir, { recursive: true });
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdl-run-'));
         try {
           if (process.platform !== 'win32') fs.chmodSync(tmpDir, 0o700);
           const cfgPath = path.join(tmpDir, 'runtime_config.json');
           fs.writeFileSync(cfgPath, JSON.stringify(configData, null, 2), { encoding: 'utf-8', mode: 0o600 });
-          const realCmd = buildCliPreview(bin, payload, userSettings, urls, resolvedDir);
+          const realCmd = buildCliPreview(bin, payload, userSettings, urls, effectiveRunDir);
           const cfgIdx = realCmd.indexOf('runtime_config.json');
           if (cfgIdx !== -1) realCmd[cfgIdx] = cfgPath;
           if (payload.batch_mode || urls.length > 1) {
@@ -3955,9 +4323,9 @@ async function createServer() {
             displayCmd,
             preLogs,
             process.cwd(),
-            !payload.simulate && useArchive ? (line) => { recordXDownloadLine(line); } : undefined,
+            !payload.simulate && (useArchive || isAiFilter) ? (line) => { recordXDownloadLine(line); } : undefined,
             targetSummary,
-            resolvedDir,
+            effectiveRunDir,
             cleanupTmpDir,
           );
         } catch (runErr) {
@@ -3970,8 +4338,8 @@ async function createServer() {
         }
       } else {
         const targetSummary = urls.length === 1 ? urls[0] : `${urls[0]} (+${urls.length - 1})`;
-        const steps = buildSimulatedSteps(payload, urls, displayDir, configData, userSettings);
-        taskManager.startSimulatedTask(taskType, displayCmd, steps, 'x', targetSummary, resolvedDir);
+        const steps = buildSimulatedSteps(payload, urls, displayDir, resolvedDir, configData, userSettings, presetCtx);
+        taskManager.startSimulatedTask(taskType, displayCmd, steps, 'x', targetSummary, effectiveRunDir);
       }
       res.json({ ok: true, task_type: taskType, command: displayCmd });
     } catch (err) {
@@ -4611,16 +4979,25 @@ async function createServer() {
     const rawVerdict = String(req.query.verdict || 'all').trim().toLowerCase();
     const verdict = rawVerdict === 'passed' || rawVerdict === 'rejected' ? rawVerdict : 'all';
     const q = String(req.query.q || '');
-    const data = listAiFilterRecords(verdict, q);
+    const presetId = String(req.query.preset_id || req.query.presetId || '');
+    const data = listAiFilterRecords(verdict, q, presetId);
     res.json({ ok: true, ...data });
   });
 
   app.post('/api/ai-filter/records/delete', (req: Request, res: Response) => {
-    const body = (req.body || {}) as { id?: number; verdict?: string; clearAll?: boolean };
+    const body = (req.body || {}) as {
+      id?: number;
+      verdict?: string;
+      preset_id?: string;
+      presetId?: string;
+      clearAll?: boolean;
+    };
     const v = body.verdict === 'passed' || body.verdict === 'rejected' ? body.verdict : undefined;
+    const rawPid = typeof body.preset_id === 'string' ? body.preset_id : typeof body.presetId === 'string' ? body.presetId : undefined;
     const result = deleteAiFilterRecords({
       id: typeof body.id === 'number' ? body.id : undefined,
       verdict: v,
+      presetId: rawPid,
       clearAll: Boolean(body.clearAll),
     });
     res.json({ ok: true, ...result });
@@ -4632,17 +5009,41 @@ async function createServer() {
       res.status(400).json({ detail: '请至少选择一条需要补下载的记录' });
       return;
     }
-    const { resolvedDir } = resolveConfinedOutputDir(String(req.body?.output_dir || './downloads'));
+    const rawOutputDir = String(req.body?.output_dir || './downloads');
+    const { resolvedDir } = resolveConfinedOutputDir(rawOutputDir);
     fs.mkdirSync(resolvedDir, { recursive: true });
     const folderMode = String(req.body?.folder_mode || 'flat').trim().toLowerCase();
-    const useArchive = req.body?.use_archive !== false;
-    const saved: Array<{ x_pair_key: string; filename: string; relPath: string; size: number }> = [];
+    const aiCfg = normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS);
+    const presetLookup = new Map(aiCfg.ai_filter_prompt_presets.map((p) => [p.id, p]));
+    const saved: Array<{ preset_id: string; x_pair_key: string; filename: string; relPath: string; size: number }> = [];
     const failed: Array<{ x_pair_key: string; error: string }> = [];
     const allowedHostRe = /(?:^|\.)(?:twimg\.com|x\.com|twitter\.com)$/i;
 
     for (const item of rawItems.slice(0, 100)) {
       const pairKey = String(item.x_pair_key || item.x_tweet_id || '').trim();
       const origUrl = String(item.orig_url || item.media_url || '').trim();
+      const itemPresetId =
+        String(item.preset_id || req.body?.preset_id || '')
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 64) || LEGACY_ARCHIVE_PRESET_ID;
+      const matchedPreset = presetLookup.get(itemPresetId);
+      const itemPresetName = (
+        String(item.preset_name || '').trim() ||
+        matchedPreset?.name ||
+        (itemPresetId === LEGACY_ARCHIVE_PRESET_ID ? LEGACY_ARCHIVE_PRESET_NAME : itemPresetId)
+      ).slice(0, 60);
+      const rawFolder =
+        String(item.preset_folder || req.body?.preset_folder || '').trim() ||
+        matchedPreset?.folderName ||
+        itemPresetName;
+      const safePresetFolder = sanitizePresetFolderName(rawFolder, undefined, itemPresetId);
+      const presetDir = path.resolve(resolvedDir, safePresetFolder);
+      if (presetDir !== resolvedDir && !presetDir.startsWith(resolvedDir + path.sep)) {
+        failed.push({ x_pair_key: pairKey, error: '预设子目录路径无效' });
+        continue;
+      }
+
       try {
         const parsed = new URL(origUrl);
         if (!['http:', 'https:'].includes(parsed.protocol) || !allowedHostRe.test(parsed.hostname)) {
@@ -4656,21 +5057,20 @@ async function createServer() {
           const buf = Buffer.from(await resp.arrayBuffer());
           const author = String(item.author || 'unknown').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || 'unknown';
           const fname = path.basename(String(item.filename || `${pairKey || Date.now()}.jpg`).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_'));
-          const targetDir = folderMode !== 'flat' ? path.join(resolvedDir, 'twitter', author) : resolvedDir;
+          const targetDir = folderMode !== 'flat' ? path.join(presetDir, author) : presetDir;
           fs.mkdirSync(targetDir, { recursive: true });
-          const targetPath = resolveConfinedFilePath(
-            folderMode !== 'flat' ? `twitter/${author}/${fname}` : fname,
-            String(req.body?.output_dir || './downloads'),
-          );
+          const relTarget = folderMode !== 'flat' ? `${safePresetFolder}/${author}/${fname}` : `${safePresetFolder}/${fname}`;
+          const targetPath = resolveConfinedFilePath(relTarget, rawOutputDir);
           fs.writeFileSync(targetPath, buf);
-          const sourceUrl = String(item.source_url || '').trim();
-          if (useArchive) {
-            appendHistoryEntry({ filename: fname, platformId: `x:${pairKey}`, url: sourceUrl });
-          }
+          const tid = String(item.x_tweet_id || '').trim();
+          const sourceUrl = String(item.source_url || (tid ? `https://x.com/${author}/status/${tid}` : '')).trim();
+          appendHistoryEntry({ filename: fname, platformId: `x:${pairKey || fname}`, url: sourceUrl });
           upsertAiFilterRecord({
+            preset_id: itemPresetId,
+            preset_name: itemPresetName,
             verdict: 'passed',
             x_pair_key: pairKey || fname,
-            x_tweet_id: String(item.x_tweet_id || ''),
+            x_tweet_id: tid,
             author,
             filename: fname,
             media_url: String(item.media_url || origUrl),
@@ -4681,6 +5081,7 @@ async function createServer() {
             model: 'manual_rescue',
           });
           saved.push({
+            preset_id: itemPresetId,
             x_pair_key: pairKey,
             filename: fname,
             relPath: path.relative(resolvedDir, targetPath).replace(/\\/g, '/'),

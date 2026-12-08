@@ -156,6 +156,126 @@ function parseHistoryParts(filename: string, platformId: string) {
   };
 }
 
+const LEGACY_ARCHIVE_PRESET_ID = 'preset-legacy-archive';
+const LEGACY_ARCHIVE_PRESET_NAME = '历史默认预设';
+
+function normalizeRecordPresetId(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  return cleaned || LEGACY_ARCHIVE_PRESET_ID;
+}
+
+function normalizeRecordPresetName(raw: unknown, presetId: string): string {
+  const cleaned = String(raw ?? '').trim().slice(0, 60);
+  if (cleaned) return cleaned;
+  return presetId === LEGACY_ARCHIVE_PRESET_ID ? LEGACY_ARCHIVE_PRESET_NAME : presetId;
+}
+
+function migrateAiFilterRecordsTable(db: DatabaseSync): void {
+  const cols = (db.prepare('PRAGMA table_info(ai_filter_records)').all() as Array<{ name: string }>).map(
+    (c) => c.name,
+  );
+  const hasPresetCols = cols.includes('preset_id') && cols.includes('preset_name');
+  let hasPresetUniqueIdx = false;
+  if (hasPresetCols) {
+    const indexes = db.prepare('PRAGMA index_list(ai_filter_records)').all() as Array<{
+      name: string;
+      unique: number;
+    }>;
+    for (const idx of indexes) {
+      if (!idx.unique) continue;
+      const idxCols = (
+        db.prepare(`PRAGMA index_info("${String(idx.name).replace(/"/g, '""')}")`).all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      if (
+        idxCols.length === 3 &&
+        idxCols[0] === 'preset_id' &&
+        idxCols[1] === 'verdict' &&
+        idxCols[2] === 'x_pair_key'
+      ) {
+        hasPresetUniqueIdx = true;
+        break;
+      }
+    }
+  }
+
+  if (hasPresetCols && hasPresetUniqueIdx) {
+    db.prepare(
+      `UPDATE ai_filter_records
+       SET preset_id = '${LEGACY_ARCHIVE_PRESET_ID}',
+           preset_name = CASE WHEN TRIM(preset_name) = '' THEN '${LEGACY_ARCHIVE_PRESET_NAME}' ELSE preset_name END
+       WHERE TRIM(preset_id) = ''`,
+    ).run();
+    return;
+  }
+
+  const selPresetId = cols.includes('preset_id')
+    ? `COALESCE(NULLIF(TRIM(preset_id), ''), '${LEGACY_ARCHIVE_PRESET_ID}')`
+    : `'${LEGACY_ARCHIVE_PRESET_ID}'`;
+  const selPresetName = cols.includes('preset_name')
+    ? `COALESCE(NULLIF(TRIM(preset_name), ''), '${LEGACY_ARCHIVE_PRESET_NAME}')`
+    : `'${LEGACY_ARCHIVE_PRESET_NAME}'`;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      CREATE TABLE ai_filter_records_migrated (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        preset_id TEXT NOT NULL DEFAULT '${LEGACY_ARCHIVE_PRESET_ID}',
+        preset_name TEXT NOT NULL DEFAULT '${LEGACY_ARCHIVE_PRESET_NAME}',
+        verdict TEXT NOT NULL,
+        x_pair_key TEXT DEFAULT '',
+        x_tweet_id TEXT DEFAULT '',
+        author TEXT DEFAULT '',
+        filename TEXT DEFAULT '',
+        media_url TEXT DEFAULT '',
+        thumb_url TEXT DEFAULT '',
+        orig_url TEXT DEFAULT '',
+        source_url TEXT DEFAULT '',
+        reason TEXT DEFAULT '',
+        model TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        UNIQUE(preset_id, verdict, x_pair_key)
+      );
+      INSERT OR IGNORE INTO ai_filter_records_migrated (
+        id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename,
+        media_url, thumb_url, orig_url, source_url, reason, model, created_at
+      )
+      SELECT
+        id,
+        ${selPresetId},
+        ${selPresetName},
+        verdict,
+        x_pair_key,
+        x_tweet_id,
+        author,
+        filename,
+        media_url,
+        thumb_url,
+        orig_url,
+        source_url,
+        reason,
+        model,
+        created_at
+      FROM ai_filter_records;
+      DROP TABLE ai_filter_records;
+      ALTER TABLE ai_filter_records_migrated RENAME TO ai_filter_records;
+      CREATE INDEX IF NOT EXISTS idx_ai_filter_preset_verdict_tid ON ai_filter_records(preset_id, verdict, x_tweet_id);
+      CREATE INDEX IF NOT EXISTS idx_ai_filter_verdict_tid ON ai_filter_records(verdict, x_tweet_id);
+    `);
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+}
+
 function getDb(): DatabaseSync {
   if (dbInstance) return dbInstance;
   const dbPath = getDbFilePath();
@@ -219,6 +339,8 @@ function getDb(): DatabaseSync {
 
     CREATE TABLE IF NOT EXISTS ai_filter_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      preset_id TEXT NOT NULL DEFAULT 'preset-legacy-archive',
+      preset_name TEXT NOT NULL DEFAULT '历史默认预设',
       verdict TEXT NOT NULL,
       x_pair_key TEXT DEFAULT '',
       x_tweet_id TEXT DEFAULT '',
@@ -231,10 +353,13 @@ function getDb(): DatabaseSync {
       reason TEXT DEFAULT '',
       model TEXT DEFAULT '',
       created_at TEXT NOT NULL,
-      UNIQUE(verdict, x_pair_key)
+      UNIQUE(preset_id, verdict, x_pair_key)
     );
     CREATE INDEX IF NOT EXISTS idx_ai_filter_verdict_tid ON ai_filter_records(verdict, x_tweet_id);
   `);
+
+  migrateAiFilterRecordsTable(db);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_ai_filter_preset_verdict_tid ON ai_filter_records(preset_id, verdict, x_tweet_id);`);
 
   // One-time import from legacy downloaded_history.txt if SQLite table is empty
   const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
@@ -920,6 +1045,8 @@ export function replaceCustomLexiconEntries(
 
 export interface AiFilterRecordRow {
   id: number;
+  preset_id: string;
+  preset_name: string;
   verdict: 'passed' | 'rejected';
   x_pair_key: string;
   x_tweet_id: string;
@@ -934,22 +1061,125 @@ export interface AiFilterRecordRow {
   created_at: string;
 }
 
-export function getAiFilterCounts(): { passed: number; rejected: number } {
+export interface AiFilterPresetCounts {
+  preset_id: string;
+  preset_name: string;
+  passed: number;
+  rejected: number;
+}
+
+export interface AiFilterCountsSummary {
+  passed: number;
+  rejected: number;
+  byPreset: Record<string, AiFilterPresetCounts>;
+}
+
+export function getAiFilterCounts(): AiFilterCountsSummary {
   const db = getDb();
-  const rows = db.prepare('SELECT verdict, COUNT(*) AS cnt FROM ai_filter_records GROUP BY verdict').all() as Array<{
+  const rows = db
+    .prepare(
+      `SELECT preset_id, MAX(preset_name) AS preset_name, verdict, COUNT(*) AS cnt
+       FROM ai_filter_records
+       GROUP BY preset_id, verdict`,
+    )
+    .all() as Array<{
+    preset_id: string;
+    preset_name: string;
     verdict: string;
     cnt: number;
   }>;
-  const counts = { passed: 0, rejected: 0 };
+  const counts: AiFilterCountsSummary = { passed: 0, rejected: 0, byPreset: {} };
   for (const r of rows) {
+    const pid = normalizeRecordPresetId(r.preset_id);
+    const pname = normalizeRecordPresetName(r.preset_name, pid);
     const v = String(r.verdict || '').trim().toLowerCase();
-    if (v === 'passed') counts.passed = Number(r.cnt || 0);
-    if (v === 'rejected') counts.rejected = Number(r.cnt || 0);
+    const cnt = Number(r.cnt || 0);
+    if (!counts.byPreset[pid]) {
+      counts.byPreset[pid] = {
+        preset_id: pid,
+        preset_name: pname,
+        passed: 0,
+        rejected: 0,
+      };
+    } else if (pname && counts.byPreset[pid].preset_name === pid) {
+      counts.byPreset[pid].preset_name = pname;
+    }
+    if (v === 'passed') {
+      counts.passed += cnt;
+      counts.byPreset[pid].passed += cnt;
+    } else if (v === 'rejected') {
+      counts.rejected += cnt;
+      counts.byPreset[pid].rejected += cnt;
+    }
   }
   return counts;
 }
 
+export function loadAiFilterIndex(opts?: {
+  passedPresetIds?: string[];
+  rejectedPresetIds?: string[];
+}): {
+  passedPairs: Set<string>;
+  passedIds: Set<string>;
+  rejectedPairs: Set<string>;
+  rejectedIds: Set<string>;
+  counts: AiFilterCountsSummary;
+} {
+  const db = getDb();
+  const passedPairs = new Set<string>();
+  const passedIds = new Set<string>();
+  const rejectedPairs = new Set<string>();
+  const rejectedIds = new Set<string>();
+
+  const loadForVerdict = (
+    verdict: 'passed' | 'rejected',
+    presetIds: string[] | undefined,
+    pairTarget: Set<string>,
+    idTarget: Set<string>,
+  ) => {
+    if (Array.isArray(presetIds)) {
+      const cleanIds = presetIds.map((x) => normalizeRecordPresetId(x)).filter(Boolean);
+      if (cleanIds.length === 0) return;
+      const placeholders = cleanIds.map(() => '?').join(', ');
+      const rows = db
+        .prepare(
+          `SELECT x_pair_key, x_tweet_id FROM ai_filter_records WHERE verdict = ? AND preset_id IN (${placeholders})`,
+        )
+        .all(verdict, ...cleanIds) as Array<{ x_pair_key: string; x_tweet_id: string }>;
+      for (const r of rows) {
+        const pk = String(r.x_pair_key || '').trim();
+        const tid = String(r.x_tweet_id || '').trim();
+        if (pk) pairTarget.add(pk);
+        else if (tid) idTarget.add(tid);
+      }
+      return;
+    }
+    const rows = db
+      .prepare('SELECT x_pair_key, x_tweet_id FROM ai_filter_records WHERE verdict = ?')
+      .all(verdict) as Array<{ x_pair_key: string; x_tweet_id: string }>;
+    for (const r of rows) {
+      const pk = String(r.x_pair_key || '').trim();
+      const tid = String(r.x_tweet_id || '').trim();
+      if (pk) pairTarget.add(pk);
+      else if (tid) idTarget.add(tid);
+    }
+  };
+
+  loadForVerdict('passed', opts?.passedPresetIds, passedPairs, passedIds);
+  loadForVerdict('rejected', opts?.rejectedPresetIds, rejectedPairs, rejectedIds);
+
+  return {
+    passedPairs,
+    passedIds,
+    rejectedPairs,
+    rejectedIds,
+    counts: getAiFilterCounts(),
+  };
+}
+
 export function upsertAiFilterRecord(input: {
+  preset_id?: string;
+  preset_name?: string;
   verdict: 'passed' | 'rejected';
   x_pair_key: string;
   x_tweet_id?: string;
@@ -964,6 +1194,8 @@ export function upsertAiFilterRecord(input: {
   created_at?: string;
 }): void {
   const db = getDb();
+  const presetId = normalizeRecordPresetId(input.preset_id);
+  const presetName = normalizeRecordPresetName(input.preset_name, presetId);
   const v = input.verdict === 'passed' ? 'passed' : 'rejected';
   const pk = String(input.x_pair_key || input.x_tweet_id || input.filename || input.media_url || '')
     .trim()
@@ -973,13 +1205,16 @@ export function upsertAiFilterRecord(input: {
   const ts = String(input.created_at || formatNowTimestamp()).trim();
 
   if (v === 'passed') {
-    db.prepare("DELETE FROM ai_filter_records WHERE verdict = 'rejected' AND x_pair_key = ?").run(pk);
+    db.prepare(
+      "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ?",
+    ).run(presetId, pk);
   }
   db.prepare(
     `INSERT INTO ai_filter_records (
-       verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(verdict, x_pair_key) DO UPDATE SET
+       preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(preset_id, verdict, x_pair_key) DO UPDATE SET
+       preset_name = CASE WHEN excluded.preset_name != '' THEN excluded.preset_name ELSE ai_filter_records.preset_name END,
        x_tweet_id = CASE WHEN excluded.x_tweet_id != '' THEN excluded.x_tweet_id ELSE ai_filter_records.x_tweet_id END,
        author = CASE WHEN excluded.author != '' THEN excluded.author ELSE ai_filter_records.author END,
        filename = CASE WHEN excluded.filename != '' THEN excluded.filename ELSE ai_filter_records.filename END,
@@ -991,6 +1226,8 @@ export function upsertAiFilterRecord(input: {
        model = excluded.model,
        created_at = excluded.created_at`,
   ).run(
+    presetId,
+    presetName,
     v,
     pk,
     tid,
@@ -1009,27 +1246,38 @@ export function upsertAiFilterRecord(input: {
 export function listAiFilterRecords(
   verdict: 'all' | 'passed' | 'rejected' = 'all',
   query = '',
-): { counts: { passed: number; rejected: number }; records: AiFilterRecordRow[] } {
+  presetId = '',
+): { counts: AiFilterCountsSummary; records: AiFilterRecordRow[] } {
   const db = getDb();
   const v = String(verdict || 'all').trim().toLowerCase();
-  const rows = (
-    v === 'passed' || v === 'rejected'
-      ? db
-          .prepare(
-            'SELECT id, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at FROM ai_filter_records WHERE verdict = ? ORDER BY id DESC',
-          )
-          .all(v)
-      : db
-          .prepare(
-            'SELECT id, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at FROM ai_filter_records ORDER BY id DESC',
-          )
-          .all()
-  ) as unknown as AiFilterRecordRow[];
+  const pid = String(presetId || '').trim();
+  const whereClauses: string[] = [];
+  const params: Array<string> = [];
+  if (v === 'passed' || v === 'rejected') {
+    whereClauses.push('verdict = ?');
+    params.push(v);
+  }
+  if (pid && pid !== 'all') {
+    whereClauses.push('preset_id = ?');
+    params.push(normalizeRecordPresetId(pid));
+  }
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+  const rows = db
+    .prepare(
+      `SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+       FROM ai_filter_records
+       ${whereSql}
+       ORDER BY id DESC`,
+    )
+    .all(...params) as unknown as AiFilterRecordRow[];
+
   const counts = getAiFilterCounts();
   const ql = query.trim().toLowerCase();
   const filtered = ql
     ? rows.filter(
         (r) =>
+          (r.preset_name || '').toLowerCase().includes(ql) ||
+          (r.preset_id || '').toLowerCase().includes(ql) ||
           (r.x_pair_key || '').toLowerCase().includes(ql) ||
           (r.x_tweet_id || '').toLowerCase().includes(ql) ||
           (r.author || '').toLowerCase().includes(ql) ||
@@ -1045,15 +1293,26 @@ export function listAiFilterRecords(
 export function deleteAiFilterRecords(opts: {
   id?: number;
   verdict?: 'passed' | 'rejected';
+  presetId?: string;
   clearAll?: boolean;
-}): { removed: number; counts: { passed: number; rejected: number } } {
+}): { removed: number; counts: AiFilterCountsSummary } {
   const db = getDb();
   let removed = 0;
   if (opts.clearAll) {
+    const whereClauses: string[] = [];
+    const params: Array<string> = [];
     const v = opts.verdict === 'passed' || opts.verdict === 'rejected' ? opts.verdict : '';
-    const info = v
-      ? db.prepare('DELETE FROM ai_filter_records WHERE verdict = ?').run(v)
-      : db.prepare('DELETE FROM ai_filter_records').run();
+    if (v) {
+      whereClauses.push('verdict = ?');
+      params.push(v);
+    }
+    const pid = String(opts.presetId || '').trim();
+    if (pid && pid !== 'all') {
+      whereClauses.push('preset_id = ?');
+      params.push(normalizeRecordPresetId(pid));
+    }
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const info = db.prepare(`DELETE FROM ai_filter_records ${whereSql}`).run(...params);
     removed = Number(info.changes || 0);
   } else if (typeof opts.id === 'number') {
     const info = db.prepare('DELETE FROM ai_filter_records WHERE id = ?').run(opts.id);
@@ -1061,6 +1320,17 @@ export function deleteAiFilterRecords(opts: {
   }
   return { removed, counts: getAiFilterCounts() };
 }
+
+export function renameAiFilterPresetRecords(presetId: string, newPresetName: string): number {
+  const db = getDb();
+  const pid = normalizeRecordPresetId(presetId);
+  const pname = normalizeRecordPresetName(newPresetName, pid);
+  const info = db
+    .prepare('UPDATE ai_filter_records SET preset_name = ? WHERE preset_id = ?')
+    .run(pname, pid);
+  return Number(info.changes || 0);
+}
+
 
 
 

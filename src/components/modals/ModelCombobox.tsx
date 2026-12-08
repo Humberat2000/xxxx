@@ -152,7 +152,7 @@ export const VendorIcon: React.FC<{ vendor: ModelVendorId | null; className?: st
     );
   }
 
-  return <Cpu className={`${className} text-zinc-400`} aria-hidden="true" />;
+  return <Cpu className={`${className} text-slate-400`} aria-hidden="true" />;
 };
 
 interface DropdownPos {
@@ -343,12 +343,12 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
               maxHeight: `${pos.maxHeight}px`,
               zIndex: 80,
             }}
-            className="flex flex-col rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] shadow-xl overflow-hidden"
+            className="flex flex-col rounded-xl border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] shadow-xl overflow-hidden"
           >
             {boundModels.length > 0 && (
-              <div className="p-2.5 border-b border-stone-100 dark:border-stone-800 shrink-0">
+              <div className="p-2.5 border-b border-slate-100 dark:border-[#242936] shrink-0">
                 <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     ref={searchInputRef}
                     type="text"
@@ -364,13 +364,13 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                       }
                     }}
                     placeholder="筛选模型或厂商"
-                    className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50/70 dark:bg-stone-900/70 font-mono text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                    className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-slate-50/75 dark:bg-[#0F1116] font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
                   />
                   {searchQuery && (
                     <button
                       type="button"
                       onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -379,20 +379,20 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
               </div>
             )}
 
-            <div className="ui-scroll overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800 flex-1">
+            <div className="ui-scroll overflow-y-auto divide-y divide-slate-100 dark:divide-[#242936] flex-1">
               {boundModels.length === 0 ? (
-                <div className="p-5 text-center text-xs text-stone-500 dark:text-stone-400">
+                <div className="p-5 text-center text-xs text-slate-500 dark:text-slate-400">
                   暂无已绑定模型
                 </div>
               ) : filteredGroups.length > 0 ? (
                 filteredGroups.map((group) => (
                   <div key={group.vendor} className="py-1.5">
-                    <div className="px-3.5 py-1.5 flex items-center justify-between text-xs font-medium text-stone-500 dark:text-stone-400 bg-stone-50/90 dark:bg-[#1C1B19]/95 sticky top-0 z-10">
+                    <div className="px-3.5 py-1.5 flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-50/95 dark:bg-[#13161C]/95 sticky top-0 z-10">
                       <span className="inline-flex items-center gap-2">
                         <VendorIcon vendor={group.vendor} className="w-3.5 h-3.5" />
                         <span>{group.label}</span>
                       </span>
-                      <span className="tabular-nums text-stone-400">{group.models.length}</span>
+                      <span className="tabular-nums text-slate-400">{group.models.length}</span>
                     </div>
                     <div className="px-1.5 pt-0.5 space-y-0.5">
                       {group.models.map((model) => {
@@ -413,8 +413,8 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                             onClick={() => handleSelectModel(model)}
                             className={`w-full px-2.5 py-2 rounded-lg text-left font-mono text-xs flex items-center justify-between gap-3 cursor-pointer transition-colors ${
                               selected
-                                ? 'bg-[#C96442]/10 dark:bg-[#D97757]/15 text-[#B55535] dark:text-[#F0A88D] font-semibold'
-                                : 'text-stone-700 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-800/60'
+                                ? 'bg-blue-600/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-semibold'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B1F27]'
                             }`}
                           >
                             <span className="inline-flex items-center gap-2 min-w-0">
@@ -423,11 +423,11 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                             </span>
                             <span className="inline-flex items-center gap-2 shrink-0">
                               {routeLabel && (
-                                <span className="font-sans text-xs text-stone-500 dark:text-stone-400 max-w-[180px] truncate">
+                                <span className="font-sans text-xs text-slate-500 dark:text-slate-400 max-w-[180px] truncate">
                                   {routeLabel}
                                 </span>
                               )}
-                              {selected && <Check className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757] shrink-0" />}
+                              {selected && <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />}
                             </span>
                           </button>
                         );
@@ -436,15 +436,15 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                   </div>
                 ))
               ) : (
-                <div className="p-4 text-xs text-stone-500 dark:text-stone-400 flex items-center justify-between gap-2">
+                <div className="p-4 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
                   <span className="truncate">
-                    无匹配模型：<strong className="font-mono text-stone-800 dark:text-stone-200">{searchQuery.trim()}</strong>
+                    无匹配模型：<strong className="font-mono text-slate-800 dark:text-slate-200">{searchQuery.trim()}</strong>
                   </span>
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setSearchQuery('')}
-                    className="px-2.5 py-1 rounded-md text-xs bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 cursor-pointer shrink-0"
+                    className="px-2.5 py-1 rounded-md text-xs bg-slate-100 dark:bg-[#1B1F27] hover:bg-slate-200 dark:hover:bg-[#242936] text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                   >
                     显示全部
                   </button>
@@ -467,24 +467,24 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
           setSearchQuery('');
           setOpen((prev) => !prev);
         }}
-        className="w-full h-10 px-3.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#161513] text-left flex items-center justify-between gap-3 hover:border-stone-300 dark:hover:border-stone-600 focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757] focus:ring-2 focus:ring-[#C96442]/15 cursor-pointer"
+        className="w-full h-10 px-3.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0F1116] text-left flex items-center justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-600 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-600/15 cursor-pointer"
       >
         <span className="inline-flex items-center gap-2.5 min-w-0 flex-1">
           <VendorIcon vendor={activeVendor} className="w-4 h-4 shrink-0" />
           {trimmedValue ? (
-            <span className="font-mono text-[13px] text-stone-900 dark:text-stone-100 truncate">{trimmedValue}</span>
+            <span className="font-mono text-[13px] text-slate-900 dark:text-slate-100 truncate">{trimmedValue}</span>
           ) : (
-            <span className="text-[13px] text-stone-400 dark:text-stone-500 truncate">{placeholder}</span>
+            <span className="text-[13px] text-slate-400 dark:text-slate-500 truncate">{placeholder}</span>
           )}
         </span>
 
         <span className="inline-flex items-center gap-2 shrink-0">
           {activeBinding && (
-            <span className="hidden sm:inline text-xs text-stone-500 dark:text-stone-400 max-w-[180px] truncate">
+            <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 max-w-[180px] truncate">
               {activeBinding.groupName ? `${activeBinding.groupName} · ${activeBinding.name}` : activeBinding.name}
             </span>
           )}
-          <ChevronDown className={`w-4 h-4 text-stone-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+          <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />
         </span>
       </button>
 
@@ -586,9 +586,9 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
           e.stopPropagation();
           setOpen((prev) => !prev);
         }}
-        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] hover:border-[#C96442]/50 hover:text-[#C96442] dark:hover:text-[#D97757] text-stone-700 dark:text-stone-200 text-xs font-medium whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 text-slate-700 dark:text-slate-200 text-xs font-medium whitespace-nowrap cursor-pointer shrink-0 transition-colors"
       >
-        <Plus className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
+        <Plus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
         <span>绑定模型</span>
       </button>
 
@@ -606,11 +606,11 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
               maxHeight: `${pos.maxHeight}px`,
               zIndex: 90,
             }}
-            className="flex flex-col rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] shadow-2xl overflow-hidden"
+            className="flex flex-col rounded-xl border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] shadow-2xl overflow-hidden"
           >
-            <div className="p-3 border-b border-stone-100 dark:border-stone-800 space-y-2.5 shrink-0">
+            <div className="p-3 border-b border-slate-100 dark:border-[#242936] space-y-2.5 shrink-0">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                   绑定模型 · {scopeTitle}
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -619,7 +619,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                       type="button"
                       onClick={onResetDefaultModels}
                       title="恢复预设默认模型列表"
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-xs text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1B1F27] cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>恢复默认</span>
@@ -628,7 +628,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                   <button
                     type="button"
                     onClick={() => setOpen(false)}
-                    className="p-1 rounded-md text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                    className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -636,13 +636,13 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
               </div>
 
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="筛选模型或厂商"
-                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50/70 dark:bg-stone-900/70 text-xs font-mono focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-slate-50/75 dark:bg-[#0F1116] text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
                 />
               </div>
 
@@ -656,8 +656,8 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                       onClick={() => onToggleVendorModels(g.models)}
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border cursor-pointer transition-colors ${
                         allInThisKey
-                          ? 'bg-[#C96442] dark:bg-[#D97757] border-[#C96442] dark:border-[#D97757] text-white'
-                          : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1C1B19] text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800'
+                          ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
+                          : 'border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1B1F27]'
                       }`}
                     >
                       <VendorIcon vendor={g.vendor} className="w-3 h-3" />
@@ -668,16 +668,16 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
               </div>
             </div>
 
-            <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800">
+            <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-[#242936]">
               {filteredGroups.length > 0 ? (
                 filteredGroups.map((group) => (
                   <div key={group.vendor} className="py-1.5">
-                    <div className="px-3.5 py-1 flex items-center justify-between text-xs font-medium text-stone-500 dark:text-stone-400 bg-stone-50/90 dark:bg-[#1C1B19]/95 sticky top-0 z-10">
+                    <div className="px-3.5 py-1 flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-50/95 dark:bg-[#13161C]/95 sticky top-0 z-10">
                       <span className="inline-flex items-center gap-2">
                         <VendorIcon vendor={group.vendor} className="w-3.5 h-3.5" />
                         <span>{group.label}</span>
                       </span>
-                      <span className="tabular-nums text-stone-400">{group.models.length}</span>
+                      <span className="tabular-nums text-slate-400">{group.models.length}</span>
                     </div>
                     <div className="px-1.5 pt-0.5 space-y-0.5">
                       {group.models.map((model) => {
@@ -695,8 +695,8 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                             key={model}
                             className={`group flex items-center justify-between gap-1 rounded-lg pr-1.5 transition-colors ${
                               isMine
-                                ? 'bg-[#C96442]/10 dark:bg-[#D97757]/15 text-[#B55535] dark:text-[#F0A88D] font-medium'
-                                : 'text-stone-700 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-800/60'
+                                ? 'bg-blue-600/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-medium'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B1F27]'
                             }`}
                           >
                             <button
@@ -710,7 +710,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                               </span>
                               <span className="inline-flex items-center gap-1.5 shrink-0 font-sans text-xs">
                                 {isMine ? (
-                                  <Check className="w-3.5 h-3.5 text-[#C96442] dark:text-[#D97757]" />
+                                  <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                                 ) : isOther ? (
                                   <span className="text-amber-600 dark:text-amber-400 max-w-[140px] truncate">
                                     {otherLabel}
@@ -728,7 +728,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                                 }}
                                 title={`删除模型 ${model}`}
                                 aria-label={`删除模型 ${model}`}
-                                className="p-1 rounded-md text-stone-400 opacity-50 group-hover:opacity-100 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                                className="p-1 rounded-md text-slate-400 opacity-50 group-hover:opacity-100 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -740,11 +740,11 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                   </div>
                 ))
               ) : (
-                <div className="p-4 text-center text-xs text-stone-400">未找到匹配模型</div>
+                <div className="p-4 text-center text-xs text-slate-400">未找到匹配模型</div>
               )}
             </div>
 
-            <div className="p-2.5 border-t border-stone-100 dark:border-stone-800 flex items-center gap-2 shrink-0">
+            <div className="p-2.5 border-t border-slate-100 dark:border-[#242936] flex items-center gap-2 shrink-0">
               <input
                 type="text"
                 value={newModelInput}
@@ -757,13 +757,13 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                   }
                 }}
                 placeholder="输入新模型名称"
-                className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50/70 dark:bg-stone-900/70 font-mono text-xs focus:outline-none focus:border-[#C96442] dark:focus:border-[#D97757]"
+                className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-slate-50/75 dark:bg-[#0F1116] font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
               />
               <button
                 type="button"
                 onClick={handleAddAndBind}
                 disabled={!newModelInput.trim() || /\s/.test(newModelInput.trim())}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#C96442] hover:bg-[#B55535] dark:bg-[#D97757] dark:hover:bg-[#E08466] text-white disabled:opacity-40 text-xs font-medium cursor-pointer shrink-0 transition-colors"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-400 text-white disabled:opacity-40 text-xs font-medium cursor-pointer shrink-0 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>添加</span>

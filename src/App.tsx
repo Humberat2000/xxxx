@@ -1,26 +1,28 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   areAiFilterPromptPresetsEqual,
+  calculatePromptDiffRatio,
   DEFAULT_AI_FILTER_SETTINGS,
   DEFAULT_AI_MODEL_PARAMS,
   normalizeAiFilterSettings,
   normalizeAiModelParams,
+  sanitizePresetFolderName,
+  type AiFilterPromptPreset,
   type AiFilterSettings,
   type AiModelParams,
 } from '../ai_model_params';
 import translationLexiconSeed from '../translation_lexicon.json';
 import { consoleApi, formatApiError } from './api/client';
-import { AiVisionFilterPanel } from './components/AiVisionFilterPanel';
-import { EnvironmentHealthBar } from './components/EnvironmentHealthBar';
+import { AiVisionFilterPanel, type PromptEditCommitMode } from './components/AiVisionFilterPanel';
 import { ExecutionMonitorStep } from './components/ExecutionMonitorStep';
-import { Header } from './components/Header';
+import { Header, type WorkspaceTab } from './components/Header';
 import { DownloadsModal } from './components/modals/DownloadsModal';
 import { HistoryLedgerModal, type HistoryLedgerTab } from './components/modals/HistoryLedgerModal';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { TgAuthModal } from './components/modals/TgAuthModal';
-import { SaveOptionsBar, SaveOptionsDrawer } from './components/SaveOptionsStep';
-import { SortableSection, type ConsoleSectionKey } from './components/SortableSection';
+import { SaveOptionsDrawer } from './components/SaveOptionsStep';
 import { TelegramWorkspace } from './components/TelegramWorkspace';
+import { WorkbenchSidebar } from './components/WorkbenchSidebar';
 import { XWorkspace } from './components/XWorkspace';
 import type {
   AiFilterCounts,
@@ -83,50 +85,8 @@ const STORAGE_KEYS = {
   browserMode: 'gdl_x_browser_mode',
   recentSearches: 'gdl_recent_searches',
   prefs: 'gdl_non_secret_prefs',
-  collapsedSections: 'gdl_collapsed_sections',
-  sectionOrder: 'gdl_section_order',
+  workspaceTab: 'gdl_workspace_tab',
 };
-
-type CollapsedSectionsState = Record<ConsoleSectionKey, boolean>;
-
-const DEFAULT_COLLAPSED_SECTIONS: CollapsedSectionsState = {
-  step1: false,
-  aiVision: false,
-  step3: false,
-};
-
-const DEFAULT_SECTION_ORDER: ConsoleSectionKey[] = ['step1', 'aiVision', 'step3'];
-
-function normalizeSectionOrder(raw: unknown): ConsoleSectionKey[] {
-  const valid = new Set<ConsoleSectionKey>(DEFAULT_SECTION_ORDER);
-  const out: ConsoleSectionKey[] = [];
-  if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (typeof item === 'string' && valid.has(item as ConsoleSectionKey)) {
-        const key = item as ConsoleSectionKey;
-        if (!out.includes(key)) out.push(key);
-      }
-    }
-  }
-  for (const def of DEFAULT_SECTION_ORDER) {
-    if (!out.includes(def)) out.push(def);
-  }
-  return out;
-}
-
-function moveSectionRelative(
-  order: ConsoleSectionKey[],
-  sourceId: ConsoleSectionKey,
-  targetId: ConsoleSectionKey,
-  position: 'before' | 'after',
-): ConsoleSectionKey[] {
-  if (sourceId === targetId) return order;
-  const without = order.filter((k) => k !== sourceId);
-  const targetIdx = without.indexOf(targetId);
-  if (targetIdx < 0) return order;
-  const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
-  return [...without.slice(0, insertIdx), sourceId, ...without.slice(insertIdx)];
-}
 
 function extractZhWordsFromEntries(entries: BuiltinLexiconEntry[]): string[] {
   const seen = new Set<string>();
@@ -285,9 +245,12 @@ const INITIAL_SAVE_OPTS: SaveOptionsState = {
   aiFilterBatchSize: DEFAULT_AI_FILTER_SETTINGS.ai_filter_batch_size,
   aiFilterPrompt: DEFAULT_AI_FILTER_SETTINGS.ai_filter_prompt,
   aiFilterPromptPresets: DEFAULT_AI_FILTER_SETTINGS.ai_filter_prompt_presets,
+  aiFilterActivePresetId: DEFAULT_AI_FILTER_SETTINGS.ai_filter_active_preset_id || 'preset-default-foot',
   aiFilterErrorPolicy: DEFAULT_AI_FILTER_SETTINGS.ai_filter_error_policy,
   aiFilterSkipRejected: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_rejected,
   aiFilterSkipPassed: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_passed,
+  aiFilterSkipRejectedPresetIds: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_rejected_preset_ids || ['preset-default-foot'],
+  aiFilterSkipPassedPresetIds: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_passed_preset_ids || ['preset-default-foot'],
   aiFilterMaxImages: DEFAULT_AI_FILTER_SETTINGS.ai_filter_max_images,
 };
 
@@ -426,27 +389,13 @@ export function App() {
       return 'dual_tabs';
     }
   });
-  const [collapsedSections, setCollapsedSections] = useState<CollapsedSectionsState>(() => {
-    const saved = loadJsonStorage<Partial<CollapsedSectionsState>>(STORAGE_KEYS.collapsedSections, {});
-    return {
-      step1: typeof saved.step1 === 'boolean' ? saved.step1 : DEFAULT_COLLAPSED_SECTIONS.step1,
-      aiVision: typeof saved.aiVision === 'boolean' ? saved.aiVision : DEFAULT_COLLAPSED_SECTIONS.aiVision,
-      step3: typeof saved.step3 === 'boolean' ? saved.step3 : DEFAULT_COLLAPSED_SECTIONS.step3,
-    };
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.workspaceTab) === 'ai' ? 'ai' : 'target';
+    } catch {
+      return 'target';
+    }
   });
-  const toggleSectionCollapse = useCallback((key: ConsoleSectionKey) => {
-    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
-  const [sectionOrder, setSectionOrder] = useState<ConsoleSectionKey[]>(() => {
-    const saved = loadJsonStorage<unknown>(STORAGE_KEYS.sectionOrder, DEFAULT_SECTION_ORDER);
-    return normalizeSectionOrder(saved);
-  });
-  const [draggingSection, setDraggingSection] = useState<ConsoleSectionKey | null>(null);
-  const draggingSectionRef = useRef<ConsoleSectionKey | null>(null);
-  const [dropIndicator, setDropIndicator] = useState<{
-    target: ConsoleSectionKey;
-    position: 'before' | 'after';
-  } | null>(null);
 
   // Backend & Extension Status
   const [backendAvailable, setBackendAvailable] = useState(true);
@@ -473,7 +422,8 @@ export function App() {
   const tempSaveTimerRef = useRef<number | null>(null);
   const tempPendingRef = useRef<boolean>(false);
 
-  const [aiFilterCounts, setAiFilterCounts] = useState<AiFilterCounts>({ passed: 0, rejected: 0 });
+  const [aiFilterCounts, setAiFilterCounts] = useState<AiFilterCounts>({ passed: 0, rejected: 0, byPreset: {} });
+  const [aiPromptCommitMode, setAiPromptCommitMode] = useState<PromptEditCommitMode>('auto');
   const aiFilterSaveTimerRef = useRef<number | null>(null);
   const aiFilterPendingRef = useRef<boolean>(false);
 
@@ -495,9 +445,12 @@ export function App() {
         ai_filter_batch_size: saved.aiFilterBatchSize,
         ai_filter_prompt: saved.aiFilterPrompt,
         ai_filter_prompt_presets: saved.aiFilterPromptPresets,
+        ai_filter_active_preset_id: saved.aiFilterActivePresetId,
         ai_filter_error_policy: saved.aiFilterErrorPolicy,
         ai_filter_skip_rejected: saved.aiFilterSkipRejected,
         ai_filter_skip_passed: saved.aiFilterSkipPassed,
+        ai_filter_skip_rejected_preset_ids: saved.aiFilterSkipRejectedPresetIds,
+        ai_filter_skip_passed_preset_ids: saved.aiFilterSkipPassedPresetIds,
         ai_filter_max_images: saved.aiFilterMaxImages,
       },
       DEFAULT_AI_FILTER_SETTINGS,
@@ -516,9 +469,12 @@ export function App() {
       aiFilterBatchSize: aiSaved.ai_filter_batch_size,
       aiFilterPrompt: aiSaved.ai_filter_prompt,
       aiFilterPromptPresets: aiSaved.ai_filter_prompt_presets,
+      aiFilterActivePresetId: aiSaved.ai_filter_active_preset_id || '',
       aiFilterErrorPolicy: aiSaved.ai_filter_error_policy,
       aiFilterSkipRejected: aiSaved.ai_filter_skip_rejected,
       aiFilterSkipPassed: aiSaved.ai_filter_skip_passed,
+      aiFilterSkipRejectedPresetIds: aiSaved.ai_filter_skip_rejected_preset_ids || [],
+      aiFilterSkipPassedPresetIds: aiSaved.ai_filter_skip_passed_preset_ids || [],
       aiFilterMaxImages: aiSaved.ai_filter_max_images,
     };
   });
@@ -597,6 +553,7 @@ export function App() {
   const [downloadsModalOpen, setDownloadsModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historyModalTab, setHistoryModalTab] = useState<HistoryLedgerTab>('history');
+  const [historyModalPresetId, setHistoryModalPresetId] = useState<string>('all');
   const [saveDrawerOpen, setSaveDrawerOpen] = useState(false);
   const [rescuingKeys, setRescuingKeys] = useState<Record<string, boolean>>({});
 
@@ -623,23 +580,14 @@ export function App() {
     }
   }, [activePlatform]);
 
-  // Section order persistence
+  // Workspace tab persistence
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.sectionOrder, JSON.stringify(sectionOrder));
+      localStorage.setItem(STORAGE_KEYS.workspaceTab, workspaceTab);
     } catch {
       // ignore
     }
-  }, [sectionOrder]);
-
-  // Collapsed section states persistence
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.collapsedSections, JSON.stringify(collapsedSections));
-    } catch {
-      // ignore
-    }
-  }, [collapsedSections]);
+  }, [workspaceTab]);
 
   // Non-secret prefs persistence
   useEffect(() => {
@@ -657,9 +605,12 @@ export function App() {
           aiFilterBatchSize: saveOpts.aiFilterBatchSize,
           aiFilterPrompt: saveOpts.aiFilterPrompt,
           aiFilterPromptPresets: saveOpts.aiFilterPromptPresets,
+          aiFilterActivePresetId: saveOpts.aiFilterActivePresetId,
           aiFilterErrorPolicy: saveOpts.aiFilterErrorPolicy,
           aiFilterSkipRejected: saveOpts.aiFilterSkipRejected,
           aiFilterSkipPassed: saveOpts.aiFilterSkipPassed,
+          aiFilterSkipRejectedPresetIds: saveOpts.aiFilterSkipRejectedPresetIds,
+          aiFilterSkipPassedPresetIds: saveOpts.aiFilterSkipPassedPresetIds,
           aiFilterMaxImages: saveOpts.aiFilterMaxImages,
         }),
       );
@@ -676,9 +627,12 @@ export function App() {
     saveOpts.aiFilterBatchSize,
     saveOpts.aiFilterPrompt,
     saveOpts.aiFilterPromptPresets,
+    saveOpts.aiFilterActivePresetId,
     saveOpts.aiFilterErrorPolicy,
     saveOpts.aiFilterSkipRejected,
     saveOpts.aiFilterSkipPassed,
+    saveOpts.aiFilterSkipRejectedPresetIds,
+    saveOpts.aiFilterSkipPassedPresetIds,
     saveOpts.aiFilterMaxImages,
     searchForm.autoSyncSearch,
   ]);
@@ -746,19 +700,28 @@ export function App() {
         setAiFilterCounts({
           passed: Number(data.ai_filter_counts.passed || 0),
           rejected: Number(data.ai_filter_counts.rejected || 0),
+          byPreset: data.ai_filter_counts.byPreset || {},
         });
       }
       if (!aiFilterPendingRef.current && data.ai_filter_settings && typeof data.ai_filter_settings === 'object') {
         const syncedAi = normalizeAiFilterSettings(data.ai_filter_settings, DEFAULT_AI_FILTER_SETTINGS);
+        const sameIds = (a?: string[], b?: string[]) => {
+          const ax = Array.isArray(a) ? a : [];
+          const ay = Array.isArray(b) ? b : [];
+          return ax.length === ay.length && ax.every((v, i) => v === ay[i]);
+        };
         setSaveOpts((prev) => {
           if (
             prev.aiFilterEnabled === syncedAi.ai_filter_enabled &&
             prev.aiFilterBatchSize === syncedAi.ai_filter_batch_size &&
             prev.aiFilterPrompt === syncedAi.ai_filter_prompt &&
             areAiFilterPromptPresetsEqual(prev.aiFilterPromptPresets, syncedAi.ai_filter_prompt_presets) &&
+            prev.aiFilterActivePresetId === (syncedAi.ai_filter_active_preset_id || '') &&
             prev.aiFilterErrorPolicy === syncedAi.ai_filter_error_policy &&
             prev.aiFilterSkipRejected === syncedAi.ai_filter_skip_rejected &&
             prev.aiFilterSkipPassed === syncedAi.ai_filter_skip_passed &&
+            sameIds(prev.aiFilterSkipRejectedPresetIds, syncedAi.ai_filter_skip_rejected_preset_ids) &&
+            sameIds(prev.aiFilterSkipPassedPresetIds, syncedAi.ai_filter_skip_passed_preset_ids) &&
             prev.aiFilterMaxImages === syncedAi.ai_filter_max_images
           ) {
             return prev;
@@ -769,9 +732,12 @@ export function App() {
             aiFilterBatchSize: syncedAi.ai_filter_batch_size,
             aiFilterPrompt: syncedAi.ai_filter_prompt,
             aiFilterPromptPresets: syncedAi.ai_filter_prompt_presets,
+            aiFilterActivePresetId: syncedAi.ai_filter_active_preset_id || '',
             aiFilterErrorPolicy: syncedAi.ai_filter_error_policy,
             aiFilterSkipRejected: syncedAi.ai_filter_skip_rejected,
             aiFilterSkipPassed: syncedAi.ai_filter_skip_passed,
+            aiFilterSkipRejectedPresetIds: syncedAi.ai_filter_skip_rejected_preset_ids || [],
+            aiFilterSkipPassedPresetIds: syncedAi.ai_filter_skip_passed_preset_ids || [],
             aiFilterMaxImages: syncedAi.ai_filter_max_images,
           };
         });
@@ -795,7 +761,10 @@ export function App() {
       }
       aiFilterPendingRef.current = true;
       try {
-        await consoleApi.saveAiFilterSettings(next);
+        const res = await consoleApi.saveAiFilterSettings(next);
+        if (res.ai_filter_counts) {
+          setAiFilterCounts(res.ai_filter_counts);
+        }
       } catch (err) {
         appendUiLog(formatApiError(err, '保存 AI 识图筛选设置失败'), 'warn');
       } finally {
@@ -812,9 +781,12 @@ export function App() {
         'aiFilterBatchSize' in patch ||
         'aiFilterPrompt' in patch ||
         'aiFilterPromptPresets' in patch ||
+        'aiFilterActivePresetId' in patch ||
         'aiFilterErrorPolicy' in patch ||
         'aiFilterSkipRejected' in patch ||
         'aiFilterSkipPassed' in patch ||
+        'aiFilterSkipRejectedPresetIds' in patch ||
+        'aiFilterSkipPassedPresetIds' in patch ||
         'aiFilterMaxImages' in patch;
 
       setSaveOpts((prev) => {
@@ -827,9 +799,12 @@ export function App() {
               ai_filter_batch_size: next.aiFilterBatchSize,
               ai_filter_prompt: next.aiFilterPrompt,
               ai_filter_prompt_presets: next.aiFilterPromptPresets,
+              ai_filter_active_preset_id: next.aiFilterActivePresetId,
               ai_filter_error_policy: next.aiFilterErrorPolicy,
               ai_filter_skip_rejected: next.aiFilterSkipRejected,
               ai_filter_skip_passed: next.aiFilterSkipPassed,
+              ai_filter_skip_rejected_preset_ids: next.aiFilterSkipRejectedPresetIds,
+              ai_filter_skip_passed_preset_ids: next.aiFilterSkipPassedPresetIds,
               ai_filter_max_images: next.aiFilterMaxImages,
             },
             DEFAULT_AI_FILTER_SETTINGS,
@@ -847,10 +822,38 @@ export function App() {
     [persistAiFilterSettings],
   );
 
+  const handleEnsurePresetFolder = useCallback(
+    async (opts: {
+      folderName: string;
+      oldFolderName?: string;
+      presetId?: string;
+      presetName?: string;
+    }) => {
+      try {
+        const res = await consoleApi.ensureAiFilterPresetFolder({
+          output_dir: saveOpts.outputDir.trim() || './downloads',
+          folder_name: opts.folderName,
+          old_folder_name: opts.oldFolderName,
+          preset_id: opts.presetId,
+          preset_name: opts.presetName,
+        });
+        if (res.warning) {
+          appendUiLog(res.warning, 'warn');
+        }
+      } catch (err) {
+        appendUiLog(formatApiError(err, '创建预设保存子目录失败'), 'warn');
+      }
+    },
+    [saveOpts.outputDir, appendUiLog],
+  );
+
   const handleRescueAiItems = useCallback(
     async (items: AiFilterLiveItem[]) => {
       if (!items.length) return;
       const keys = items.map((it) => it.x_pair_key).filter(Boolean);
+      const presetsList = Array.isArray(saveOpts.aiFilterPromptPresets) ? saveOpts.aiFilterPromptPresets : [];
+      const activePresetObj =
+        presetsList.find((p) => p.id === saveOpts.aiFilterActivePresetId) || presetsList[0];
       setRescuingKeys((prev) => {
         const next = { ...prev };
         for (const k of keys) next[k] = true;
@@ -858,16 +861,24 @@ export function App() {
       });
       try {
         const res = await consoleApi.rescueAiFilterItems({
-          items: items.map((it) => ({
-            x_pair_key: it.x_pair_key,
-            x_tweet_id: it.x_tweet_id,
-            author: it.author,
-            filename: it.filename,
-            orig_url: it.orig_url || it.media_url,
-            media_url: it.media_url,
-            source_url: it.source_url,
-            reason: it.reason,
-          })),
+          items: items.map((it) => {
+            const matchedPreset =
+              presetsList.find((p) => p.id === (it.preset_id || saveOpts.aiFilterActivePresetId)) ||
+              activePresetObj;
+            return {
+              preset_id: it.preset_id || matchedPreset?.id || saveOpts.aiFilterActivePresetId,
+              preset_name: it.preset_name || matchedPreset?.name || '',
+              preset_folder: matchedPreset?.folderName || '',
+              x_pair_key: it.x_pair_key,
+              x_tweet_id: it.x_tweet_id,
+              author: it.author,
+              filename: it.filename,
+              orig_url: it.orig_url || it.media_url,
+              media_url: it.media_url,
+              source_url: it.source_url,
+              reason: it.reason,
+            };
+          }),
           output_dir: saveOpts.outputDir.trim() || './downloads',
           folder_mode: saveOpts.folderMode,
           use_archive: saveOpts.useArchive,
@@ -876,10 +887,17 @@ export function App() {
         if (res.counts) {
           setAiFilterCounts(res.counts);
         }
-        const okSet = new Set(
-          (res.details || []).filter((d) => d.ok).map((d) => d.key),
-        );
-        if (okSet.size > 0) {
+        const okSet = new Set<string>([
+          ...(res.saved || []).map((s) => s.x_pair_key),
+          ...(res.details || []).filter((d) => d.ok).map((d) => d.key),
+        ]);
+        const savedTotal = res.savedCount ?? res.downloaded ?? okSet.size;
+        const failedTotal = Array.isArray(res.failed)
+          ? res.failed.length
+          : typeof res.failed === 'number'
+            ? res.failed
+            : 0;
+        if (savedTotal > 0 || okSet.size > 0) {
           setTaskStatus((prev) => {
             if (!prev.ai_filter) return prev;
             return {
@@ -892,10 +910,17 @@ export function App() {
               },
             };
           });
-          appendUiLog(`AI 识图错杀补下载完成：成功 ${res.downloaded} 张${res.failed ? `，失败 ${res.failed} 张` : ''}。`, 'success');
+          appendUiLog(
+            `AI 识图错杀补下载完成：成功 ${savedTotal} 张${failedTotal ? `，失败 ${failedTotal} 张` : ''}。`,
+            'success',
+          );
           refreshHealth();
         } else {
-          appendUiLog(`补下载未完成：${res.details?.[0]?.error || '请检查网络或代理'}`, 'warn');
+          const errMsg =
+            (Array.isArray(res.failed) ? res.failed[0]?.error : undefined) ||
+            res.details?.[0]?.error ||
+            '请检查网络或代理';
+          appendUiLog(`补下载未完成：${errMsg}`, 'warn');
         }
       } catch (err) {
         appendUiLog(formatApiError(err, '补下载原图失败'), 'error');
@@ -912,6 +937,8 @@ export function App() {
       saveOpts.folderMode,
       saveOpts.useArchive,
       saveOpts.advWindowsFilenames,
+      saveOpts.aiFilterActivePresetId,
+      saveOpts.aiFilterPromptPresets,
       appendUiLog,
       refreshHealth,
     ],
@@ -2539,6 +2566,116 @@ export function App() {
             : 'all';
       const abortVal = saveOpts.advAbortAfter ? Number(saveOpts.advAbortAfter) : 0;
 
+      let resolvedPresets = Array.isArray(saveOpts.aiFilterPromptPresets)
+        ? [...saveOpts.aiFilterPromptPresets]
+        : [];
+      let resolvedActivePreset =
+        resolvedPresets.find((p) => p.id === saveOpts.aiFilterActivePresetId) ||
+        resolvedPresets.find((p) => p.prompt.trim() === saveOpts.aiFilterPrompt.trim()) ||
+        resolvedPresets[0] ||
+        null;
+      let resolvedPrompt = saveOpts.aiFilterPrompt.replace(/\r\n/g, '\n').trim();
+      let resolvedPassedIds = saveOpts.aiFilterSkipPassedPresetIds || [];
+      let resolvedRejectedIds = saveOpts.aiFilterSkipRejectedPresetIds || [];
+
+      if (saveOpts.aiFilterEnabled && resolvedPrompt) {
+        if (!resolvedActivePreset) {
+          const newId = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+          const fallbackTitle =
+            resolvedPrompt.replace(/\s+/g, ' ').slice(0, 12) + (resolvedPrompt.length > 12 ? '…' : '');
+          const folderName = sanitizePresetFolderName(
+            fallbackTitle,
+            resolvedPresets.map((p) => p.folderName || p.name),
+            newId,
+          );
+          const created: AiFilterPromptPreset = {
+            id: newId,
+            name: fallbackTitle || `预设 ${resolvedPresets.length + 1}`,
+            prompt: resolvedPrompt,
+            folderName,
+            skipPassedPresetIds: [newId],
+            skipRejectedPresetIds: [newId],
+          };
+          resolvedPresets = [...resolvedPresets, created];
+          resolvedActivePreset = created;
+          resolvedPassedIds = [newId];
+          resolvedRejectedIds = [newId];
+          handleUpdateSaveOpts({
+            aiFilterPromptPresets: resolvedPresets,
+            aiFilterActivePresetId: created.id,
+            aiFilterPrompt: resolvedPrompt,
+            aiFilterSkipPassedPresetIds: resolvedPassedIds,
+            aiFilterSkipRejectedPresetIds: resolvedRejectedIds,
+            aiFilterSkipPassed: true,
+            aiFilterSkipRejected: true,
+          });
+        } else if (resolvedPrompt !== resolvedActivePreset.prompt.trim()) {
+          const diff = calculatePromptDiffRatio(resolvedActivePreset.prompt, resolvedPrompt);
+          const action = aiPromptCommitMode === 'auto' ? diff.suggestedAction : aiPromptCommitMode;
+          if (action === 'create') {
+            const newId = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+            const fallbackTitle =
+              resolvedPrompt.replace(/\s+/g, ' ').slice(0, 12) + (resolvedPrompt.length > 12 ? '…' : '');
+            const folderName = sanitizePresetFolderName(
+              fallbackTitle,
+              resolvedPresets.map((p) => p.folderName || p.name),
+              newId,
+            );
+            const created: AiFilterPromptPreset = {
+              id: newId,
+              name: fallbackTitle || `预设 ${resolvedPresets.length + 1}`,
+              prompt: resolvedPrompt,
+              folderName,
+              skipPassedPresetIds: [newId],
+              skipRejectedPresetIds: [newId],
+            };
+            resolvedPresets = [...resolvedPresets, created];
+            resolvedActivePreset = created;
+            resolvedPassedIds = [newId];
+            resolvedRejectedIds = [newId];
+            setAiPromptCommitMode('auto');
+            handleUpdateSaveOpts({
+              aiFilterPromptPresets: resolvedPresets,
+              aiFilterActivePresetId: created.id,
+              aiFilterPrompt: resolvedPrompt,
+              aiFilterSkipPassedPresetIds: resolvedPassedIds,
+              aiFilterSkipRejectedPresetIds: resolvedRejectedIds,
+              aiFilterSkipPassed: true,
+              aiFilterSkipRejected: true,
+            });
+            appendUiLog(
+              `检测到提示词改动 ${diff.diffPct}%（超过 45%），已自动新建预设「${created.name}」与独立保存子目录 ${folderName}/`,
+              'info',
+            );
+          } else {
+            const targetId = resolvedActivePreset.id;
+            resolvedPresets = resolvedPresets.map((p) =>
+              p.id === targetId ? { ...p, prompt: resolvedPrompt } : p,
+            );
+            resolvedActivePreset = resolvedPresets.find((p) => p.id === targetId) || resolvedActivePreset;
+            setAiPromptCommitMode('auto');
+            handleUpdateSaveOpts({
+              aiFilterPromptPresets: resolvedPresets,
+              aiFilterPrompt: resolvedPrompt,
+            });
+          }
+        }
+      }
+
+      const activePresetFolder =
+        resolvedActivePreset?.folderName ||
+        (resolvedActivePreset
+          ? sanitizePresetFolderName(resolvedActivePreset.name, [], resolvedActivePreset.id)
+          : '');
+
+      if (saveOpts.aiFilterEnabled && resolvedActivePreset && activePresetFolder) {
+        void handleEnsurePresetFolder({
+          folderName: activePresetFolder,
+          presetId: resolvedActivePreset.id,
+          presetName: resolvedActivePreset.name,
+        });
+      }
+
       const payload: Record<string, unknown> = {
         mode: xMode,
         simulate,
@@ -2593,10 +2730,15 @@ export function App() {
         no_skip: saveOpts.advNoSkip,
         ai_filter_enabled: saveOpts.aiFilterEnabled,
         ai_filter_batch_size: saveOpts.aiFilterBatchSize,
-        ai_filter_prompt: saveOpts.aiFilterPrompt,
+        ai_filter_prompt: resolvedPrompt || saveOpts.aiFilterPrompt,
+        ai_filter_active_preset_id: resolvedActivePreset?.id || '',
+        ai_filter_active_preset_name: resolvedActivePreset?.name || '',
+        ai_filter_active_preset_folder: activePresetFolder,
         ai_filter_error_policy: saveOpts.aiFilterErrorPolicy,
         ai_filter_skip_rejected: saveOpts.aiFilterSkipRejected,
         ai_filter_skip_passed: saveOpts.aiFilterSkipPassed,
+        ai_filter_skip_rejected_preset_ids: resolvedRejectedIds,
+        ai_filter_skip_passed_preset_ids: resolvedPassedIds,
         ai_filter_max_images: saveOpts.aiFilterMaxImages,
         ai_vision_model: health.ai_vision_model || '',
       };
@@ -2833,30 +2975,81 @@ export function App() {
     }
   };
 
+  const activePresetObj =
+    saveOpts.aiFilterPromptPresets.find((p) => p.id === saveOpts.aiFilterActivePresetId) ||
+    saveOpts.aiFilterPromptPresets[0];
+  const effectiveWorkspaceTab: WorkspaceTab =
+    activePlatform === 'telegram' && workspaceTab === 'ai' ? 'target' : workspaceTab;
+
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#F6F7F9] dark:bg-[#0B0D11]">
       <Header
         activePlatform={activePlatform}
-        onSwitchPlatform={(p) => setActivePlatform(p)}
+        workspaceTab={effectiveWorkspaceTab}
+        onSelectWorkspaceTab={(tab) => {
+          if (tab === 'ai') setActivePlatform('x');
+          setWorkspaceTab(tab);
+        }}
+        aiFilterEnabled={saveOpts.aiFilterEnabled}
+        tgStatus={tgStatus}
+        onLaunchXBrowser={() => handleLaunchXBrowser(xBrowserMode || 'dual_tabs')}
+        onOpenTgLogin={() => setTgAuthOpen(true)}
+        onViewDownloads={() => {
+          setSaveDrawerOpen(false);
+          setDownloadsModalOpen(true);
+        }}
+        onOpenLedger={() => {
+          setSaveDrawerOpen(false);
+          setHistoryModalTab('history');
+          setHistoryModalPresetId('all');
+          setHistoryModalOpen(true);
+        }}
+        onOpenSettings={() => setSettingsModalOpen(true)}
         darkMode={darkMode}
         onToggleTheme={() => setDarkMode((d) => !d)}
       />
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-4 sm:py-5 space-y-3.5 sm:space-y-4">
-        <EnvironmentHealthBar
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
+        {/* Left Navigation & Storage Rail */}
+        <WorkbenchSidebar
           activePlatform={activePlatform}
+          onSwitchPlatform={(p) => {
+            setActivePlatform(p);
+            if (p === 'telegram' && workspaceTab === 'ai') {
+              setWorkspaceTab('target');
+            }
+          }}
+          workspaceTab={effectiveWorkspaceTab}
+          onSelectWorkspaceTab={(tab) => {
+            if (tab === 'ai') setActivePlatform('x');
+            setWorkspaceTab(tab);
+          }}
+          saveOpts={saveOpts}
+          activePresetName={activePresetObj?.name || '默认预设'}
+          historyCount={historyCount}
+          aiCounts={aiFilterCounts}
           health={health}
           tgStatus={tgStatus}
           tgFoldersCount={tgFolders.length}
           backendAvailable={backendAvailable}
           extensionReady={extensionReady}
           extensionBridgeInfo={extensionBridgeInfo}
-          xBrowserMode={xBrowserMode}
           isTaskRunning={taskStatus.status === 'running'}
-          onChangeXBrowserMode={setXBrowserMode}
-          onLaunchXBrowser={handleLaunchXBrowser}
-          onUpdateCore={handleUpdateCore}
+          onPickFolder={handlePickFolder}
+          onOpenFolder={handleOpenFolder}
+          onOpenSaveDrawer={() => setSaveDrawerOpen(true)}
+          onViewDownloads={() => {
+            setSaveDrawerOpen(false);
+            setDownloadsModalOpen(true);
+          }}
+          onManageHistory={() => {
+            setSaveDrawerOpen(false);
+            setHistoryModalTab('history');
+            setHistoryModalPresetId('all');
+            setHistoryModalOpen(true);
+          }}
           onOpenSettings={() => setSettingsModalOpen(true)}
+          onUpdateCore={handleUpdateCore}
           onOpenTgLogin={() => setTgAuthOpen(true)}
           onRefreshTgDialogs={() => refreshTgDialogs(true)}
           onLogoutTg={async () => {
@@ -2872,331 +3065,247 @@ export function App() {
           }}
         />
 
-        <SaveOptionsBar
-          activePlatform={activePlatform}
-          saveOpts={saveOpts}
-          historyCount={historyCount}
-          onPickFolder={handlePickFolder}
-          onOpenFolder={handleOpenFolder}
-          onViewDownloads={() => {
-            setSaveDrawerOpen(false);
-            setDownloadsModalOpen(true);
-          }}
-          onManageHistory={() => {
-            setSaveDrawerOpen(false);
-            setHistoryModalTab('history');
-            setHistoryModalOpen(true);
-          }}
-          onOpenDrawer={() => setSaveDrawerOpen(true)}
-        />
+        {/* Center Configuration Stage */}
+        <main className="flex-1 min-w-0 min-h-0 overflow-y-auto ui-scroll bg-white dark:bg-[#13161C]">
+          {/* Mobile Workspace Switcher (hidden on lg+) */}
+          {activePlatform === 'x' && (
+            <div className="lg:hidden px-4 pt-3 flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('target')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                  effectiveWorkspaceTab === 'target'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                目标与筛选
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('ai')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                  effectiveWorkspaceTab === 'ai'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                AI 视觉识图{saveOpts.aiFilterEnabled ? ' · 已开' : ''}
+              </button>
+            </div>
+          )}
 
-        {(() => {
-          const visibleSectionOrder =
-            activePlatform === 'x'
-              ? sectionOrder
-              : sectionOrder.filter((k) => k !== 'aiVision');
-
-          const sectionLabels: Record<ConsoleSectionKey, string> = {
-            step1: activePlatform === 'x' ? '选择下载目标与筛选条件' : '选择 Telegram 目标与筛选条件',
-            aiVision: 'AI 视觉识图筛选',
-            step3: '运行任务与实时终端监控',
-          };
-
-          const handleDragStart = (id: ConsoleSectionKey) => {
-            draggingSectionRef.current = id;
-            setDraggingSection(id);
-          };
-
-          const handleDragOver = (
-            id: ConsoleSectionKey,
-            rect: DOMRect,
-            clientY: number,
-          ) => {
-            const activeId = draggingSectionRef.current;
-            if (!activeId || activeId === id) {
-              if (dropIndicator !== null) setDropIndicator(null);
-              return;
-            }
-            const position: 'before' | 'after' =
-              clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-            setDropIndicator((prev) =>
-              prev && prev.target === id && prev.position === position
-                ? prev
-                : { target: id, position },
-            );
-          };
-
-          const handleDrop = (targetId: ConsoleSectionKey, e: React.DragEvent) => {
-            const rawSource = e.dataTransfer.getData('text/plain') as ConsoleSectionKey;
-            const sourceId = draggingSectionRef.current || rawSource;
-            if (sourceId && sourceId !== targetId) {
-              const pos =
-                dropIndicator && dropIndicator.target === targetId
-                  ? dropIndicator.position
-                  : 'before';
-              setSectionOrder((prev) => moveSectionRelative(prev, sourceId, targetId, pos));
-            }
-            draggingSectionRef.current = null;
-            setDraggingSection(null);
-            setDropIndicator(null);
-          };
-
-          const handleDragEnd = () => {
-            draggingSectionRef.current = null;
-            setDraggingSection(null);
-            setDropIndicator(null);
-          };
-
-          const handleKeyboardMove = (id: ConsoleSectionKey, delta: -1 | 1) => {
-            const idx = visibleSectionOrder.indexOf(id);
-            const targetIdx = idx + delta;
-            if (idx < 0 || targetIdx < 0 || targetIdx >= visibleSectionOrder.length) return;
-            const neighbor = visibleSectionOrder[targetIdx];
-            setSectionOrder((prev) =>
-              moveSectionRelative(prev, id, neighbor, delta < 0 ? 'before' : 'after'),
-            );
-          };
-
-          const renderSection = (sectionKey: ConsoleSectionKey, dragHandle: React.ReactNode) => {
-            if (sectionKey === 'step1') {
-              return activePlatform === 'x' ? (
-                <XWorkspace
-                  mode={xMode}
-                  onChangeMode={setXMode}
-                  searchForm={searchForm}
-                  onUpdateSearchForm={(patch) => {
-                    setSearchForm((prev) => ({ ...prev, ...patch }));
-                    if (typeof patch.keyword === 'string') {
-                      scheduleTranslatorSync('search', patch.keyword);
-                    }
-                  }}
-                  onToggleSearchKeywordOr={handleToggleSearchKeywordOr}
-                  onToggleSearchLang={(val) =>
-                    setSearchForm((prev) => ({ ...prev, langs: toggleInArray(prev.langs, val) }))
+          <div className={effectiveWorkspaceTab === 'target' ? 'block' : 'hidden'}>
+            {activePlatform === 'x' ? (
+              <XWorkspace
+                mode={xMode}
+                onChangeMode={setXMode}
+                searchForm={searchForm}
+                onUpdateSearchForm={(patch) => {
+                  setSearchForm((prev) => ({ ...prev, ...patch }));
+                  if (typeof patch.keyword === 'string') {
+                    scheduleTranslatorSync('search', patch.keyword);
                   }
-                  onResetSearchFilters={() => {
-                    setSearchForm((prev) => ({ ...INITIAL_X_SEARCH, autoSyncSearch: prev.autoSyncSearch }));
-                    resetTranslatorForTarget('search');
-                  }}
-                  searchTranslator={translators.search}
-                  onToggleSearchTranslator={() => handleToggleTranslator('search')}
-                  searchLexiconOpen={lexiconPanels.search}
-                  onToggleSearchLexicon={() => handleToggleLexicon('search')}
-                  onCloseSearchLexicon={() => handleCloseLexicon('search')}
-                  onTranslatorAction={(target, action) => handleTranslatorAction(target, action)}
-                  lexiconWords={lexiconWords}
-                  lexiconEntries={lexiconEntries}
-                  lexiconCategories={lexiconCategories}
-                  onAddLexiconWord={handleAddLexiconWord}
-                  onUpdateLexiconEntry={handleUpdateLexiconEntry}
-                  onDeleteLexiconWord={handleDeleteLexiconWord}
-                  onRecordLexiconClick={handleRecordLexiconClick}
-                  onMoveLexiconWord={handleMoveLexiconWord}
-                  onReorderLexiconWord={handleReorderLexiconWord}
-                  onAddLexiconCategory={handleAddLexiconCategory}
-                  onDeleteLexiconCategory={handleDeleteLexiconCategory}
-                  onReorderLexiconCategories={handleReorderLexiconCategories}
-                  recentSearches={recentSearches}
-                  onApplyRecentSearch={(entry) => {
-                    const nextKw = entry.keyword || '';
-                    setSearchForm((prev) => ({
-                      ...prev,
-                      keyword: nextKw,
-                      keywordOr: typeof entry.keywordOr === 'boolean' ? entry.keywordOr : prev.keywordOr,
-                      author: entry.author || '',
-                      sinceDate: entry.since || '',
-                      untilDate: entry.until || '',
-                      minFaves: entry.minFaves || '',
-                      mediaFilter: entry.media || 'filter:media',
-                      excludeVideos: typeof entry.excludeVideos === 'boolean' ? entry.excludeVideos : prev.excludeVideos,
-                      repliesMode: entry.repliesMode || prev.repliesMode,
-                      retweetsMode: entry.retweetsMode || prev.retweetsMode,
-                      langs: entry.langs || [],
-                      searchTab: entry.tab || 'live',
-                    }));
-                    scheduleTranslatorSync('search', nextKw);
-                  }}
-                  onOpenSearchInX={openInRightXWindow}
-                  onCopySearchUrl={handleCopySearchUrl}
-                  syncStatusText={syncStatusText}
-                  linksForm={linksForm}
-                  onUpdateLinksForm={(patch) => {
-                    setLinksForm((prev) => ({ ...prev, ...patch }));
-                    if (typeof patch.keyword === 'string') {
-                      scheduleTranslatorSync('links', patch.keyword);
-                    }
-                  }}
-                  onToggleLinksKeywordOr={handleToggleLinksKeywordOr}
-                  onToggleLinksLang={(val) =>
-                    setLinksForm((prev) => ({ ...prev, langs: toggleInArray(prev.langs, val) }))
-                  }
-                  onResetLinksFilters={() => {
-                    setLinksForm((prev) => ({
-                      ...prev,
-                      keyword: '',
-                      keywordOr: false,
-                      langs: [],
-                      mediaFilter: '',
-                      repliesMode: 'false',
-                      retweetsMode: 'false',
-                    }));
-                    resetTranslatorForTarget('links');
-                  }}
-                  linksTranslator={translators.links}
-                  onToggleLinksTranslator={() => handleToggleTranslator('links')}
-                  linksLexiconOpen={lexiconPanels.links}
-                  onToggleLinksLexicon={() => handleToggleLexicon('links')}
-                  onCloseLinksLexicon={() => handleCloseLexicon('links')}
-                  activeModel={health.grok_model || ''}
-                  modelParams={modelParams}
-                  onChangeModelParams={handleChangeModelParams}
-                  onCommitModelParams={handleCommitModelParams}
-                  onResetModelParams={handleResetModelParams}
-                  collapsed={collapsedSections.step1}
-                  onToggleCollapse={() => toggleSectionCollapse('step1')}
-                  dragHandle={dragHandle}
-                />
-              ) : (
-                <TelegramWorkspace
-                  tgStatus={tgStatus}
-                  dialogs={tgDialogs}
-                  folders={tgFolders}
-                  form={tgForm}
-                  onUpdateForm={(patch) => {
-                    setTgForm((prev) => ({ ...prev, ...patch }));
-                    if (typeof patch.tagsInput === 'string') {
-                      scheduleTranslatorSync('tg', patch.tagsInput);
-                    }
-                  }}
-                  onToggleTagOr={handleToggleTgTagOr}
-                  translator={translators.tg}
-                  onToggleTranslator={() => handleToggleTranslator('tg')}
-                  lexiconOpen={lexiconPanels.tg}
-                  onToggleLexicon={() => handleToggleLexicon('tg')}
-                  onCloseLexicon={() => handleCloseLexicon('tg')}
-                  onTranslatorAction={(action) => handleTranslatorAction('tg', action)}
-                  lexiconWords={lexiconWords}
-                  lexiconEntries={lexiconEntries}
-                  lexiconCategories={lexiconCategories}
-                  onAddLexiconWord={handleAddLexiconWord}
-                  onUpdateLexiconEntry={handleUpdateLexiconEntry}
-                  onDeleteLexiconWord={handleDeleteLexiconWord}
-                  onRecordLexiconClick={handleRecordLexiconClick}
-                  onMoveLexiconWord={handleMoveLexiconWord}
-                  onReorderLexiconWord={handleReorderLexiconWord}
-                  onAddLexiconCategory={handleAddLexiconCategory}
-                  onDeleteLexiconCategory={handleDeleteLexiconCategory}
-                  onReorderLexiconCategories={handleReorderLexiconCategories}
-                  onOpenTgLogin={() => setTgAuthOpen(true)}
-                  activeModel={health.grok_model || ''}
-                  modelParams={modelParams}
-                  onChangeModelParams={handleChangeModelParams}
-                  onCommitModelParams={handleCommitModelParams}
-                  onResetModelParams={handleResetModelParams}
-                  collapsed={collapsedSections.step1}
-                  onToggleCollapse={() => toggleSectionCollapse('step1')}
-                  dragHandle={dragHandle}
-                />
-              );
-            }
-
-            if (sectionKey === 'aiVision') {
-              return (
-                <AiVisionFilterPanel
-                  saveOpts={saveOpts}
-                  onUpdateSaveOpts={handleUpdateSaveOpts}
-                  activeModel={health.grok_model || ''}
-                  aiVisionModel={health.ai_vision_model || ''}
-                  aiRejectedCount={aiFilterCounts.rejected}
-                  aiPassedCount={aiFilterCounts.passed}
-                  onOpenAiFilterHistory={(tab) => {
-                    setHistoryModalTab(tab);
-                    setHistoryModalOpen(true);
-                  }}
-                  collapsed={collapsedSections.aiVision}
-                  onToggleCollapse={() => toggleSectionCollapse('aiVision')}
-                  onSetCollapsed={(c) => setCollapsedSections((prev) => ({ ...prev, aiVision: c }))}
-                  dragHandle={dragHandle}
-                />
-              );
-            }
-
-            return (
-              <ExecutionMonitorStep
-                activePlatform={activePlatform}
-                taskStatus={taskStatus}
-                logs={logs}
-                logFilter={logFilter}
-                onChangeLogFilter={setLogFilter}
-                autoScroll={autoScroll}
-                onChangeAutoScroll={setAutoScroll}
-                onRunSimulate={() => executeTask(true)}
-                onRunOrStopPrimary={() =>
-                  taskStatus.status === 'running' ? handleStopTask() : executeTask(false)
+                }}
+                onToggleSearchKeywordOr={handleToggleSearchKeywordOr}
+                onToggleSearchLang={(val) =>
+                  setSearchForm((prev) => ({ ...prev, langs: toggleInArray(prev.langs, val) }))
                 }
-                taskQueue={taskQueue}
-                queuePaused={queuePaused}
-                onEnqueueCurrentTask={() => handleEnqueueCurrentTask(false)}
-                onMoveQueueItem={handleMoveQueueItem}
-                onRemoveQueueItem={handleRemoveQueueItem}
-                onClearQueue={handleClearQueue}
-                onToggleQueuePaused={handleToggleQueuePaused}
-                failedRetryInfo={failedRetryInfo}
-                onRetryFailedItems={handleRetryFailedItems}
-                onCopyLogs={handleCopyLogs}
-                onClearLogs={() => setLogs([])}
-                capturedLinks={capturedLinks}
-                onClearCapturedLinks={() => setCapturedLinks([])}
-                onFillCapturedLink={(item) => {
-                  if (item.platform === 'telegram') {
-                    setActivePlatform('telegram');
-                    setTgForm((prev) => ({ ...prev, sourceMode: 'link', chatLink: item.url }));
-                  } else {
-                    setActivePlatform('x');
-                    setXMode('links');
-                    setLinksForm((prev) => ({ ...prev, batchMode: false, singleUrl: item.url }));
+                onResetSearchFilters={() => {
+                  setSearchForm((prev) => ({ ...INITIAL_X_SEARCH, autoSyncSearch: prev.autoSyncSearch }));
+                  resetTranslatorForTarget('search');
+                }}
+                searchTranslator={translators.search}
+                onToggleSearchTranslator={() => handleToggleTranslator('search')}
+                searchLexiconOpen={lexiconPanels.search}
+                onToggleSearchLexicon={() => handleToggleLexicon('search')}
+                onCloseSearchLexicon={() => handleCloseLexicon('search')}
+                onTranslatorAction={(target, action) => handleTranslatorAction(target, action)}
+                lexiconWords={lexiconWords}
+                lexiconEntries={lexiconEntries}
+                lexiconCategories={lexiconCategories}
+                onAddLexiconWord={handleAddLexiconWord}
+                onUpdateLexiconEntry={handleUpdateLexiconEntry}
+                onDeleteLexiconWord={handleDeleteLexiconWord}
+                onRecordLexiconClick={handleRecordLexiconClick}
+                onMoveLexiconWord={handleMoveLexiconWord}
+                onReorderLexiconWord={handleReorderLexiconWord}
+                onAddLexiconCategory={handleAddLexiconCategory}
+                onDeleteLexiconCategory={handleDeleteLexiconCategory}
+                onReorderLexiconCategories={handleReorderLexiconCategories}
+                recentSearches={recentSearches}
+                onApplyRecentSearch={(entry) => {
+                  const nextKw = entry.keyword || '';
+                  setSearchForm((prev) => ({
+                    ...prev,
+                    keyword: nextKw,
+                    keywordOr: typeof entry.keywordOr === 'boolean' ? entry.keywordOr : prev.keywordOr,
+                    author: entry.author || '',
+                    sinceDate: entry.since || '',
+                    untilDate: entry.until || '',
+                    minFaves: entry.minFaves || '',
+                    mediaFilter: entry.media || 'filter:media',
+                    excludeVideos: typeof entry.excludeVideos === 'boolean' ? entry.excludeVideos : prev.excludeVideos,
+                    repliesMode: entry.repliesMode || prev.repliesMode,
+                    retweetsMode: entry.retweetsMode || prev.retweetsMode,
+                    langs: entry.langs || [],
+                    searchTab: entry.tab || 'live',
+                  }));
+                  scheduleTranslatorSync('search', nextKw);
+                }}
+                onOpenSearchInX={openInRightXWindow}
+                onCopySearchUrl={handleCopySearchUrl}
+                syncStatusText={syncStatusText}
+                linksForm={linksForm}
+                onUpdateLinksForm={(patch) => {
+                  setLinksForm((prev) => ({ ...prev, ...patch }));
+                  if (typeof patch.keyword === 'string') {
+                    scheduleTranslatorSync('links', patch.keyword);
                   }
                 }}
-                recentTasks={recentTasks}
-                recentTasksLoading={recentTasksLoading}
-                onRefreshRecentTasks={refreshRecentTasks}
-                onLoadTaskLogs={async (taskId) => {
-                  const res = await consoleApi.getTaskLogs(taskId, 400);
-                  return res.logs || [];
+                onToggleLinksKeywordOr={handleToggleLinksKeywordOr}
+                onToggleLinksLang={(val) =>
+                  setLinksForm((prev) => ({ ...prev, langs: toggleInArray(prev.langs, val) }))
+                }
+                onResetLinksFilters={() => {
+                  setLinksForm((prev) => ({
+                    ...prev,
+                    keyword: '',
+                    keywordOr: false,
+                    langs: [],
+                    mediaFilter: '',
+                    repliesMode: 'false',
+                    retweetsMode: 'false',
+                  }));
+                  resetTranslatorForTarget('links');
                 }}
-                onRescueAiItems={handleRescueAiItems}
-                rescuingKeys={rescuingKeys}
-                collapsed={collapsedSections.step3}
-                onToggleCollapse={() => toggleSectionCollapse('step3')}
-                dragHandle={dragHandle}
+                linksTranslator={translators.links}
+                onToggleLinksTranslator={() => handleToggleTranslator('links')}
+                linksLexiconOpen={lexiconPanels.links}
+                onToggleLinksLexicon={() => handleToggleLexicon('links')}
+                onCloseLinksLexicon={() => handleCloseLexicon('links')}
+                activeModel={health.grok_model || ''}
+                modelParams={modelParams}
+                onChangeModelParams={handleChangeModelParams}
+                onCommitModelParams={handleCommitModelParams}
+                onResetModelParams={handleResetModelParams}
+                aiFilterEnabled={saveOpts.aiFilterEnabled}
+                aiPresetName={activePresetObj?.name || '默认预设'}
+                onToggleAiFilter={() => handleUpdateSaveOpts({ aiFilterEnabled: !saveOpts.aiFilterEnabled })}
+                onOpenAiStudio={() => setWorkspaceTab('ai')}
               />
-            );
-          };
+            ) : (
+              <TelegramWorkspace
+                tgStatus={tgStatus}
+                dialogs={tgDialogs}
+                folders={tgFolders}
+                form={tgForm}
+                onUpdateForm={(patch) => {
+                  setTgForm((prev) => ({ ...prev, ...patch }));
+                  if (typeof patch.tagsInput === 'string') {
+                    scheduleTranslatorSync('tg', patch.tagsInput);
+                  }
+                }}
+                onToggleTagOr={handleToggleTgTagOr}
+                translator={translators.tg}
+                onToggleTranslator={() => handleToggleTranslator('tg')}
+                lexiconOpen={lexiconPanels.tg}
+                onToggleLexicon={() => handleToggleLexicon('tg')}
+                onCloseLexicon={() => handleCloseLexicon('tg')}
+                onTranslatorAction={(action) => handleTranslatorAction('tg', action)}
+                lexiconWords={lexiconWords}
+                lexiconEntries={lexiconEntries}
+                lexiconCategories={lexiconCategories}
+                onAddLexiconWord={handleAddLexiconWord}
+                onUpdateLexiconEntry={handleUpdateLexiconEntry}
+                onDeleteLexiconWord={handleDeleteLexiconWord}
+                onRecordLexiconClick={handleRecordLexiconClick}
+                onMoveLexiconWord={handleMoveLexiconWord}
+                onReorderLexiconWord={handleReorderLexiconWord}
+                onAddLexiconCategory={handleAddLexiconCategory}
+                onDeleteLexiconCategory={handleDeleteLexiconCategory}
+                onReorderLexiconCategories={handleReorderLexiconCategories}
+                onOpenTgLogin={() => setTgAuthOpen(true)}
+                activeModel={health.grok_model || ''}
+                modelParams={modelParams}
+                onChangeModelParams={handleChangeModelParams}
+                onCommitModelParams={handleCommitModelParams}
+                onResetModelParams={handleResetModelParams}
+              />
+            )}
+          </div>
 
-          return visibleSectionOrder.map((sectionKey, idx) => (
-            <SortableSection
-              key={sectionKey}
-              sectionId={sectionKey}
-              label={sectionLabels[sectionKey]}
-              index={idx}
-              isSectionDragActive={draggingSection !== null}
-              isDragging={draggingSection === sectionKey}
-              dropPosition={
-                dropIndicator && dropIndicator.target === sectionKey
-                  ? dropIndicator.position
-                  : null
-              }
-              onDragStart={handleDragStart}
-              onDragOver={handleDragOver}
-              onDrop={handleDrop}
-              onDragEnd={handleDragEnd}
-              onKeyboardMove={handleKeyboardMove}
-            >
-              {(dragHandle) => renderSection(sectionKey, dragHandle)}
-            </SortableSection>
-          ));
-        })()}
-      </main>
+          {activePlatform === 'x' && (
+            <div className={effectiveWorkspaceTab === 'ai' ? 'block' : 'hidden'}>
+              <AiVisionFilterPanel
+                saveOpts={saveOpts}
+                onUpdateSaveOpts={handleUpdateSaveOpts}
+                activeModel={health.grok_model || ''}
+                aiVisionModel={health.ai_vision_model || ''}
+                aiRejectedCount={aiFilterCounts.rejected}
+                aiPassedCount={aiFilterCounts.passed}
+                aiFilterCounts={aiFilterCounts}
+                promptCommitMode={aiPromptCommitMode}
+                onChangePromptCommitMode={setAiPromptCommitMode}
+                onEnsurePresetFolder={handleEnsurePresetFolder}
+                onOpenAiFilterHistory={(tab, presetId) => {
+                  setHistoryModalTab(tab);
+                  setHistoryModalPresetId(presetId || 'all');
+                  setHistoryModalOpen(true);
+                }}
+              />
+            </div>
+          )}
+        </main>
+
+        {/* Right Pinned Execution & Terminal Monitor Dock */}
+        <ExecutionMonitorStep
+          activePlatform={activePlatform}
+          taskStatus={taskStatus}
+          logs={logs}
+          logFilter={logFilter}
+          onChangeLogFilter={setLogFilter}
+          autoScroll={autoScroll}
+          onChangeAutoScroll={setAutoScroll}
+          onRunSimulate={() => executeTask(true)}
+          onRunOrStopPrimary={() =>
+            taskStatus.status === 'running' ? handleStopTask() : executeTask(false)
+          }
+          taskQueue={taskQueue}
+          queuePaused={queuePaused}
+          onEnqueueCurrentTask={() => handleEnqueueCurrentTask(false)}
+          onMoveQueueItem={handleMoveQueueItem}
+          onRemoveQueueItem={handleRemoveQueueItem}
+          onClearQueue={handleClearQueue}
+          onToggleQueuePaused={handleToggleQueuePaused}
+          failedRetryInfo={failedRetryInfo}
+          onRetryFailedItems={handleRetryFailedItems}
+          onCopyLogs={handleCopyLogs}
+          onClearLogs={() => setLogs([])}
+          capturedLinks={capturedLinks}
+          onClearCapturedLinks={() => setCapturedLinks([])}
+          onFillCapturedLink={(item) => {
+            setWorkspaceTab('target');
+            if (item.platform === 'telegram') {
+              setActivePlatform('telegram');
+              setTgForm((prev) => ({ ...prev, sourceMode: 'link', chatLink: item.url }));
+            } else {
+              setActivePlatform('x');
+              setXMode('links');
+              setLinksForm((prev) => ({ ...prev, batchMode: false, singleUrl: item.url }));
+            }
+          }}
+          recentTasks={recentTasks}
+          recentTasksLoading={recentTasksLoading}
+          onRefreshRecentTasks={refreshRecentTasks}
+          onLoadTaskLogs={async (taskId) => {
+            const res = await consoleApi.getTaskLogs(taskId, 400);
+            return res.logs || [];
+          }}
+          onRescueAiItems={handleRescueAiItems}
+          rescuingKeys={rescuingKeys}
+        />
+      </div>
 
       {/* Modals & Drawers */}
       <SaveOptionsDrawer
@@ -3216,6 +3325,7 @@ export function App() {
         onManageHistory={() => {
           setSaveDrawerOpen(false);
           setHistoryModalTab('history');
+          setHistoryModalPresetId('all');
           setHistoryModalOpen(true);
         }}
       />
@@ -3256,6 +3366,8 @@ export function App() {
       <HistoryLedgerModal
         open={historyModalOpen}
         initialTab={historyModalTab}
+        initialPresetId={historyModalPresetId}
+        presets={saveOpts.aiFilterPromptPresets}
         onClose={() => setHistoryModalOpen(false)}
         onChanged={(total) => setHistoryCount(total)}
         onAiCountsChanged={setAiFilterCounts}
