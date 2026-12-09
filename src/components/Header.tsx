@@ -44,7 +44,7 @@ export const Header: React.FC<HeaderProps> = ({
               className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
             >
               <Columns2 className="w-3.5 h-3.5" />
-              <span>分屏打开 X</span>
+              <span>分屏 X</span>
             </button>
           ) : (
             <button
@@ -63,8 +63,8 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={onToggleTheme}
             className="ui-btn-tactile w-8 h-8 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 flex items-center justify-center cursor-pointer shrink-0"
-            aria-label="切换深色/浅色主题"
-            title="切换深色/浅色主题"
+            aria-label="切换主题"
+            title="切换主题"
           >
             {darkMode ? (
               <Sun className="w-3.5 h-3.5 text-amber-400" />

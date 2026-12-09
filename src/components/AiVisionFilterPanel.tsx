@@ -128,6 +128,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   const activePassedCount = activePresetCounts?.passed ?? 0;
   const activeRejectedCount = activePresetCounts?.rejected ?? 0;
 
+  const activePresetIsBlank = Boolean(activePreset && !activePreset.prompt.trim());
   const currentPromptTrimmed = (saveOpts.aiFilterPrompt || '').replace(/\r\n/g, '\n').trim();
   const hasUnsavedPromptDiff = Boolean(
     activePreset && currentPromptTrimmed && currentPromptTrimmed !== activePreset.prompt.trim(),
@@ -140,7 +141,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
 
   const effectiveEditAction: 'update' | 'create' =
     promptCommitMode === 'auto'
-      ? (promptDiff?.suggestedAction ?? 'update')
+      ? (activePresetIsBlank ? 'update' : (promptDiff?.suggestedAction ?? 'update'))
       : promptCommitMode;
 
   useEffect(() => {
@@ -258,7 +259,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   };
 
   const openAddPreset = () => {
-    const basePrompt = saveOpts.aiFilterPrompt.trim() || DEFAULT_AI_FILTER_PROMPT;
+    const basePrompt = saveOpts.aiFilterPrompt.trim();
     setPresetNameDraft('');
     setPresetPromptDraft(basePrompt);
     setPresetError('');
@@ -366,7 +367,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
       onUpdateSaveOpts({
         aiFilterPromptPresets: next,
         aiFilterActivePresetId: nextActive?.id || '',
-        aiFilterPrompt: nextActive?.prompt || DEFAULT_AI_FILTER_PROMPT,
+        aiFilterPrompt: nextActive?.prompt ?? '',
         aiFilterSkipPassedPresetIds: nextPassed,
         aiFilterSkipRejectedPresetIds: nextRejected,
         aiFilterSkipPassed: nextPassed.length > 0,
@@ -425,7 +426,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-100 dark:border-zinc-800/80">
         <div className="min-w-0 flex flex-wrap items-center gap-2.5">
           <h2 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 shrink-0">
-            AI 视觉识图工作室
+            AI 识图
           </h2>
           <VisionModelCascadingPicker
             activeModel={activeModel}
@@ -441,7 +442,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
           {onChangeVisionModelParams && onCommitVisionModelParams && onResetVisionModelParams && (
             <ModelParamsPopoverButton
               idPrefix="vision"
-              scopeLabel="识图专用模型"
+              scopeLabel="识图模型"
               model={(aiVisionModel || activeModel || '').trim()}
               value={aiVisionModelParams || DEFAULT_AI_MODEL_PARAMS}
               onChange={onChangeVisionModelParams}
@@ -518,7 +519,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
               htmlFor="opt-ai-filter-batch-size"
               className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
             >
-              每批并发送审数
+              单批并发
             </label>
             <input
               id="opt-ai-filter-batch-size"
@@ -553,7 +554,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
               htmlFor="opt-ai-filter-max-images"
               className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
             >
-              每次新增识图数
+              新增下载上限
             </label>
             <input
               id="opt-ai-filter-max-images"
@@ -579,7 +580,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                 onUpdateSaveOpts({ aiFilterMaxImages: committed });
                 setMaxImagesDraft(String(committed));
               }}
-              title="每次任务要识别多少张未处理过的新图"
+              title="仅统计实际下载数量，不含跳过与异常"
               className="w-full h-9 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
             />
           </div>
@@ -589,7 +590,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
               htmlFor="opt-ai-filter-error-policy"
               className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
             >
-              异常 / 拒答策略
+              异常策略
             </label>
             <SelectField
               id="opt-ai-filter-error-policy"
@@ -601,8 +602,8 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                 onUpdateSaveOpts({ aiFilterErrorPolicy: val as AiFilterErrorPolicy })
               }
               options={[
-                { value: 'skip', label: '跳过不下载（默认，不记入淘汰库）' },
-                { value: 'download', label: '无法判断时仍下载原图' },
+                { value: 'skip', label: '跳过' },
+                { value: 'download', label: '仍下载' },
               ]}
             />
           </div>
@@ -615,7 +616,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
               htmlFor="opt-ai-filter-prompt"
               className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
-              筛选预设与提示词规则
+              筛选预设
             </label>
             <div className="flex items-center gap-3">
               <button
@@ -625,19 +626,19 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                 className="ui-btn-tactile inline-flex items-center gap-1 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{addingPreset ? '收起新增' : '新增预设'}</span>
+                <span>{addingPreset ? '收起' : '新增预设'}</span>
               </button>
               <button
                 id="btn-reset-ai-filter-prompt"
                 type="button"
                 onClick={() => {
                   onChangePromptCommitMode?.('auto');
-                  onUpdateSaveOpts({ aiFilterPrompt: DEFAULT_AI_FILTER_PROMPT });
+                  onUpdateSaveOpts({ aiFilterPrompt: '' });
                 }}
                 className="ui-btn-tactile inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>恢复默认文本</span>
+                <span>清空</span>
               </button>
             </div>
           </div>
@@ -739,7 +740,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                 ) : (
                   <>
                     <span className="text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
-                      当前预设保存路径
+                      保存路径
                     </span>
                     <span
                       id="ai-preset-folder-preview"
@@ -770,7 +771,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                   onClick={() => onOpenAiFilterHistory?.('passed', activePreset.id)}
                   className="hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                 >
-                  本预设通过 {activePassedCount}
+                  通过 {activePassedCount}
                 </button>
                 <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">·</span>
                 <button
@@ -778,7 +779,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                   onClick={() => onOpenAiFilterHistory?.('rejected', activePreset.id)}
                   className="hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                 >
-                  本预设淘汰 {activeRejectedCount}
+                  淘汰 {activeRejectedCount}
                 </button>
               </div>
             </div>
@@ -797,7 +798,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                     setPresetNameDraft(e.target.value);
                     if (presetError) setPresetError('');
                   }}
-                  placeholder="输入预设名称（留空自动命名）"
+                  placeholder="预设名称"
                   className="flex-1 min-w-[200px] h-8 px-2.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
                 />
                 <div className="flex items-center gap-1.5">
@@ -807,7 +808,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                     onClick={handleSaveNewPreset}
                     className="ui-btn-tactile h-8 px-3 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    新建并建目录
+                    创建预设
                   </button>
                   <button
                     type="button"
@@ -846,7 +847,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
               setPresetStatusHint('');
               onUpdateSaveOpts({ aiFilterPrompt: e.target.value });
             }}
-            placeholder={DEFAULT_AI_FILTER_PROMPT}
+            placeholder={DEFAULT_AI_FILTER_PROMPT || '输入筛选条件，例如：画面主体、风格、构图要求与需排除的内容...'}
             className="ui-scroll w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 leading-relaxed focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
           />
 
@@ -858,15 +859,23 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <div className="text-zinc-700 dark:text-zinc-200">
-                  <span>相对预设「{activePreset.name}」提示词差异约 </span>
-                  <strong className="font-mono tabular-nums text-zinc-950 dark:text-white">
-                    {promptDiff.diffPct}%
-                  </strong>
-                  <span className="text-zinc-500 dark:text-zinc-400">
-                    {promptDiff.isMajorChange
-                      ? ' · 改动超过 45%，建议新建预设'
-                      : ' · 改动低于 45%，建议更新当前预设'}
-                  </span>
+                  {activePresetIsBlank ? (
+                    <span>
+                      当前预设「{activePreset.name}」为空白，可直接写入或另存为新预设
+                    </span>
+                  ) : (
+                    <>
+                      <span>相对预设「{activePreset.name}」提示词差异约 </span>
+                      <strong className="font-mono tabular-nums text-zinc-950 dark:text-white">
+                        {promptDiff.diffPct}%
+                      </strong>
+                      <span className="text-zinc-500 dark:text-zinc-400">
+                        {promptDiff.isMajorChange
+                          ? ' · 改动超过 45%，建议新建预设'
+                          : ' · 改动低于 45%，建议更新当前预设'}
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -965,7 +974,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                   className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100"
                 />
                 <span className="tabular-nums">
-                  跳过本预设已淘汰（{activeRejectedCount}）
+                  跳过已淘汰（{activeRejectedCount}）
                 </span>
               </label>
 
@@ -984,7 +993,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                   className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100"
                 />
                 <span className="tabular-nums">
-                  跳过本预设已通过（{activePassedCount}）
+                  跳过已通过（{activePassedCount}）
                 </span>
               </label>
             </div>
@@ -1003,8 +1012,8 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                 >
                   <span className="tabular-nums">
                     {extraSelectedCount > 0
-                      ? `已额外跳过 ${extraSelectedCount} 个预设库`
-                      : `同时跳过其他预设记录 (${otherPresetEntries.length})`}
+                      ? `跨预设跳过 ${extraSelectedCount} 个`
+                      : `跨预设去重 (${otherPresetEntries.length})`}
                   </span>
                   <ChevronDown
                     className={`w-3.5 h-3.5 transition-transform duration-150 ${

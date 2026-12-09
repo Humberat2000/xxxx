@@ -209,10 +209,10 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-100 dark:border-zinc-800/80">
         <div className="min-w-0">
           <h2 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-            Telegram 媒体抓取
+            TG 抓取
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate max-w-xl">
-            当前目标：{targetSummaryText}
+            目标：{targetSummaryText}
           </p>
         </div>
 
@@ -231,7 +231,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           )}
           <ModelParamsPopoverButton
             idPrefix="tg"
-            scopeLabel="当前调用模型"
+            scopeLabel="模型"
             model={activeModel}
             value={modelParams}
             onChange={onChangeModelParams}
@@ -250,7 +250,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              <span>已加入群组 / 分组</span>
+              <span>群组列表</span>
             </button>
             <button
               id="tg-src-btn-link"
@@ -263,7 +263,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               }`}
             >
               <Link2 className="w-3.5 h-3.5" />
-              <span>直接贴链接</span>
+              <span>链接抓取</span>
             </button>
           </div>
         </div>
@@ -351,7 +351,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                     }`}
                   >
                     <CheckSquare className="w-3.5 h-3.5" />
-                    <span className="tabular-nums">{isMultiMode ? `多选模式 (${form.selectedDialogIds.length})` : '多选群组'}</span>
+                    <span className="tabular-nums">{isMultiMode ? `多选 (${form.selectedDialogIds.length})` : '多选'}</span>
                   </button>
 
                   {folders.length > 0 && (
@@ -361,14 +361,14 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                         onClick={() => toggleExpandAll(true)}
                         className="ui-btn-tactile h-9 px-3 rounded-lg text-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
                       >
-                        展开分组
+                        展开
                       </button>
                       <button
                         type="button"
                         onClick={() => toggleExpandAll(false)}
                         className="ui-btn-tactile h-9 px-3 rounded-lg text-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
                       >
-                        收起分组
+                        收起
                       </button>
                     </div>
                   )}
@@ -497,7 +497,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                                 : 'border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
                             }`}
                           >
-                            搜此文件夹
+                            选此组
                           </button>
                         </div>
 
@@ -620,7 +620,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           <div>
             <div className="mb-2">
               <label htmlFor="tg-tags-input" className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200">
-                消息标签 / 关键词过滤
+                关键词
               </label>
             </div>
 
@@ -629,7 +629,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 id="tg-tags-input"
                 value={form.tagsInput}
                 onChange={(next) => onUpdateForm({ tagsInput: next })}
-                placeholder="输入 #标签或关键词"
+                placeholder="关键词或 #标签"
                 className="w-full h-10 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10 transition-colors"
                 words={lexiconWords}
                 entries={lexiconEntries}
@@ -643,8 +643,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 onClick={() => onToggleTagOr(!form.tagOr)}
                 title={
                   form.tagOr
-                    ? '当前：多标签 OR（满足任意一个标签即可；点击切换为 AND）'
-                    : '当前：多标签 AND（同时包含所有标签；点击切换为多标签 OR）'
+                    ? '当前：OR（点击切换 AND）'
+                    : '当前：AND（点击切换 OR）'
                 }
                 className={`ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                   form.tagOr
@@ -658,7 +658,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                   }`}
                   aria-hidden="true"
                 />
-                <span>多标签 OR</span>
+                <span>OR</span>
               </button>
               <button
                 id="btn-toggle-tg-lexicon"
@@ -687,17 +687,18 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 }`}
               >
                 <Languages className="w-3.5 h-3.5" />
-                <span>多语言翻译</span>
+                <span>翻译</span>
               </button>
               {form.tagsInput && (
                 <button
                   id="btn-clear-tg-tags"
                   type="button"
                   onClick={() => onUpdateForm({ tagsInput: '' })}
-                  className="ui-btn-tactile inline-flex items-center gap-1 h-10 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
+                  title="清空"
+                  aria-label="清空"
+                  className="ui-btn-tactile inline-flex items-center justify-center w-10 h-10 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
                 >
                   <Eraser className="w-3.5 h-3.5" />
-                  <span>清空</span>
                 </button>
               )}
             </div>
@@ -747,7 +748,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="tg-media-type" className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                媒体类型过滤
+                媒体筛选
               </label>
               <SelectField
                 id="tg-media-type"
@@ -756,16 +757,16 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 textSize="13"
                 onChange={(val) => onUpdateForm({ mediaType: val as TgFormState['mediaType'] })}
                 options={[
-                  { value: 'all', label: '图片与视频全部下载' },
-                  { value: 'photos', label: '仅下载图片' },
-                  { value: 'videos', label: '仅下载视频 / GIF' },
+                  { value: 'all', label: '不限制' },
+                  { value: 'photos', label: '仅图片' },
+                  { value: 'videos', label: '仅视频' },
                 ]}
               />
             </div>
 
             <div>
               <label htmlFor="tg-message-limit" className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                单对话最大扫描消息条数
+                扫描上限
               </label>
               <input
                 id="tg-message-limit"
@@ -782,7 +783,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
               <label htmlFor="tg-since-date" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                开始日期 (含)
+                开始日期
               </label>
               <input
                 id="tg-since-date"
@@ -795,7 +796,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
 
             <div>
               <label htmlFor="tg-until-date" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                结束日期 (含)
+                结束日期
               </label>
               <input
                 id="tg-until-date"

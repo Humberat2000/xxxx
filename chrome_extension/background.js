@@ -795,8 +795,9 @@ async function tryInPageXSearch(tabId, query, searchTab, targetUrl, autoTriggere
   return res;
 }
 
-async function performQueuedXUpdate(tabId, targetUrl, query, searchTab, sameWindow, inSplitView) {
-  var updateProps = sameWindow || inSplitView ? { url: targetUrl } : { url: targetUrl, active: true };
+async function performQueuedXUpdate(tabId, targetUrl, query, searchTab, sameWindow, inSplitView, autoTriggered) {
+  var updateProps =
+    inSplitView || (sameWindow && autoTriggered) ? { url: targetUrl } : { url: targetUrl, active: true };
   xNavState.tabId = tabId;
   xNavState.lastUrl = normalizeCompareUrl(targetUrl);
   xNavState.lastQueryKey = buildQueryCompareKey(query, searchTab);
@@ -837,7 +838,7 @@ async function executeXSyncOnExistingTab(tab, targetUrl, query, searchTab, sameW
     }
   }
 
-  await performQueuedXUpdate(tab.id, targetUrl, cleanQuery, searchTab, sameWindow, inSplitView);
+  await performQueuedXUpdate(tab.id, targetUrl, cleanQuery, searchTab, sameWindow, inSplitView, autoTriggered);
   return {
     ok: true,
     url: targetUrl,

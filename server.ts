@@ -23,6 +23,7 @@ import {
   listTaskRuns,
   loadAiFilterIndex,
   loadHistoryIndex,
+  lookupAiRecordMediaUrls,
   recordXDownloadLine,
   renameAiFilterPresetRecords,
   replaceCustomLexiconEntries,
@@ -915,12 +916,7 @@ interface AiVisionModelCatalogItem {
 }
 
 function getAiModelCatalogStatus(): AiVisionModelCatalogItem[] {
-  const catalogList = Array.isArray(userSettings.ai_models)
-    ? userSettings.ai_models
-    : [...DEFAULT_AI_MODELS];
   const groups = getRuntimeGroups();
-  const totalKeys = groups.reduce((acc, g) => acc + (g.keys?.length || 0), 0);
-  const envKey = String(process.env.GROK_API_KEY || '').trim();
 
   const boundLookup = new Map<string, { grp: AiApiGroupEntry; slot: AiApiGroupEntry['keys'][number] }>();
   const orderedModels: string[] = [];
@@ -943,69 +939,37 @@ function getAiModelCatalogStatus(): AiVisionModelCatalogItem[] {
     }
   }
 
-  for (const rawM of catalogList) {
-    const m = String(rawM || '').trim();
-    if (!m || isRemovedMediaModel(m)) continue;
-    const low = m.toLowerCase();
-    if (!seenLow.has(low)) {
-      seenLow.add(low);
-      orderedModels.push(m);
-    }
-  }
-
-  const singleGrp = totalKeys === 1 && groups.length > 0 ? groups[0] : null;
-  const singleSlot = singleGrp?.keys?.[0] || null;
-  const singleBase = String(singleGrp?.api_base || userSettings.grok_api_base || '').trim();
-  const singleKey = String(singleSlot?.api_key || userSettings.grok_api_key || envKey || '').trim();
-
   const boundAvailable: AiVisionModelCatalogItem[] = [];
-  const singleAvailable: AiVisionModelCatalogItem[] = [];
-  const unavailable: AiVisionModelCatalogItem[] = [];
+  const boundUnavailable: AiVisionModelCatalogItem[] = [];
 
   for (const m of orderedModels) {
     const pair = boundLookup.get(m.toLowerCase());
-    if (pair) {
-      const gBase = String(pair.grp.api_base || '').trim();
-      const kVal = String(pair.slot.api_key || '').trim();
-      const gName = String(pair.grp.name || 'API 组').trim();
-      const kName = String(pair.slot.name || 'Key').trim();
-      if (gBase && kVal) {
-        boundAvailable.push({
-          model: m,
-          available: true,
-          bound: true,
-          group_name: gName,
-          key_name: kName,
-        });
-      } else {
-        unavailable.push({
-          model: m,
-          available: false,
-          bound: true,
-          group_name: gName,
-          key_name: kName,
-          reason: !gBase ? '未填 Base URL' : '未填 Key',
-        });
-      }
-    } else if (totalKeys === 1 && singleBase && singleKey) {
-      singleAvailable.push({
+    if (!pair) continue;
+    const gBase = String(pair.grp.api_base || '').trim();
+    const kVal = String(pair.slot.api_key || '').trim();
+    const gName = String(pair.grp.name || 'API 组').trim();
+    const kName = String(pair.slot.name || 'Key').trim();
+    if (gBase && kVal) {
+      boundAvailable.push({
         model: m,
         available: true,
-        bound: false,
-        group_name: String(singleGrp?.name || 'API 组 1').trim(),
-        key_name: String(singleSlot?.name || 'Key 1').trim(),
+        bound: true,
+        group_name: gName,
+        key_name: kName,
       });
     } else {
-      unavailable.push({
+      boundUnavailable.push({
         model: m,
         available: false,
-        bound: false,
-        reason: totalKeys > 0 ? '未绑定 Key' : '未配置 API Key',
+        bound: true,
+        group_name: gName,
+        key_name: kName,
+        reason: !gBase ? '未填 Base URL' : '未填 Key',
       });
     }
   }
 
-  return [...boundAvailable, ...singleAvailable, ...unavailable];
+  return [...boundAvailable, ...boundUnavailable];
 }
 
 let userSettings: UserSettings = loadLocalUserSettings();
@@ -1296,8 +1260,8 @@ function buildSearchUrl(payload: RunTaskPayload): string {
   if (!query) {
     throw new Error('请至少填写一个搜索关键词、标签或作者用户名');
   }
-  const rawTab = String(payload.search_tab || 'live').trim().toLowerCase();
-  const searchTab = rawTab === 'top' || rawTab === 'live' || rawTab === 'media' || rawTab === 'list' ? rawTab : 'live';
+  const rawTab = String(payload.search_tab || 'top').trim().toLowerCase();
+  const searchTab = rawTab === 'top' || rawTab === 'live' || rawTab === 'media' || rawTab === 'list' ? rawTab : 'top';
   return `https://x.com/search?q=${encodeURIComponent(query)}&f=${searchTab}`;
 }
 
@@ -1742,6 +1706,11 @@ function buildSimulatedSteps(
       { id: '1897421583019241472_1', tid: '1897421583019241472', match: true, reason: '前景脱靴展示黑丝足底' },
       { id: '1897420911243890688_1', tid: '1897420911243890688', match: false, reason: '普通半身立绘未突出鞋袜' },
       { id: '1897419442018230272_1', tid: '1897419442018230272', match: true, reason: '手拎乐福鞋与白袜特写' },
+      { id: '1897418801425100800_1', tid: '1897418801425100800', match: false, reason: '全景构图无重点主体' },
+      { id: '1897417920445071360_1', tid: '1897417920445071360', match: true, reason: '高跟鞋侧拍特写' },
+      { id: '1897416301922816000_1', tid: '1897416301922816000', match: true, reason: '过膝袜坐姿脚底特写' },
+      { id: '1897415022310891520_1', tid: '1897415022310891520', match: false, reason: '纯风景背景无关联主体' },
+      { id: '1897414109822976000_1', tid: '1897414109822976000', match: true, reason: '系带马丁靴与长袜特写' },
     ];
 
     const candidates: typeof samplePool = [];
@@ -1767,9 +1736,12 @@ function buildSimulatedSteps(
       }
     }
 
+    const maxNewImages = Math.max(1, aiCfg.ai_filter_max_images);
+    const totalBatches = candidates.length > 0 ? Math.ceil(candidates.length / Math.max(1, batchSize)) : 0;
+
     steps.push({
       delayMs: 360,
-      text: `[AI 视觉筛选] 当前预设: 「${activePresetName}」｜独立目录: ${presetFolderName}/｜识图模型: ${visionModel} (${visionEffortEffective})｜待审 ${candidates.length} 张（预设去重跳过 ${dedupSkipped} 条）`,
+      text: `[AI 视觉筛选] 预设「${activePresetName}」｜目录 ${presetFolderName}/｜模型 ${visionModel} (${visionEffortEffective})｜候选 ${candidates.length} 张（目标新增下载 ${maxNewImages} 张，去重跳过 ${dedupSkipped} 条）`,
       level: 'info',
       onTrigger: (mgr) => {
         mgr.setAiFilter({
@@ -1780,7 +1752,7 @@ function buildSimulatedSteps(
           preset_name: activePresetName,
           preset_folder: presetFolderName,
           batch_index: 0,
-          total_batches: candidates.length > 0 ? 1 : 0,
+          total_batches: totalBatches,
           batch_size: batchSize,
           total_candidates: samplePool.length + 1,
           queued_images: candidates.length,
@@ -1802,7 +1774,7 @@ function buildSimulatedSteps(
     if (simulate) {
       steps.push({
         delayMs: 700,
-        text: `# [模拟送审] 发现 ${candidates.length} 张图片待送审 -> ${presetFolderName}/（模拟模式未调用视觉 API）`,
+        text: `# [模拟送审] 候选 ${candidates.length} 张（目标新增下载 ${maxNewImages} 张）-> ${presetFolderName}/`,
         level: 'simulate',
         statDelta: 'downloaded',
         onTrigger: (mgr) => {
@@ -1814,7 +1786,7 @@ function buildSimulatedSteps(
             preset_name: activePresetName,
             preset_folder: presetFolderName,
             batch_index: 0,
-            total_batches: 1,
+            total_batches: totalBatches,
             batch_size: batchSize,
             total_candidates: samplePool.length + 1,
             queued_images: candidates.length,
@@ -1829,6 +1801,14 @@ function buildSimulatedSteps(
         },
       });
       return steps;
+    }
+
+    const activeCandidates: typeof samplePool = [];
+    let plannedDownloads = 0;
+    for (const c of candidates) {
+      if (plannedDownloads >= maxNewImages) break;
+      activeCandidates.push(c);
+      if (c.match) plannedDownloads += 1;
     }
 
     const recent: Array<{
@@ -1849,7 +1829,7 @@ function buildSimulatedSteps(
     let skippedCnt = 0;
     const folderMode = payload.folder_mode || 'flat';
 
-    candidates.forEach((s, i) => {
+    activeCandidates.forEach((s, i) => {
       if (s.match) matchedCnt += 1;
       else skippedCnt += 1;
       const fname = `${s.id}.png`;
@@ -1882,7 +1862,7 @@ function buildSimulatedSteps(
       steps.push({
         delayMs: 650 + i * 320,
         text: s.match
-          ? `[AI 命中] ${relPath} | ${s.reason}`
+          ? `[AI 命中] ${relPath} | ${s.reason} | ${sourceUrl}`
           : `# [AI 跳过] ${fname} | ${s.reason} | ${sourceUrl}`,
         level: s.match ? 'success' : 'skip',
         statDelta: s.match ? 'downloaded' : 'skipped',
@@ -1933,13 +1913,13 @@ function buildSimulatedSteps(
           }
           mgr.setAiFilter({
             enabled: true,
-            phase: i === candidates.length - 1 ? 'done' : 'filtering',
+            phase: i === activeCandidates.length - 1 ? 'done' : 'filtering',
             model: visionModel,
             preset_id: activePresetId,
             preset_name: activePresetName,
             preset_folder: presetFolderName,
-            batch_index: 1,
-            total_batches: 1,
+            batch_index: Math.floor(i / Math.max(1, batchSize)) + 1,
+            total_batches: totalBatches,
             batch_size: batchSize,
             total_candidates: samplePool.length + 1,
             queued_images: candidates.length,
@@ -5392,6 +5372,350 @@ async function createServer() {
       }
     }
     res.json({ ok: true, saved, failed, savedCount: saved.length, counts: getAiFilterCounts() });
+  });
+
+  // ---------------- Ledger Media Thumbnail Endpoint ----------------
+  const thumbImageExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.jfif', '.bmp', '.heic']);
+  const thumbVideoHintRe = /\.(?:mp4|m4v|mov|webm|mkv|avi|ts|flv|wmv|m3u8|mpd|gifv|3gp|ogv)$/i;
+  const allowedThumbHostRe = /(?:^|\.)(?:twimg\.com|x\.com|twitter\.com)$/i;
+  const localThumbIndexCache = new Map<
+    string,
+    {
+      ts: number;
+      byName: Map<string, string>;
+      byStem: Map<string, string>;
+      byPair: Map<string, string>;
+      byTid: Map<string, string>;
+    }
+  >();
+  const remoteThumbCache = new Map<string, { ts: number; mime: string; buf: Buffer }>();
+
+  const buildLocalThumbIndex = (root: string) => {
+    const now = Date.now();
+    const cached = localThumbIndexCache.get(root);
+    if (cached && now - cached.ts < 10000) return cached;
+    const byName = new Map<string, string>();
+    const byStem = new Map<string, string>();
+    const byPair = new Map<string, string>();
+    const byTid = new Map<string, string>();
+    const walk = (dir: string) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        if (!ent.isFile() || ent.isSymbolicLink()) continue;
+        const ext = path.extname(ent.name).toLowerCase();
+        if (!thumbImageExts.has(ext)) continue;
+        const nl = ent.name.toLowerCase();
+        if (!byName.has(nl)) byName.set(nl, full);
+        const stem = path.basename(ent.name, ext).toLowerCase();
+        if (stem && !byStem.has(stem)) byStem.set(stem, full);
+        const pairM = ent.name.match(/(\d{15,20})_(\d{1,3})(?=[._\s-]|$)/);
+        if (pairM) {
+          const pk = `${pairM[1]}_${pairM[2]}`;
+          if (!byPair.has(pk)) byPair.set(pk, full);
+        } else {
+          const tidM = ent.name.match(/(\d{15,20})/);
+          if (tidM && !byTid.has(tidM[1])) byTid.set(tidM[1], full);
+        }
+      }
+    };
+    if (fs.existsSync(root)) walk(root);
+    const entry = { ts: now, byName, byStem, byPair, byTid };
+    localThumbIndexCache.set(root, entry);
+    return entry;
+  };
+
+  const findLocalThumbFile = (opts: {
+    dir: string;
+    filename: string;
+    author: string;
+    presetFolder: string;
+    xPairKey: string;
+    xTweetId: string;
+  }): string | null => {
+    let root = '';
+    try {
+      root = resolveConfinedOutputDir(opts.dir || './downloads').resolvedDir;
+    } catch {
+      return null;
+    }
+    if (!fs.existsSync(root)) return null;
+    const cleanFname = opts.filename ? path.basename(opts.filename.trim()) : '';
+    const cleanAuthor = opts.author.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+    const cleanPreset = opts.presetFolder.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+
+    if (cleanFname) {
+      const cands: string[] = [path.resolve(root, cleanFname)];
+      if (cleanAuthor) {
+        cands.push(path.resolve(root, 'twitter', cleanAuthor, cleanFname));
+        cands.push(path.resolve(root, cleanAuthor, cleanFname));
+      }
+      if (cleanPreset) {
+        cands.push(path.resolve(root, cleanPreset, cleanFname));
+        if (cleanAuthor) cands.push(path.resolve(root, cleanPreset, cleanAuthor, cleanFname));
+      }
+      for (const c of cands) {
+        if (c !== root && !c.startsWith(root + path.sep)) continue;
+        try {
+          if (fs.existsSync(c)) {
+            const st = fs.lstatSync(c);
+            if (st.isFile() && !st.isSymbolicLink() && thumbImageExts.has(path.extname(c).toLowerCase())) {
+              return c;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const idx = buildLocalThumbIndex(root);
+    if (cleanFname) {
+      const byN = idx.byName.get(cleanFname.toLowerCase());
+      if (byN && fs.existsSync(byN)) return byN;
+      const ext = path.extname(cleanFname);
+      const stem = (ext ? cleanFname.slice(0, -ext.length) : cleanFname).toLowerCase();
+      const byS = stem ? idx.byStem.get(stem) : undefined;
+      if (byS && fs.existsSync(byS)) return byS;
+    }
+    if (opts.xPairKey) {
+      const byP = idx.byPair.get(opts.xPairKey);
+      if (byP && fs.existsSync(byP)) return byP;
+    }
+    if (opts.xTweetId) {
+      const byT = idx.byPair.get(`${opts.xTweetId}_1`) || idx.byTid.get(opts.xTweetId);
+      if (byT && fs.existsSync(byT)) return byT;
+    }
+    return null;
+  };
+
+  const toSmallXThumbUrl = (rawUrl: string): string => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (!['http:', 'https:'].includes(parsed.protocol) || !allowedThumbHostRe.test(parsed.hostname)) {
+        return '';
+      }
+      const lower = rawUrl.toLowerCase();
+      if (lower.includes('video.twimg.com') || thumbVideoHintRe.test(parsed.pathname)) {
+        return '';
+      }
+      if (parsed.hostname.endsWith('pbs.twimg.com') && parsed.pathname.includes('/media/')) {
+        const cleanPath = parsed.pathname.replace(/:(?:orig|large|medium|small|thumb|4096x4096)$/i, '');
+        const lastSeg = cleanPath.split('/').pop() || '';
+        const dotIdx = lastSeg.lastIndexOf('.');
+        const finalPath = dotIdx > 0 && !parsed.searchParams.get('format')
+          ? cleanPath.slice(0, cleanPath.length - (lastSeg.length - dotIdx))
+          : cleanPath;
+        return `${parsed.protocol}//${parsed.host}${finalPath}?format=jpg&name=small`;
+      }
+      return rawUrl;
+    } catch {
+      return '';
+    }
+  };
+
+  const detectImageMimeBuf = (buf: Buffer, ctHeader = ''): string => {
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+    if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+    if (buf.length >= 6 && (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a')) return 'image/gif';
+    const ct = ctHeader.split(';')[0].trim().toLowerCase();
+    if (ct === 'image/jpeg' || ct === 'image/jpg') return 'image/jpeg';
+    if (ct === 'image/png' || ct === 'image/webp' || ct === 'image/gif') return ct;
+    return '';
+  };
+
+  const fetchThumbViaProxyOrDirect = async (urlStr: string): Promise<{ buf: Buffer; mime: string }> => {
+    const proxyUrl = String(userSettings.proxy || '').trim();
+    const authToken = String(userSettings.auth_token || '').trim();
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+    if (proxyUrl) {
+      const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+      const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const cfg = [
+        `url = "${esc(urlStr)}"`,
+        `proxy = "${esc(proxyUrl)}"`,
+        'location',
+        'fail',
+        'connect-timeout = 8',
+        'max-time = 12',
+        'silent',
+        `user-agent = "${ua}"`,
+        'header = "Referer: https://x.com/"',
+        ...(authToken ? [`header = "${esc(`Cookie: auth_token=${authToken}`)}"`] : []),
+      ];
+      const buf = await new Promise<Buffer>((resolve, reject) => {
+        const child = spawn(curlBin, ['-K', '-'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const timer = setTimeout(() => {
+          child.kill();
+          reject(new Error('timeout'));
+        }, 14000);
+        child.stdout.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total <= 8 * 1024 * 1024) chunks.push(chunk);
+        });
+        child.on('error', (e) => {
+          clearTimeout(timer);
+          reject(e);
+        });
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          if (code !== 0) {
+            reject(new Error(`curl ${code}`));
+            return;
+          }
+          resolve(Buffer.concat(chunks));
+        });
+        child.stdin.write(`${cfg.join('\n')}\n`);
+        child.stdin.end();
+      });
+      const mime = detectImageMimeBuf(buf);
+      if (!mime) throw new Error('invalid image');
+      return { buf, mime };
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const resp = await fetch(urlStr, {
+        signal: ctrl.signal,
+        headers: {
+          'User-Agent': ua,
+          Referer: 'https://x.com/',
+          ...(authToken ? { Cookie: `auth_token=${authToken}` } : {}),
+        },
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const mime = detectImageMimeBuf(buf, resp.headers.get('content-type') || '');
+      if (!mime) throw new Error('invalid image');
+      return { buf, mime };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  app.get('/api/media/thumbnail', async (req: Request, res: Response) => {
+    const dir = String(req.query.dir || '').trim();
+    const filename = String(req.query.filename || '').trim();
+    const author = String(req.query.author || '').trim();
+    const presetFolder = String(req.query.preset_folder || '').trim();
+    const rawPair = String(req.query.x_pair_key || '').trim();
+    const rawTid = String(req.query.x_tweet_id || '').trim();
+    const platformId = String(req.query.platform_id || '').trim();
+    const qThumbUrl = String(req.query.thumb_url || '').trim();
+    const qOrigUrl = String(req.query.orig_url || '').trim();
+    const qMediaUrl = String(req.query.media_url || '').trim();
+
+    let effPair = rawPair;
+    if (!effPair && platformId.startsWith('x:')) {
+      const sub = platformId.slice(2).trim();
+      if (sub.includes('_')) effPair = sub;
+    }
+    if (!effPair && filename) {
+      const m = filename.match(/(\d{15,20})_(\d{1,3})(?=[._\s-]|$)/);
+      if (m) effPair = `${m[1]}_${m[2]}`;
+    }
+    let effTid = rawTid;
+    if (!effTid && effPair.includes('_')) effTid = effPair.split('_')[0];
+    if (!effTid && platformId.startsWith('x:')) {
+      const m = platformId.match(/(\d{15,20})/);
+      if (m) effTid = m[1];
+    }
+    if (!effTid && filename) {
+      const m = filename.match(/(\d{15,20})/);
+      if (m) effTid = m[1];
+    }
+
+    const localHit = findLocalThumbFile({
+      dir,
+      filename,
+      author,
+      presetFolder,
+      xPairKey: effPair,
+      xTweetId: effTid,
+    });
+    if (localHit) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.sendFile(localHit);
+      return;
+    }
+
+    const rawUrls = [qThumbUrl, qOrigUrl, qMediaUrl].filter(Boolean);
+    if (rawUrls.length === 0 && (effPair || effTid || filename)) {
+      const dbHit = lookupAiRecordMediaUrls({ xPairKey: effPair, xTweetId: effTid, filename });
+      if (dbHit) {
+        if (dbHit.thumb_url) rawUrls.push(dbHit.thumb_url);
+        if (dbHit.orig_url) rawUrls.push(dbHit.orig_url);
+        if (dbHit.media_url) rawUrls.push(dbHit.media_url);
+      }
+    }
+
+    const candidateUrls: string[] = [];
+    const seen = new Set<string>();
+    for (const rawU of rawUrls) {
+      const smallU = toSmallXThumbUrl(rawU);
+      for (const c of smallU ? [smallU, rawU] : [rawU]) {
+        if (!c || seen.has(c)) continue;
+        try {
+          const parsed = new URL(c);
+          if (!['http:', 'https:'].includes(parsed.protocol) || !allowedThumbHostRe.test(parsed.hostname)) continue;
+          if (c.toLowerCase().includes('video.twimg.com') || thumbVideoHintRe.test(parsed.pathname)) continue;
+          seen.add(c);
+          candidateUrls.push(c);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (candidateUrls.length === 0) {
+      res.status(404).json({ detail: '未找到可用缩略图' });
+      return;
+    }
+
+    const now = Date.now();
+    for (const u of candidateUrls) {
+      const cached = remoteThumbCache.get(u);
+      if (cached && now - cached.ts < 300000) {
+        res.setHeader('Content-Type', cached.mime);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.send(cached.buf);
+        return;
+      }
+    }
+
+    for (const u of candidateUrls) {
+      try {
+        const { buf, mime } = await fetchThumbViaProxyOrDirect(u);
+        if (remoteThumbCache.size >= 180) {
+          const firstKey = remoteThumbCache.keys().next().value;
+          if (firstKey) remoteThumbCache.delete(firstKey);
+        }
+        remoteThumbCache.set(u, { ts: Date.now(), mime, buf });
+        res.setHeader('Content-Type', mime);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.send(buf);
+        return;
+      } catch {
+        // try next url
+      }
+    }
+
+    res.status(404).json({ detail: '未找到可用缩略图' });
   });
 
   const distIndexPath = path.resolve(__dirname, 'dist', 'index.html');

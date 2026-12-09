@@ -594,3 +594,31 @@ export const consoleApi = {
   openHistoryFile: () =>
     apiJson<{ ok: boolean; opened: boolean; path: string; message: string }>('/api/history/open', { method: 'POST' }),
 };
+
+export function getMediaThumbnailUrl(opts: {
+  dir?: string;
+  filename?: string;
+  author?: string;
+  presetFolder?: string;
+  xPairKey?: string;
+  xTweetId?: string;
+  platformId?: string;
+  thumbUrl?: string;
+  origUrl?: string;
+  mediaUrl?: string;
+}): string {
+  const params = new URLSearchParams();
+  if (opts.dir) params.set('dir', opts.dir);
+  if (opts.filename) params.set('filename', opts.filename);
+  if (opts.author) params.set('author', opts.author);
+  if (opts.presetFolder) params.set('preset_folder', opts.presetFolder);
+  if (opts.xPairKey) params.set('x_pair_key', opts.xPairKey);
+  if (opts.xTweetId) params.set('x_tweet_id', opts.xTweetId);
+  if (opts.platformId) params.set('platform_id', opts.platformId);
+  if (opts.thumbUrl) params.set('thumb_url', opts.thumbUrl);
+  if (opts.origUrl) params.set('orig_url', opts.origUrl);
+  if (opts.mediaUrl) params.set('media_url', opts.mediaUrl);
+  const qs = params.toString();
+  return qs ? `/api/media/thumbnail?${qs}` : '';
+}
+

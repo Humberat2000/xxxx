@@ -342,7 +342,33 @@ test('buildNextCompatiblePayload strips unsupported params and falls back gracef
 test('normalizeAiFilterSettings preserves custom prompt presets and explicit empty deletions', () => {
   const defaulted = normalizeAiFilterSettings({});
   assert.equal(defaulted.ai_filter_prompt_presets.length, DEFAULT_AI_FILTER_PROMPT_PRESETS.length);
-  assert.equal(defaulted.ai_filter_prompt_presets[0].id, 'preset-default-foot');
+  assert.equal(defaulted.ai_filter_prompt_presets[0].id, 'preset-default');
+  assert.equal(defaulted.ai_filter_prompt_presets[0].name, '默认预设');
+  assert.equal(defaulted.ai_filter_prompt_presets[0].prompt, '');
+  assert.equal(defaulted.ai_filter_prompt, '');
+
+  const migratedLegacy = normalizeAiFilterSettings({
+    ai_filter_active_preset_id: 'preset-default-foot',
+    ai_filter_prompt: '二次元插画/同人图，画面必须突出展示脚部或鞋袜特写：测试旧词',
+    ai_filter_prompt_presets: [
+      {
+        id: 'preset-default-foot',
+        name: '默认 · 足部/鞋袜特写',
+        prompt: '二次元插画/同人图，画面必须突出展示脚部或鞋袜特写：测试旧词',
+        folderName: '默认_足部鞋袜特写',
+        skipPassedPresetIds: ['preset-default-foot'],
+        skipRejectedPresetIds: ['preset-default-foot'],
+      },
+    ],
+    ai_filter_skip_passed_preset_ids: ['preset-default-foot'],
+    ai_filter_skip_rejected_preset_ids: ['preset-default-foot'],
+  });
+  assert.equal(migratedLegacy.ai_filter_prompt_presets.length, 1);
+  assert.equal(migratedLegacy.ai_filter_prompt_presets[0].id, 'preset-default');
+  assert.equal(migratedLegacy.ai_filter_prompt_presets[0].prompt, '');
+  assert.equal(migratedLegacy.ai_filter_active_preset_id, 'preset-default');
+  assert.equal(migratedLegacy.ai_filter_prompt, '');
+  assert.deepEqual(migratedLegacy.ai_filter_skip_passed_preset_ids, ['preset-default']);
 
   const withCustom = normalizeAiFilterSettings(
     {

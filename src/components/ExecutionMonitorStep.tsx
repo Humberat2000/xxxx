@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -9,7 +10,7 @@ import {
   ExternalLink,
   Eye,
   FlaskConical,
-  Link2,
+  Image as ImageIcon,
   ListOrdered,
   ListPlus,
   Pause,
@@ -21,9 +22,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { getMediaThumbnailUrl } from '../api/client';
 import type {
   AiFilterLiveItem,
-  CapturedLinkItem,
   FailedRetryInfo,
   LogEntry,
   LogFilterMode,
@@ -33,7 +34,7 @@ import type {
   TaskRunRecord,
   TaskStatusResponse,
 } from '../types/console';
-import { openExternalSafe } from '../utils/xQuery';
+import { extractTweetIdFromText, openExternalSafe, resolveRecordJumpUrl } from '../utils/xQuery';
 import { CollapsibleBody } from './CollapsibleBody';
 
 interface ExecutionMonitorStepProps {
@@ -57,9 +58,8 @@ interface ExecutionMonitorStepProps {
   onRetryFailedItems: () => void;
   onCopyLogs: () => void;
   onClearLogs: () => void;
-  capturedLinks: CapturedLinkItem[];
-  onClearCapturedLinks: () => void;
-  onFillCapturedLink: (item: CapturedLinkItem) => void;
+  outputDir?: string;
+  onOpenUrl?: (url: string) => void;
   recentTasks: TaskRunRecord[];
   recentTasksLoading: boolean;
   onRefreshRecentTasks: () => void;
@@ -79,8 +79,8 @@ const LOG_LEVEL_CLASS: Record<string, string> = {
 };
 
 const STATUS_BADGE_LABEL: Record<string, string> = {
-  idle: '待命中',
-  running: '执行中',
+  idle: '待命',
+  running: '运行中',
   completed: '已完成',
   stopped: '已停止',
   error: '含异常',
@@ -98,6 +98,79 @@ function findTweetOrTgUrl(text: string): string | null {
   const m = text.match(/https?:\/\/(?:x\.com|twitter\.com|t\.me|telegram\.me)\/[^\s"'<>]+/i);
   return m ? m[0].replace(/[),.;]+$/, '') : null;
 }
+
+function resolveLogLineDisplay(
+  entry: { level: string; text: string },
+  recentItems?: AiFilterLiveItem[],
+): { displayText: string; linkUrl: string | null } {
+  const raw = entry.text || '';
+  const isCmdOrSummary =
+    entry.level === 'cmd' ||
+    /^\s*(?:执行命令[:：]|\[AI 视觉筛选\]|\[AI 视觉筛选完成\]|\[AI 第 \d+\/\d+ 批\]|正在解析目标[:：]|gallery-dl\b)/i.test(
+      raw,
+    );
+
+  if (isCmdOrSummary) {
+    return { displayText: raw, linkUrl: null };
+  }
+
+  let linkUrl = findTweetOrTgUrl(raw);
+  const displayText = raw
+    .replace(/\s*\|\s*https?:\/\/(?:x\.com|twitter\.com|t\.me|telegram\.me)\/[^\s"'<>]+\s*$/i, '')
+    .trimEnd();
+
+  if (
+    !linkUrl &&
+    (entry.level === 'success' ||
+      entry.level === 'skip' ||
+      entry.level === 'simulate' ||
+      entry.level === 'warn' ||
+      entry.level === 'error')
+  ) {
+    const tid = extractTweetIdFromText(raw);
+    if (tid) {
+      const matchedItem = recentItems?.find((it) => it.x_tweet_id === tid && it.source_url);
+      linkUrl = matchedItem?.source_url || `https://x.com/i/web/status/${tid}`;
+    }
+  }
+
+  return { displayText, linkUrl };
+}
+
+const HoverThumbPreviewImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(src ? 'loading' : 'error');
+
+  useEffect(() => {
+    setStatus(src ? 'loading' : 'error');
+  }, [src]);
+
+  if (!src || status === 'error') {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-zinc-400 dark:text-zinc-500">
+        <ImageIcon className="w-5 h-5" />
+        <span className="text-[11px]">无缩略图</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative w-full h-full flex items-center justify-center">
+      {status === 'loading' && (
+        <div className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
+      )}
+      <img
+        src={src}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        onLoad={() => setStatus('loaded')}
+        onError={() => setStatus('error')}
+        className={`w-full h-full object-contain transition-opacity duration-150 ${
+          status === 'loaded' ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+    </div>
+  );
+};
 
 export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
   activePlatform,
@@ -120,9 +193,8 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
   onRetryFailedItems,
   onCopyLogs,
   onClearLogs,
-  capturedLinks,
-  onClearCapturedLinks,
-  onFillCapturedLink,
+  outputDir = './downloads',
+  onOpenUrl,
   recentTasks,
   recentTasksLoading,
   onRefreshRecentTasks,
@@ -131,24 +203,39 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
   rescuingKeys = {},
 }) => {
   const logContainerRef = useRef<HTMLDivElement>(null);
+  const verdictListRef = useRef<HTMLDivElement>(null);
   const [dockTab, setDockTab] = useState<'terminal' | 'history'>('terminal');
   const [expandedTaskId, setExpandedTaskId] = useState<number | null>(null);
   const [taskDbLogsMap, setTaskDbLogsMap] = useState<Record<number, TaskLogDbRow[]>>({});
   const [loadingTaskLogId, setLoadingTaskLogId] = useState<number | null>(null);
   const [showAiVerdicts, setShowAiVerdicts] = useState(true);
+  const [hoveredVerdict, setHoveredVerdict] = useState<{
+    item: AiFilterLiveItem;
+    rect: { left: number; top: number; right: number; bottom: number };
+  } | null>(null);
 
   const isRunning = taskStatus.status === 'running';
   const aiFilter = taskStatus.ai_filter?.enabled ? taskStatus.ai_filter : null;
+  const openTargetUrl = onOpenUrl || openExternalSafe;
 
   const visibleLogs = logs.filter((entry) => {
     if (logFilter === 'success') {
       return entry.level === 'success' || entry.level === 'simulate';
+    }
+    if (logFilter === 'skip') {
+      return entry.level === 'skip';
     }
     if (logFilter === 'issues') {
       return entry.level === 'error' || entry.level === 'warn';
     }
     return true;
   });
+
+  useEffect(() => {
+    if (!showAiVerdicts || !aiFilter) {
+      setHoveredVerdict(null);
+    }
+  }, [showAiVerdicts, aiFilter]);
 
   useEffect(() => {
     if (!autoScroll || dockTab !== 'terminal' || !logContainerRef.current) return;
@@ -217,14 +304,14 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-2.5 lg:px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FlaskConical className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            <span>试跑预览</span>
+            <span>试跑</span>
           </button>
 
           <button
             id="btn-enqueue-task"
             type="button"
             onClick={onEnqueueCurrentTask}
-            title="将当前筛选条件加入待执行队列，当前任务结束后自动续跑"
+            title="加入队列"
             className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ListPlus className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
@@ -299,7 +386,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span>实时终端</span>
+            <span>终端</span>
             {dockTab === 'terminal' && (
               <span className="absolute inset-x-1 bottom-0 h-0.5 bg-zinc-900 dark:bg-zinc-100 rounded-t-full" />
             )}
@@ -317,7 +404,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             }`}
           >
             <Database className="w-3.5 h-3.5" />
-            <span className="tabular-nums">历史任务 ({recentTasks.length})</span>
+            <span className="tabular-nums">任务 ({recentTasks.length})</span>
             {dockTab === 'history' && (
               <span className="absolute inset-x-1 bottom-0 h-0.5 bg-zinc-900 dark:bg-zinc-100 rounded-t-full" />
             )}
@@ -358,7 +445,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                   <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                   <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                     {aiFilter.phase === 'collecting'
-                      ? '正在抓取媒体...'
+                      ? '抓图中...'
                       : aiFilter.phase === 'done'
                         ? 'AI 识图完成'
                         : `第 ${Math.max(1, aiFilter.batch_index)}/${Math.max(1, aiFilter.total_batches)} 批`}
@@ -429,23 +516,50 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 cursor-pointer"
                         >
                           <Download className="w-3 h-3" />
-                          <span>补下跳过</span>
+                          <span>补下载</span>
                         </button>
                       )}
                   </div>
 
                   <CollapsibleBody open={showAiVerdicts}>
-                    <div className="ui-scroll max-h-32 overflow-y-auto divide-y divide-zinc-200/80 dark:divide-zinc-800 rounded-md border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#111113]">
+                    <div
+                      ref={verdictListRef}
+                      onScroll={() => setHoveredVerdict(null)}
+                      className="ui-scroll max-h-32 overflow-y-auto divide-y divide-zinc-200/80 dark:divide-zinc-800 rounded-md border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#111113]"
+                    >
                       {aiFilter.recent_items.slice(0, 40).map((item) => {
                         const isMatch = item.verdict === 'match' || item.verdict === 'error_download';
                         const isSkipped = item.verdict === 'skip' || item.verdict === 'error_skip';
                         const rescuing = Boolean(rescuingKeys[item.x_pair_key]);
+                        const reasonDisplay = item.reason?.trim() || item.filename || item.x_pair_key;
+                        const jumpUrl = resolveRecordJumpUrl({
+                          sourceUrl: item.source_url,
+                          tweetId: item.x_tweet_id,
+                          filename: item.filename,
+                          author: item.author,
+                        });
                         return (
                           <div
                             key={`${item.x_pair_key}-${item.verdict}`}
                             className="px-2.5 py-1 flex items-center justify-between gap-2 text-[11px]"
                           >
-                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <div
+                              onMouseEnter={(e) => {
+                                const r = e.currentTarget.getBoundingClientRect();
+                                setHoveredVerdict({
+                                  item,
+                                  rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+                                });
+                              }}
+                              onMouseLeave={() => {
+                                setHoveredVerdict((prev) =>
+                                  prev && prev.item.x_pair_key === item.x_pair_key && prev.item.verdict === item.verdict
+                                    ? null
+                                    : prev,
+                                );
+                              }}
+                              className="flex items-center gap-1.5 min-w-0 flex-1 cursor-default"
+                            >
                               <span
                                 className={`font-medium shrink-0 ${
                                   item.rescued
@@ -463,20 +577,18 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                                       ? '异常'
                                       : '跳过'}
                               </span>
-                              <span
-                                className="font-mono text-zinc-700 dark:text-zinc-200 truncate"
-                                title={`${item.filename || item.x_pair_key} ${item.reason || ''}`}
-                              >
-                                {item.filename || item.x_pair_key}
+                              <span className="text-zinc-700 dark:text-zinc-200 truncate">
+                                {reasonDisplay}
                               </span>
                             </div>
 
                             <div className="flex items-center gap-1 shrink-0">
-                              {item.source_url && (
+                              {jumpUrl && (
                                 <button
                                   type="button"
-                                  onClick={() => openExternalSafe(item.source_url)}
-                                  title="打开原推文"
+                                  onClick={() => openTargetUrl(jumpUrl)}
+                                  title="源地址"
+                                  aria-label="源地址"
                                   className="p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
                                 >
                                   <ExternalLink className="w-3 h-3" />
@@ -591,51 +703,6 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             </div>
           )}
 
-          {/* Captured Links Strip */}
-          {capturedLinks.length > 0 && (
-            <div
-              id="captured-links-bar"
-              className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-[#0D0D10] p-2.5 space-y-1.5 shrink-0"
-            >
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="inline-flex items-center gap-1 font-medium text-zinc-700 dark:text-zinc-200">
-                  <Link2 className="w-3 h-3 text-blue-600 dark:text-blue-400" />
-                  <span>捕获链接 ({capturedLinks.length})</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={onClearCapturedLinks}
-                  className="text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer"
-                >
-                  清空
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {capturedLinks.slice(0, 8).map((item) => (
-                  <div
-                    key={item.url}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onFillCapturedLink(item)}
-                      className="font-mono text-zinc-700 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer truncate max-w-[140px]"
-                    >
-                      {item.label}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openExternalSafe(item.url)}
-                      className="text-zinc-400 hover:text-zinc-700 cursor-pointer"
-                    >
-                      <ExternalLink className="w-2.5 h-2.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
           {/* Full-Height Dark Terminal Container */}
           <div className="flex-1 min-h-[180px] flex flex-col rounded-xl overflow-hidden border border-zinc-800/90 bg-[#09090B] text-zinc-100">
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-zinc-800/90 bg-[#111113] text-[11px] shrink-0">
@@ -644,6 +711,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                   [
                     { key: 'all', label: '全部' },
                     { key: 'success', label: '成功' },
+                    { key: 'skip', label: '淘汰' },
                     { key: 'issues', label: '警告/错' },
                   ] as Array<{ key: LogFilterMode; label: string }>
                 ).map((f) => (
@@ -704,20 +772,22 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
               className="log-scroll flex-1 min-h-0 overflow-y-auto p-3 font-mono text-xs space-y-1 leading-relaxed"
             >
               {visibleLogs.length === 0 ? (
-                <div className="text-zinc-500">等待任务启动...</div>
+                <div className="text-zinc-500">等待任务...</div>
               ) : (
                 visibleLogs.map((entry, idx) => {
-                  const linkInLine = findTweetOrTgUrl(entry.text);
+                  const { displayText, linkUrl } = resolveLogLineDisplay(entry, aiFilter?.recent_items);
                   return (
                     <div key={`${entry.ts}-${idx}`} className="flex items-start gap-2 break-all">
                       <span className="text-zinc-500 shrink-0 tabular-nums">[{entry.ts}]</span>
                       <span className={`flex-1 ${LOG_LEVEL_CLASS[entry.level] || 'text-zinc-300'}`}>
-                        {entry.text}
+                        {displayText}
                       </span>
-                      {linkInLine && (
+                      {linkUrl && (
                         <button
                           type="button"
-                          onClick={() => openExternalSafe(linkInLine)}
+                          onClick={() => openTargetUrl(linkUrl)}
+                          title="源地址"
+                          aria-label="源地址"
                           className="shrink-0 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-blue-300 cursor-pointer transition-colors"
                         >
                           ↗ 打开
@@ -803,6 +873,78 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
           )}
         </div>
       )}
+
+      {hoveredVerdict &&
+        typeof document !== 'undefined' &&
+        (() => {
+          const item = hoveredVerdict.item;
+          const r = hoveredVerdict.rect;
+          const cardW = 224;
+          const cardH = 268;
+          const placeLeft = r.left >= cardW + 20;
+          const left = placeLeft
+            ? r.left - cardW - 12
+            : Math.max(12, Math.min(r.left, window.innerWidth - cardW - 12));
+          const top = placeLeft
+            ? Math.max(12, Math.min(r.top - 48, window.innerHeight - cardH - 12))
+            : r.top > cardH + 16
+              ? r.top - cardH - 8
+              : Math.min(r.bottom + 8, window.innerHeight - cardH - 12);
+
+          const thumbSrc = getMediaThumbnailUrl({
+            dir: outputDir,
+            filename: item.filename,
+            author: item.author,
+            presetFolder: aiFilter?.preset_folder,
+            xPairKey: item.x_pair_key,
+            xTweetId: item.x_tweet_id,
+            thumbUrl: item.thumb_url,
+            origUrl: item.orig_url,
+            mediaUrl: item.media_url,
+          });
+          const isMatch = item.verdict === 'match' || item.verdict === 'error_download';
+          const badgeLabel = item.rescued
+            ? '已补'
+            : item.verdict === 'match'
+              ? '命中'
+              : item.verdict === 'error_download'
+                ? '异常'
+                : '跳过';
+
+          return createPortal(
+            <div
+              id="ai-verdict-hover-preview"
+              style={{ position: 'fixed', left: `${left}px`, top: `${top}px`, width: `${cardW}px`, zIndex: 95 }}
+              className="pointer-events-none ui-pop rounded-xl border border-zinc-200/90 dark:border-zinc-700 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden"
+            >
+              <div className="w-full h-48 bg-zinc-100 dark:bg-zinc-900">
+                <HoverThumbPreviewImage src={thumbSrc} alt={item.reason || item.filename || item.x_pair_key} />
+              </div>
+              <div className="px-2.5 py-2 border-t border-zinc-200/80 dark:border-zinc-800 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span
+                    className={`font-medium ${
+                      item.rescued
+                        ? 'text-sky-600 dark:text-sky-400'
+                        : isMatch
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {badgeLabel}
+                  </span>
+                  {item.author && (
+                    <span className="text-zinc-400 dark:text-zinc-500 truncate">@{item.author}</span>
+                  )}
+                </div>
+                <div className="text-[11px] leading-snug text-zinc-700 dark:text-zinc-200 break-words line-clamp-3">
+                  {item.reason?.trim() || item.filename || item.x_pair_key}
+                </div>
+              </div>
+            </div>,
+            document.body,
+          );
+        })()}
     </aside>
   );
 };

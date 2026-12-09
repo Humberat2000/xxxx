@@ -77,19 +77,16 @@ LEGACY_ARCHIVE_PRESET_ID = "preset-legacy-archive"
 LEGACY_ARCHIVE_PRESET_NAME = "历史默认预设"
 PROMPT_MAJOR_CHANGE_THRESHOLD = 0.45
 
-DEFAULT_AI_FILTER_PROMPT = (
-    "二次元插画/同人图，画面必须突出展示脚部或鞋袜特写：1. 角色脱下鞋子、靴子或袜子（如拎在手里、摆在前景展示），"
-    "或脚底/穿丝袜网袜的足部在前景特写；2. 最好带有冒热气、臭气烟雾或居高临下俯视/挑逗神态。"
-    "排除普通站姿全身立绘、未突出鞋袜与脚部的常规图、以及纯文字截图。"
-)
+DEFAULT_AI_FILTER_PRESET_ID = "preset-default"
+DEFAULT_AI_FILTER_PROMPT = ""
 DEFAULT_AI_FILTER_PROMPT_PRESETS = [
     {
-        "id": "preset-default-foot",
-        "name": "默认 · 足部/鞋袜特写",
-        "prompt": DEFAULT_AI_FILTER_PROMPT,
-        "folderName": "默认_足部鞋袜特写",
-        "skipPassedPresetIds": ["preset-default-foot"],
-        "skipRejectedPresetIds": ["preset-default-foot"],
+        "id": DEFAULT_AI_FILTER_PRESET_ID,
+        "name": "默认预设",
+        "prompt": "",
+        "folderName": "默认预设",
+        "skipPassedPresetIds": [DEFAULT_AI_FILTER_PRESET_ID],
+        "skipRejectedPresetIds": [DEFAULT_AI_FILTER_PRESET_ID],
     }
 ]
 DEFAULT_AI_FILTER_BATCH_SIZE = 5
@@ -106,12 +103,12 @@ DEFAULT_AI_FILTER_SETTINGS: Dict[str, Any] = {
         }
         for item in DEFAULT_AI_FILTER_PROMPT_PRESETS
     ],
-    "ai_filter_active_preset_id": "preset-default-foot",
+    "ai_filter_active_preset_id": DEFAULT_AI_FILTER_PRESET_ID,
     "ai_filter_error_policy": "skip",
     "ai_filter_skip_rejected": True,
     "ai_filter_skip_passed": True,
-    "ai_filter_skip_rejected_preset_ids": ["preset-default-foot"],
-    "ai_filter_skip_passed_preset_ids": ["preset-default-foot"],
+    "ai_filter_skip_rejected_preset_ids": [DEFAULT_AI_FILTER_PRESET_ID],
+    "ai_filter_skip_passed_preset_ids": [DEFAULT_AI_FILTER_PRESET_ID],
     "ai_filter_max_images": DEFAULT_AI_FILTER_MAX_IMAGES,
 }
 
@@ -386,24 +383,37 @@ def normalize_ai_filter_prompt_presets(
     for item in source_list:
         if not isinstance(item, dict):
             continue
-        prompt = str(item.get("prompt") or "").replace("\r\n", "\n").strip()[:4000]
-        if not prompt:
-            continue
-        pname = str(item.get("name") or "").strip()[:40] or f"预设 {len(out) + 1}"
         raw_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(item.get("id") or "").strip())[:64]
-        pid = raw_id or f"preset-{len(out) + 1}"
+        raw_name = str(item.get("name") or "").strip()[:40]
+        raw_prompt_item = str(item.get("prompt") or "").replace("\r\n", "\n").strip()[:4000]
+        is_untouched_legacy_foot = (raw_id == "preset-default-foot" and raw_name == "默认 · 足部/鞋袜特写")
+        prompt = "" if is_untouched_legacy_foot else raw_prompt_item
+        allow_blank_prompt = is_untouched_legacy_foot or (raw_id == DEFAULT_AI_FILTER_PRESET_ID)
+        if not prompt and not allow_blank_prompt:
+            continue
+        pname = "默认预设" if is_untouched_legacy_foot else (raw_name or f"预设 {len(out) + 1}")
+        pid = DEFAULT_AI_FILTER_PRESET_ID if is_untouched_legacy_foot else (raw_id or f"preset-{len(out) + 1}")
         while pid in seen_ids:
             pid = f"{pid}-{len(out) + 1}"
         seen_ids.add(pid)
 
-        raw_folder = str(item.get("folderName") or item.get("folder_name") or "").strip()
+        raw_folder = "默认预设" if is_untouched_legacy_foot else str(item.get("folderName") or item.get("folder_name") or "").strip()
         folder_name = sanitize_preset_folder_name(raw_folder or pname, used_folders, pid)
         used_folders.add(folder_name.lower())
 
         raw_skip_passed = item.get("skipPassedPresetIds") if "skipPassedPresetIds" in item else item.get("skip_passed_preset_ids")
         raw_skip_rejected = item.get("skipRejectedPresetIds") if "skipRejectedPresetIds" in item else item.get("skip_rejected_preset_ids")
-        skip_passed_ids = normalize_preset_id_list(raw_skip_passed) if isinstance(raw_skip_passed, list) else [pid]
-        skip_rejected_ids = normalize_preset_id_list(raw_skip_rejected) if isinstance(raw_skip_rejected, list) else [pid]
+        def _remap_legacy(ids: list) -> list:
+            if not is_untouched_legacy_foot:
+                return ids
+            seen_r = []
+            for x in ids:
+                nx = pid if x == "preset-default-foot" else x
+                if nx not in seen_r:
+                    seen_r.append(nx)
+            return seen_r
+        skip_passed_ids = _remap_legacy(normalize_preset_id_list(raw_skip_passed)) if isinstance(raw_skip_passed, list) else [pid]
+        skip_rejected_ids = _remap_legacy(normalize_preset_id_list(raw_skip_rejected)) if isinstance(raw_skip_rejected, list) else [pid]
 
         out.append({
             "id": pid,
@@ -446,11 +456,17 @@ def normalize_ai_filter_settings(
         else normalize_ai_filter_prompt_presets(fb_presets, DEFAULT_AI_FILTER_PROMPT_PRESETS)
     )
 
-    raw_active_id = re.sub(
+    raw_active_id_raw = re.sub(
         r"[^a-zA-Z0-9_-]",
         "",
         str(src.get("ai_filter_active_preset_id") if "ai_filter_active_preset_id" in src else fb.get("ai_filter_active_preset_id") or "").strip(),
     )[:64]
+    migrated_legacy_foot = (
+        raw_active_id_raw == "preset-default-foot"
+        and not any(p["id"] == "preset-default-foot" for p in presets)
+        and any(p["id"] == DEFAULT_AI_FILTER_PRESET_ID for p in presets)
+    )
+    raw_active_id = DEFAULT_AI_FILTER_PRESET_ID if migrated_legacy_foot else raw_active_id_raw
     active_preset = next((p for p in presets if p["id"] == raw_active_id), None)
     if active_preset is None and presets:
         active_preset = (
@@ -459,6 +475,13 @@ def normalize_ai_filter_settings(
             or presets[0]
         )
     active_preset_id = str(active_preset["id"]) if active_preset else ""
+    if (
+        active_preset
+        and active_preset["id"] == DEFAULT_AI_FILTER_PRESET_ID
+        and not active_preset["prompt"]
+        and prompt_val.startswith("二次元插画/同人图，画面必须突出展示脚部或鞋袜特写")
+    ):
+        prompt_val = ""
 
     skip_rejected = bool(src.get("ai_filter_skip_rejected")) if "ai_filter_skip_rejected" in src else bool(fb.get("ai_filter_skip_rejected", True))
     skip_passed = bool(src.get("ai_filter_skip_passed")) if "ai_filter_skip_passed" in src else bool(fb.get("ai_filter_skip_passed", True))
@@ -474,8 +497,18 @@ def normalize_ai_filter_settings(
         else (fb.get("ai_filter_skip_passed_preset_ids") if isinstance(fb.get("ai_filter_skip_passed_preset_ids"), list) else ([active_preset_id] if active_preset_id else []))
     )
 
+    def _remap_active_legacy(ids: list) -> list:
+        if not migrated_legacy_foot:
+            return ids
+        out_r = []
+        for x in ids:
+            nx = DEFAULT_AI_FILTER_PRESET_ID if x == "preset-default-foot" else x
+            if nx not in out_r:
+                out_r.append(nx)
+        return out_r
+
     skip_rejected_ids = (
-        normalize_preset_id_list(src.get("ai_filter_skip_rejected_preset_ids"))
+        _remap_active_legacy(normalize_preset_id_list(src.get("ai_filter_skip_rejected_preset_ids")))
         if ("ai_filter_skip_rejected_preset_ids" in src and isinstance(src.get("ai_filter_skip_rejected_preset_ids"), list))
         else normalize_preset_id_list(default_rej_ids)
     )
@@ -483,7 +516,7 @@ def normalize_ai_filter_settings(
         skip_rejected_ids = [active_preset_id]
 
     skip_passed_ids = (
-        normalize_preset_id_list(src.get("ai_filter_skip_passed_preset_ids"))
+        _remap_active_legacy(normalize_preset_id_list(src.get("ai_filter_skip_passed_preset_ids")))
         if ("ai_filter_skip_passed_preset_ids" in src and isinstance(src.get("ai_filter_skip_passed_preset_ids"), list))
         else normalize_preset_id_list(default_pass_ids)
     )
@@ -1162,11 +1195,7 @@ def get_effective_grok_config(target_model: str = "") -> Dict[str, Any]:
 
 
 def get_ai_model_catalog_status() -> List[Dict[str, Any]]:
-    raw_catalog = user_settings.get("ai_models")
-    catalog_list = list(raw_catalog) if isinstance(raw_catalog, list) else list(DEFAULT_AI_MODELS)
     groups = _get_runtime_groups()
-    total_keys = sum(len(g.get("keys") or []) for g in groups)
-    env_key = str(os.environ.get("GROK_API_KEY") or "").strip()
 
     bound_lookup: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
     ordered_models: List[str] = []
@@ -1185,69 +1214,38 @@ def get_ai_model_catalog_status() -> List[Dict[str, Any]]:
                     seen_low.add(low)
                     ordered_models.append(m)
 
-    for raw_m in catalog_list:
-        m = str(raw_m or "").strip()
-        if not m or is_removed_media_model(m):
-            continue
-        low = m.lower()
-        if low not in seen_low:
-            seen_low.add(low)
-            ordered_models.append(m)
-
-    single_grp = groups[0] if (total_keys == 1 and groups) else None
-    single_slot = single_grp["keys"][0] if (single_grp and single_grp.get("keys")) else None
-    single_base = str((single_grp or {}).get("api_base") or user_settings.get("grok_api_base") or "").strip()
-    single_key = str((single_slot or {}).get("api_key") or user_settings.get("grok_api_key") or env_key or "").strip()
-
     bound_available: List[Dict[str, Any]] = []
-    single_available: List[Dict[str, Any]] = []
-    unavailable: List[Dict[str, Any]] = []
+    bound_unavailable: List[Dict[str, Any]] = []
 
     for m in ordered_models:
-        low = m.lower()
-        pair = bound_lookup.get(low)
-        if pair is not None:
-            grp, slot = pair
-            g_base = str(grp.get("api_base") or "").strip()
-            k_val = str(slot.get("api_key") or "").strip()
-            g_name = str(grp.get("name") or "API 组").strip()
-            k_name = str(slot.get("name") or "Key").strip()
-            if g_base and k_val:
-                bound_available.append({
-                    "model": m,
-                    "available": True,
-                    "bound": True,
-                    "group_name": g_name,
-                    "key_name": k_name,
-                })
-            else:
-                reason = "未填 Base URL" if not g_base else "未填 Key"
-                unavailable.append({
-                    "model": m,
-                    "available": False,
-                    "bound": True,
-                    "group_name": g_name,
-                    "key_name": k_name,
-                    "reason": reason,
-                })
-        elif total_keys == 1 and single_base and single_key:
-            single_available.append({
+        pair = bound_lookup.get(m.lower())
+        if pair is None:
+            continue
+        grp, slot = pair
+        g_base = str(grp.get("api_base") or "").strip()
+        k_val = str(slot.get("api_key") or "").strip()
+        g_name = str(grp.get("name") or "API 组").strip()
+        k_name = str(slot.get("name") or "Key").strip()
+        if g_base and k_val:
+            bound_available.append({
                 "model": m,
                 "available": True,
-                "bound": False,
-                "group_name": str((single_grp or {}).get("name") or "API 组 1").strip(),
-                "key_name": str((single_slot or {}).get("name") or "Key 1").strip(),
+                "bound": True,
+                "group_name": g_name,
+                "key_name": k_name,
             })
         else:
-            reason = "未绑定 Key" if total_keys > 0 else "未配置 API Key"
-            unavailable.append({
+            reason = "未填 Base URL" if not g_base else "未填 Key"
+            bound_unavailable.append({
                 "model": m,
                 "available": False,
-                "bound": False,
+                "bound": True,
+                "group_name": g_name,
+                "key_name": k_name,
                 "reason": reason,
             })
 
-    return bound_available + single_available + unavailable
+    return bound_available + bound_unavailable
 
 
 _FALLBACK_DROP_ORDER = (

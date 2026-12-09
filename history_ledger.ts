@@ -1331,6 +1331,56 @@ export function renameAiFilterPresetRecords(presetId: string, newPresetName: str
   return Number(info.changes || 0);
 }
 
+export function lookupAiRecordMediaUrls(opts: {
+  xPairKey?: string;
+  xTweetId?: string;
+  filename?: string;
+}): { thumb_url: string; orig_url: string; media_url: string } | null {
+  const db = getDb();
+  const pk = String(opts.xPairKey || '').trim();
+  const tid = String(opts.xTweetId || '').trim();
+  const fname = String(opts.filename || '').trim();
+  type RowT = { thumb_url: string; orig_url: string; media_url: string };
+  let row: RowT | undefined;
+  if (pk) {
+    row = db
+      .prepare(
+        `SELECT thumb_url, orig_url, media_url
+         FROM ai_filter_records
+         WHERE x_pair_key = ? AND (thumb_url != '' OR orig_url != '' OR media_url != '')
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(pk) as RowT | undefined;
+  }
+  if (!row && tid) {
+    row = db
+      .prepare(
+        `SELECT thumb_url, orig_url, media_url
+         FROM ai_filter_records
+         WHERE x_tweet_id = ? AND (thumb_url != '' OR orig_url != '' OR media_url != '')
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(tid) as RowT | undefined;
+  }
+  if (!row && fname) {
+    row = db
+      .prepare(
+        `SELECT thumb_url, orig_url, media_url
+         FROM ai_filter_records
+         WHERE filename = ? AND (thumb_url != '' OR orig_url != '' OR media_url != '')
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(fname) as RowT | undefined;
+  }
+  if (!row) return null;
+  return {
+    thumb_url: String(row.thumb_url || ''),
+    orig_url: String(row.orig_url || ''),
+    media_url: String(row.media_url || ''),
+  };
+}
+
+
 
 
 

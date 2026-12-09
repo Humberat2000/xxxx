@@ -142,7 +142,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   htmlFor={`${idPrefix}-temperature`}
                   className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-zinc-800 dark:text-zinc-200"
                 >
-                  <span className="shrink-0 whitespace-nowrap">随机度</span>
+                  <span className="shrink-0 whitespace-nowrap">温度</span>
                   <span className="text-[11px] font-mono font-normal text-zinc-400 dark:text-zinc-500 truncate">
                     temperature
                   </span>
@@ -214,7 +214,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   htmlFor={`${idPrefix}-top-p`}
                   className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-zinc-800 dark:text-zinc-200"
                 >
-                  <span className="shrink-0 whitespace-nowrap">选词范围</span>
+                  <span className="shrink-0 whitespace-nowrap">Top P</span>
                   <span className="text-[11px] font-mono font-normal text-zinc-400 dark:text-zinc-500 truncate">
                     top_p
                   </span>
@@ -280,7 +280,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   htmlFor={`${idPrefix}-presence-penalty`}
                   className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-zinc-800 dark:text-zinc-200"
                 >
-                  <span className="shrink-0 whitespace-nowrap">新词倾向</span>
+                  <span className="shrink-0 whitespace-nowrap">话题惩罚</span>
                   <span className="text-[11px] font-mono font-normal text-zinc-400 dark:text-zinc-500 truncate">
                     presence_penalty
                   </span>
@@ -344,7 +344,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   htmlFor={`${idPrefix}-frequency-penalty`}
                   className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-zinc-800 dark:text-zinc-200"
                 >
-                  <span className="shrink-0 whitespace-nowrap">少说重复</span>
+                  <span className="shrink-0 whitespace-nowrap">重复惩罚</span>
                   <span className="text-[11px] font-mono font-normal text-zinc-400 dark:text-zinc-500 truncate">
                     frequency_penalty
                   </span>
@@ -412,7 +412,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   htmlFor={`${idPrefix}-max-tokens`}
                   className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-zinc-800 dark:text-zinc-200"
                 >
-                  <span className="shrink-0 whitespace-nowrap">最大字数</span>
+                  <span className="shrink-0 whitespace-nowrap">输出上限</span>
                   <span className="text-[11px] font-mono font-normal text-zinc-400 dark:text-zinc-500 truncate">
                     {profile.maxTokens.field}
                   </span>
@@ -460,7 +460,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   htmlFor={`${idPrefix}-seed`}
                   className="inline-flex items-baseline gap-1.5 min-w-0 text-xs font-medium text-zinc-800 dark:text-zinc-200"
                 >
-                  <span className="shrink-0 whitespace-nowrap">固定种子</span>
+                  <span className="shrink-0 whitespace-nowrap">随机种子</span>
                   <span className="text-[11px] font-mono font-normal text-zinc-400 dark:text-zinc-500 truncate">
                     seed
                   </span>
@@ -505,7 +505,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
             htmlFor={`${idPrefix}-response-format`}
             className="inline-flex items-baseline gap-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200"
           >
-            <span className="shrink-0 whitespace-nowrap">返回格式</span>
+            <span className="shrink-0 whitespace-nowrap">响应格式</span>
             <span className="text-[11px] font-mono font-normal text-zinc-400 dark:text-zinc-500">
               response_format
             </span>
@@ -634,7 +634,7 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
                     )}
                     {customizedCount > 0 && (
                       <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 shrink-0 tabular-nums">
-                        · 已调 {customizedCount} 项
+                        · {customizedCount} 项
                       </span>
                     )}
                   </div>

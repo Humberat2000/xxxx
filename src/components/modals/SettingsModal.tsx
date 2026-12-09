@@ -217,7 +217,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     },
   ]);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({ 'group-1': true });
-  const [expandedKeyIds, setExpandedKeyIds] = useState<Record<string, boolean>>({ 'key-1': true });
 
   const [grokUseProxy, setGrokUseProxy] = useState(false);
   const [grokSystemPrompt, setGrokSystemPrompt] = useState('');
@@ -277,20 +276,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         const resolvedActiveModel = serverModelBound ? serverModel : boundList[0] || '';
 
         let activeGroupId = nextGroups[0]?.id || 'group-1';
-        let activeKeyId = nextGroups[0]?.keys[0]?.id || 'key-1';
         if (resolvedActiveModel) {
           const low = resolvedActiveModel.toLowerCase();
           for (const g of nextGroups) {
             const found = g.keys.find((k) => k.bound_models.some((m) => m.toLowerCase() === low));
             if (found) {
               activeGroupId = g.id;
-              activeKeyId = found.id;
               break;
             }
           }
         }
         setExpandedGroupIds({ [activeGroupId]: true });
-        setExpandedKeyIds({ [activeKeyId]: true });
       })
       .catch((err) => {
         setFeedback({ kind: 'error', text: formatApiError(err, '读取设置失败') });
@@ -473,9 +469,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const nextGroup = createEmptyApiGroup(getNextGroupIndex(apiGroups));
     setApiGroups((prev) => [...prev, nextGroup]);
     setExpandedGroupIds((prev) => ({ ...prev, [nextGroup.id]: true }));
-    if (nextGroup.keys[0]) {
-      setExpandedKeyIds((prev) => ({ ...prev, [nextGroup.keys[0].id]: true }));
-    }
   };
 
   const handleDeleteApiGroup = (groupId: string) => {
@@ -490,19 +483,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleAddKeyToGroup = (groupId: string) => {
-    let createdKeyId = '';
+    const newKeyId = `key-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setApiGroups((prev) =>
       prev.map((g) => {
         if (g.id !== groupId) return g;
-        const newKey = createEmptyKeySlot(getNextKeyIndex(g.keys));
-        createdKeyId = newKey.id;
+        const newKey = { ...createEmptyKeySlot(getNextKeyIndex(g.keys)), id: newKeyId };
         return { ...g, keys: [...g.keys, newKey] };
       }),
     );
     setExpandedGroupIds((prev) => ({ ...prev, [groupId]: true }));
-    if (createdKeyId) {
-      setExpandedKeyIds((prev) => ({ ...prev, [createdKeyId]: true }));
-    }
   };
 
   const handleDeleteKeyFromGroup = (groupId: string, keyId: string) => {
@@ -581,10 +570,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const toggleGroupExpanded = (groupId: string) => {
     setExpandedGroupIds((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
-  };
-
-  const toggleKeyExpanded = (keyId: string) => {
-    setExpandedKeyIds((prev) => ({ ...prev, [keyId]: !prev[keyId] }));
   };
 
   const handleProbeProxy = async () => {
@@ -879,7 +864,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
                     >
                       <RefreshCw className={`w-3 h-3 ${syncingToken ? 'animate-spin' : ''}`} />
-                      <span>{syncingToken ? '同步中...' : '从 X 同步'}</span>
+                      <span>{syncingToken ? '同步中' : '同步'}</span>
                     </button>
                   </div>
                   <div className="relative">
@@ -888,7 +873,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type={showToken ? 'text' : 'password'}
                       value={authToken}
                       onChange={(e) => setAuthToken(e.target.value)}
-                      placeholder="填入 auth_token"
+                      placeholder="auth_token"
                       className="w-full h-10 pr-10 pl-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
                     />
                     <button
@@ -908,7 +893,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       htmlFor="cfg-proxy"
                       className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200"
                     >
-                      网络代理地址
+                      网络代理
                     </label>
 
                     <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-100/90 dark:bg-[#09090B] border border-zinc-200/80 dark:border-zinc-800">
@@ -921,7 +906,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                         }`}
                       >
-                        自动系统
+                        系统代理
                       </button>
                       <button
                         type="button"
@@ -955,7 +940,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer shrink-0 transition-colors"
                     >
                       <RefreshCw className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-                      <span>探测系统代理</span>
+                      <span>探测代理</span>
                     </button>
                   </div>
                 </div>
@@ -1119,41 +1104,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                               <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
                                 {group.keys.map((slot, kIdx) => {
-                                  const isKeyExpanded = Boolean(expandedKeyIds[slot.id]);
                                   const canDeleteKey = group.keys.length > 1;
-                                   const keyStatusLabel = slot.clear_api_key
-                                     ? '待清除'
-                                     : slot.api_key_input.trim()
-                                       ? '已输入'
-                                       : slot.has_api_key
-                                         ? slot.api_key_masked
-                                         : '未填 Key';
 
                                   return (
                                     <div key={slot.id}>
-                                      <div
-                                        role="button"
-                                        tabIndex={0}
-                                        onClick={() => toggleKeyExpanded(slot.id)}
-                                        onKeyDown={(e) => {
-                                          if (e.key === 'Enter' || e.key === ' ') {
-                                            e.preventDefault();
-                                            toggleKeyExpanded(slot.id);
-                                          }
-                                        }}
-                                        className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-zinc-50/90 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer select-none"
-                                      >
+                                      <div className="px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
                                         <div className="flex items-center gap-2 min-w-0 flex-1">
-                                          {isKeyExpanded ? (
-                                            <ChevronDown className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
-                                          ) : (
-                                            <ChevronRight className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
-                                          )}
                                           <input
                                             type="text"
                                             value={slot.name}
                                             maxLength={30}
-                                            onClick={(e) => e.stopPropagation()}
                                             onChange={(e) =>
                                               handleUpdateKeyInGroup(group.id, slot.id, (prev) => ({
                                                 ...prev,
@@ -1162,21 +1122,86 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                             }
                                             placeholder={`Key ${kIdx + 1}`}
                                             aria-label={`${group.name} Key ${kIdx + 1} 名称`}
-                                            className="w-24 sm:w-28 px-1.5 py-0.5 rounded border border-transparent hover:border-zinc-300 dark:hover:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400 bg-transparent font-medium text-[13px] text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-text"
+                                            className="w-20 sm:w-24 shrink-0 px-1.5 py-1 rounded border border-transparent hover:border-zinc-300 dark:hover:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400 bg-transparent font-medium text-[13px] text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-text"
                                           />
-                                          <span
-                                            className={`text-xs font-mono tabular-nums truncate ${
-                                              slot.clear_api_key
-                                                ? 'text-rose-600 dark:text-rose-400'
-                                                : slot.has_api_key || slot.api_key_input.trim()
-                                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                                  : 'text-zinc-400 dark:text-zinc-500'
-                                            }`}
-                                          >
-                                            {keyStatusLabel}
-                                          </span>
+
+                                          <div className="relative flex-1 min-w-[160px]">
+                                            <input
+                                              type={slot.show_key ? 'text' : 'password'}
+                                              value={slot.api_key_input}
+                                              onChange={(e) => {
+                                                const val = e.target.value;
+                                                handleUpdateKeyInGroup(group.id, slot.id, (prev) => ({
+                                                  ...prev,
+                                                  api_key_input: val,
+                                                  clear_api_key: val.trim() ? false : prev.clear_api_key,
+                                                }));
+                                              }}
+                                              placeholder={
+                                                slot.clear_api_key
+                                                  ? '待清除'
+                                                  : slot.has_api_key
+                                                    ? `${slot.api_key_masked}`
+                                                    : 'API Key'
+                                              }
+                                              aria-label={`${slot.name || `Key ${kIdx + 1}`} API Key`}
+                                              className={`w-full h-8 pl-2.5 ${
+                                                slot.has_api_key && !slot.api_key_input.trim() ? 'pr-16' : 'pr-8'
+                                              } rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10`}
+                                            />
+                                            <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                                              {slot.has_api_key && !slot.api_key_input.trim() && (
+                                                slot.clear_api_key ? (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      handleUpdateKeyInGroup(group.id, slot.id, (prev) => ({
+                                                        ...prev,
+                                                        clear_api_key: false,
+                                                      }))
+                                                    }
+                                                    className="text-[11px] text-zinc-500 dark:text-zinc-400 hover:underline cursor-pointer"
+                                                  >
+                                                    撤销
+                                                  </button>
+                                                ) : (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      handleUpdateKeyInGroup(group.id, slot.id, (prev) => ({
+                                                        ...prev,
+                                                        clear_api_key: true,
+                                                        api_key_input: '',
+                                                      }))
+                                                    }
+                                                    className="text-[11px] text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                                                  >
+                                                    清除
+                                                  </button>
+                                                )
+                                              )}
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleUpdateKeyInGroup(group.id, slot.id, (prev) => ({
+                                                    ...prev,
+                                                    show_key: !prev.show_key,
+                                                  }))
+                                                }
+                                                className="text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
+                                                title={slot.show_key ? '隐藏' : '显示'}
+                                              >
+                                                {slot.show_key ? (
+                                                  <EyeOff className="w-3.5 h-3.5" />
+                                                ) : (
+                                                  <Eye className="w-3.5 h-3.5" />
+                                                )}
+                                              </button>
+                                            </div>
+                                          </div>
+
                                           <span className="text-xs text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
-                                            · 已绑 {slot.bound_models.length}
+                                            已绑 {slot.bound_models.length}
                                           </span>
                                         </div>
 
@@ -1199,10 +1224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                           <button
                                             type="button"
                                             disabled={!canDeleteKey}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              handleDeleteKeyFromGroup(group.id, slot.id);
-                                            }}
+                                            onClick={() => handleDeleteKeyFromGroup(group.id, slot.id)}
                                             aria-label={`删除 ${slot.name || `Key ${kIdx + 1}`}`}
                                             className={`p-1.5 rounded-md ${
                                               canDeleteKey
@@ -1215,91 +1237,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                         </div>
                                       </div>
 
-                                      {isKeyExpanded && (
-                                        <div className="ui-enter pl-10 pr-4 pb-3.5 pt-2 space-y-2.5 bg-zinc-50/75 dark:bg-[#09090B]">
-                                          <div>
-                                            <div className="flex items-center justify-between gap-2 mb-1">
-                                              <label className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                                                API Key
-                                              </label>
-                                              {slot.has_api_key && !slot.clear_api_key && (
-                                                <button
-                                                  type="button"
-                                                  onClick={() =>
-                                                    handleUpdateKeyInGroup(group.id, slot.id, (prev) => ({
-                                                      ...prev,
-                                                      clear_api_key: true,
-                                                      api_key_input: '',
-                                                    }))
-                                                  }
-                                                  className="text-xs text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
-                                                >
-                                                  清除 Key
-                                                </button>
-                                              )}
-                                            </div>
-                                            <div className="relative">
-                                              <input
-                                                type={slot.show_key ? 'text' : 'password'}
-                                                value={slot.api_key_input}
-                                                onChange={(e) => {
-                                                  const val = e.target.value;
-                                                  handleUpdateKeyInGroup(group.id, slot.id, (prev) => ({
-                                                    ...prev,
-                                                    api_key_input: val,
-                                                    clear_api_key: val.trim() ? false : prev.clear_api_key,
-                                                  }));
-                                                }}
-                                                placeholder={
-                                                  slot.clear_api_key
-                                                    ? '已标记清除，可重新输入'
-                                                    : slot.has_api_key
-                                                      ? `已保存 (${slot.api_key_masked})，留空不变`
-                                                      : '请输入 API Key'
-                                                }
-                                                className="w-full h-9 pr-9 pl-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] font-mono text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
-                                              />
+                                      {slot.bound_models.length > 0 && (
+                                        <div className="px-4 pb-3 pt-0.5 flex flex-wrap gap-1.5 bg-zinc-50/40 dark:bg-[#09090B]/60">
+                                          {slot.bound_models.map((m) => (
+                                            <span
+                                              key={m}
+                                              className="inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] font-mono text-xs text-zinc-700 dark:text-zinc-200"
+                                            >
+                                              <VendorIcon vendor={detectModelVendor(m)} className="w-3.5 h-3.5 shrink-0" />
+                                              <span>{m}</span>
                                               <button
                                                 type="button"
-                                                onClick={() =>
-                                                  handleUpdateKeyInGroup(group.id, slot.id, (prev) => ({
-                                                    ...prev,
-                                                    show_key: !prev.show_key,
-                                                  }))
-                                                }
-                                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
-                                                title={slot.show_key ? '隐藏' : '显示'}
+                                                onClick={() => handleToggleModelBinding(slot.id, m)}
+                                                aria-label={`解绑 ${m}`}
+                                                className="p-0.5 rounded text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
                                               >
-                                                {slot.show_key ? (
-                                                  <EyeOff className="w-3.5 h-3.5" />
-                                                ) : (
-                                                  <Eye className="w-3.5 h-3.5" />
-                                                )}
+                                                <X className="w-3 h-3" />
                                               </button>
-                                            </div>
-                                          </div>
-
-                                          {slot.bound_models.length > 0 && (
-                                            <div className="flex flex-wrap gap-1.5 pt-0.5">
-                                              {slot.bound_models.map((m) => (
-                                                <span
-                                                  key={m}
-                                                  className="inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] font-mono text-xs text-zinc-700 dark:text-zinc-200"
-                                                >
-                                                  <VendorIcon vendor={detectModelVendor(m)} className="w-3.5 h-3.5 shrink-0" />
-                                                  <span>{m}</span>
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => handleToggleModelBinding(slot.id, m)}
-                                                    aria-label={`解除绑定 ${m}`}
-                                                    className="p-0.5 rounded text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
-                                                  >
-                                                    <X className="w-3 h-3" />
-                                                  </button>
-                                                </span>
-                                              ))}
-                                            </div>
-                                          )}
+                                            </span>
+                                          ))}
                                         </div>
                                       )}
                                     </div>
@@ -1357,10 +1313,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
-                        导出配置与词库备份
+                        导出备份
                       </h4>
                       <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                        打包当前代理/模型设置、内置四语词库分组与词条、以及自定义翻译记忆，用于换机迁移或版本备份。
+                        导出配置、词库与翻译记忆。
                       </p>
                     </div>
                     <button
@@ -1371,7 +1327,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0 shadow-xs transition-colors"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>{exportingBackup ? '正在导出...' : '导出 JSON 备份'}</span>
+                      <span>{exportingBackup ? '导出中' : '导出 JSON'}</span>
                     </button>
                   </div>
 
@@ -1382,7 +1338,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onChange={(e) => setBackupIncludeSecrets(e.target.checked)}
                       className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100"
                     />
-                    <span>包含 X auth_token 与各模型 API Key（明文凭据，仅用于可信设备迁移）</span>
+                    <span>包含 auth_token 与 API Key</span>
                   </label>
                 </div>
 
@@ -1390,10 +1346,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
-                        从备份文件恢复
+                        恢复备份
                       </h4>
                       <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                        导入脱敏备份时将自动保留本机已保存的 auth_token 与 API Key，不会被空值覆盖。
+                        脱敏备份不会覆盖本地密钥。
                       </p>
                     </div>
                     <input
@@ -1533,7 +1489,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={handleTestProxy}
               className="ui-btn-tactile px-4 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer disabled:opacity-50 transition-colors"
             >
-              {testing ? '检测中...' : '测试代理与连通性'}
+              {testing ? '检测中...' : '测试连通性'}
             </button>
 
             <div className="flex items-center gap-2.5">
@@ -1551,7 +1507,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   disabled={saving}
                   className="ui-btn-tactile px-5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50 shadow-xs transition-colors"
                 >
-                  {saving ? '保存中...' : '保存设置'}
+                  {saving ? '保存中...' : '保存'}
                 </button>
               )}
             </div>

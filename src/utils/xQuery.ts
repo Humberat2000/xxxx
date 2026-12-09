@@ -62,10 +62,13 @@ export function createInitialTranslatorState(): TranslatorState {
 export function openExternalSafe(url: string): void {
   const cleaned = (url || '').trim();
   if (!/^https?:\/\//i.test(cleaned)) return;
+  const isX = /^https?:\/\/([^/]+\.)?(x|twitter)\.com(\/|$)/i.test(cleaned);
   const anchor = document.createElement('a');
   anchor.href = cleaned;
-  anchor.target = '_blank';
-  anchor.rel = 'noopener noreferrer';
+  anchor.target = isX ? 'gdl_x_reuse' : '_blank';
+  if (!isX) {
+    anchor.rel = 'noopener noreferrer';
+  }
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
@@ -871,9 +874,9 @@ export function parseTgTagsList(raw: string): string[] {
 }
 
 export function getAllChatsScopeLabel(typeFilter: 'all' | 'group' | 'channel'): string {
-  if (typeFilter === 'group') return '全部已加群组 / 超级群（我的聊天 · 全局搜索）';
-  if (typeFilter === 'channel') return '全部已订阅频道（我的聊天 · 全局搜索）';
-  return '全部已加群组与频道（我的聊天 · 全局搜索）';
+  if (typeFilter === 'group') return '全部群组';
+  if (typeFilter === 'channel') return '全部频道';
+  return '全部对话';
 }
 
 export function extractTweetIdFromText(text?: string): string {

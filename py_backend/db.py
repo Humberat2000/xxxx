@@ -1054,4 +1054,56 @@ def rename_ai_filter_preset_records(preset_id: str, new_preset_name: str) -> int
         return cur.rowcount
 
 
+def lookup_ai_record_media_urls(
+    x_pair_key: str = "",
+    x_tweet_id: str = "",
+    filename: str = "",
+) -> Optional[Dict[str, str]]:
+    init_db()
+    pk = str(x_pair_key or "").strip()
+    tid = str(x_tweet_id or "").strip()
+    fname = str(filename or "").strip()
+    with _db_lock:
+        conn = _get_conn()
+        row = None
+        if pk:
+            row = conn.execute(
+                """
+                SELECT thumb_url, orig_url, media_url
+                FROM ai_filter_records
+                WHERE x_pair_key = ? AND (thumb_url != '' OR orig_url != '' OR media_url != '')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (pk,),
+            ).fetchone()
+        if row is None and tid:
+            row = conn.execute(
+                """
+                SELECT thumb_url, orig_url, media_url
+                FROM ai_filter_records
+                WHERE x_tweet_id = ? AND (thumb_url != '' OR orig_url != '' OR media_url != '')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (tid,),
+            ).fetchone()
+        if row is None and fname:
+            row = conn.execute(
+                """
+                SELECT thumb_url, orig_url, media_url
+                FROM ai_filter_records
+                WHERE filename = ? AND (thumb_url != '' OR orig_url != '' OR media_url != '')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (fname,),
+            ).fetchone()
+    if row is None:
+        return None
+    return {
+        "thumb_url": str(row["thumb_url"] or ""),
+        "orig_url": str(row["orig_url"] or ""),
+        "media_url": str(row["media_url"] or ""),
+    }
+
+
+
 

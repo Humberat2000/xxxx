@@ -30,7 +30,6 @@ import type {
   AiFilterLiveItem,
   BuiltinLexiconEntry,
   BuiltinLexiconUpdatePayload,
-  CapturedLinkItem,
   FailedRetryInfo,
   HealthData,
   LogEntry,
@@ -177,7 +176,7 @@ const INITIAL_X_SEARCH: XSearchFormState = {
   excludeVideos: false,
   repliesMode: 'false',
   retweetsMode: 'false',
-  searchTab: 'live',
+  searchTab: 'top',
   sinceDate: '',
   untilDate: '',
   minFaves: '',
@@ -249,12 +248,12 @@ const INITIAL_SAVE_OPTS: SaveOptionsState = {
   aiFilterBatchSize: DEFAULT_AI_FILTER_SETTINGS.ai_filter_batch_size,
   aiFilterPrompt: DEFAULT_AI_FILTER_SETTINGS.ai_filter_prompt,
   aiFilterPromptPresets: DEFAULT_AI_FILTER_SETTINGS.ai_filter_prompt_presets,
-  aiFilterActivePresetId: DEFAULT_AI_FILTER_SETTINGS.ai_filter_active_preset_id || 'preset-default-foot',
+  aiFilterActivePresetId: DEFAULT_AI_FILTER_SETTINGS.ai_filter_active_preset_id || 'preset-default',
   aiFilterErrorPolicy: DEFAULT_AI_FILTER_SETTINGS.ai_filter_error_policy,
   aiFilterSkipRejected: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_rejected,
   aiFilterSkipPassed: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_passed,
-  aiFilterSkipRejectedPresetIds: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_rejected_preset_ids || ['preset-default-foot'],
-  aiFilterSkipPassedPresetIds: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_passed_preset_ids || ['preset-default-foot'],
+  aiFilterSkipRejectedPresetIds: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_rejected_preset_ids || ['preset-default'],
+  aiFilterSkipPassedPresetIds: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_passed_preset_ids || ['preset-default'],
   aiFilterMaxImages: DEFAULT_AI_FILTER_SETTINGS.ai_filter_max_images,
 };
 
@@ -532,7 +531,6 @@ export function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [logFilter, setLogFilter] = useState<LogFilterMode>('all');
   const [autoScroll, setAutoScroll] = useState(true);
-  const [capturedLinks, setCapturedLinks] = useState<CapturedLinkItem[]>([]);
   const [recentTasks, setRecentTasks] = useState<TaskRunRecord[]>([]);
   const [recentTasksLoading, setRecentTasksLoading] = useState(false);
 
@@ -1277,23 +1275,6 @@ export function App() {
           const next = [...prev, ...st.logs];
           return next.length > 5000 ? next.slice(-4000) : next;
         });
-        const newFound: CapturedLinkItem[] = [];
-        st.logs.forEach((l) => {
-          extractLinksFromText(l.text).forEach((item) => newFound.push(item));
-        });
-        if (newFound.length > 0) {
-          setCapturedLinks((prev) => {
-            const seen = new Set(prev.map((x) => x.url));
-            const merged = [...prev];
-            newFound.forEach((item) => {
-              if (!seen.has(item.url)) {
-                seen.add(item.url);
-                merged.unshift(item);
-              }
-            });
-            return merged.slice(0, 40);
-          });
-        }
       }
       pollOffsetRef.current = st.next_offset;
 
@@ -2469,7 +2450,9 @@ export function App() {
           return;
         }
         void consoleApi.navigateXBrowser(cleaned).catch(() => {});
-        appendUiLog('未检测到 Chrome 扩展桥接，已在新标签打开 X；如需在右侧拆分视图中打开，请安装/刷新扩展。', 'warn');
+        if (searchMeta?.query) {
+          appendUiLog('未检测到 Chrome 扩展桥接，已在新标签打开 X；如需在右侧拆分视图中打开，请安装/刷新扩展。', 'warn');
+        }
         openExternalSafe(cleaned);
         return;
       }
@@ -2565,6 +2548,19 @@ export function App() {
       );
     },
     [extensionReady, extensionBridgeInfo.needsReload, appendUiLog],
+  );
+
+  const handleOpenSourceUrl = useCallback(
+    (url: string) => {
+      const cleaned = (url || '').trim();
+      if (!/^https?:\/\//i.test(cleaned)) return;
+      if (/^https?:\/\/([^/]+\.)?(x|twitter)\.com(\/|$)/i.test(cleaned)) {
+        openInRightXWindow(cleaned);
+      } else {
+        openExternalSafe(cleaned);
+      }
+    },
+    [openInRightXWindow],
   );
 
   useEffect(() => {
@@ -2800,6 +2796,10 @@ export function App() {
       let resolvedPassedIds = saveOpts.aiFilterSkipPassedPresetIds || [];
       let resolvedRejectedIds = saveOpts.aiFilterSkipRejectedPresetIds || [];
 
+      if (saveOpts.aiFilterEnabled && !resolvedPrompt) {
+        return { ok: false, error: '已开启 AI 识图，请先在「AI 识图」中填写筛选提示词。' };
+      }
+
       if (saveOpts.aiFilterEnabled && resolvedPrompt) {
         if (!resolvedActivePreset) {
           const newId = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -2832,8 +2832,12 @@ export function App() {
             aiFilterSkipRejected: true,
           });
         } else if (resolvedPrompt !== resolvedActivePreset.prompt.trim()) {
+          const isBlankStarter = !resolvedActivePreset.prompt.trim();
           const diff = calculatePromptDiffRatio(resolvedActivePreset.prompt, resolvedPrompt);
-          const action = aiPromptCommitMode === 'auto' ? diff.suggestedAction : aiPromptCommitMode;
+          const action =
+            aiPromptCommitMode === 'auto'
+              ? (isBlankStarter ? 'update' : diff.suggestedAction)
+              : aiPromptCommitMode;
           if (action === 'create') {
             const newId = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
             const fallbackTitle =
@@ -3199,9 +3203,6 @@ export function App() {
     }
   };
 
-  const activePresetObj =
-    saveOpts.aiFilterPromptPresets.find((p) => p.id === saveOpts.aiFilterActivePresetId) ||
-    saveOpts.aiFilterPromptPresets[0];
   const effectiveWorkspaceTab: WorkspaceTab =
     activePlatform === 'telegram' && workspaceTab === 'ai' ? 'target' : workspaceTab;
 
@@ -3232,9 +3233,7 @@ export function App() {
             setWorkspaceTab(tab);
           }}
           saveOpts={saveOpts}
-          activePresetName={activePresetObj?.name || '默认预设'}
           historyCount={historyCount}
-          aiCounts={aiFilterCounts}
           health={health}
           tgStatus={tgStatus}
           tgFoldersCount={tgFolders.length}
@@ -3336,7 +3335,7 @@ export function App() {
                     repliesMode: entry.repliesMode || prev.repliesMode,
                     retweetsMode: entry.retweetsMode || prev.retweetsMode,
                     langs: entry.langs || [],
-                    searchTab: entry.tab || 'live',
+                    searchTab: entry.tab || 'top',
                   }));
                   scheduleTranslatorSync('search', nextKw);
                 }}
@@ -3492,19 +3491,8 @@ export function App() {
           onRetryFailedItems={handleRetryFailedItems}
           onCopyLogs={handleCopyLogs}
           onClearLogs={() => setLogs([])}
-          capturedLinks={capturedLinks}
-          onClearCapturedLinks={() => setCapturedLinks([])}
-          onFillCapturedLink={(item) => {
-            setWorkspaceTab('target');
-            if (item.platform === 'telegram') {
-              setActivePlatform('telegram');
-              setTgForm((prev) => ({ ...prev, sourceMode: 'link', chatLink: item.url }));
-            } else {
-              setActivePlatform('x');
-              setXMode('links');
-              setLinksForm((prev) => ({ ...prev, batchMode: false, singleUrl: item.url }));
-            }
-          }}
+          outputDir={saveOpts.outputDir}
+          onOpenUrl={handleOpenSourceUrl}
           recentTasks={recentTasks}
           recentTasksLoading={recentTasksLoading}
           onRefreshRecentTasks={refreshRecentTasks}
@@ -3574,6 +3562,7 @@ export function App() {
         open={downloadsModalOpen}
         outputDir={saveOpts.outputDir}
         onClose={() => setDownloadsModalOpen(false)}
+        onOpenUrl={handleOpenSourceUrl}
       />
       <HistoryLedgerModal
         open={historyModalOpen}
@@ -3591,6 +3580,7 @@ export function App() {
         folderMode={saveOpts.folderMode}
         useArchive={saveOpts.useArchive}
         windowsFilenames={saveOpts.advWindowsFilenames}
+        onOpenUrl={handleOpenSourceUrl}
       />
     </div>
   );

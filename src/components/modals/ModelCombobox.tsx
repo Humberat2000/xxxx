@@ -27,7 +27,7 @@ const VENDOR_META: Array<{
   { vendor: 'google', label: 'Google · Gemini', shortLabel: 'Gemini', aliases: ['google', 'gemini'] },
   { vendor: 'openai', label: 'OpenAI · GPT', shortLabel: 'OpenAI', aliases: ['openai', 'gpt', 'chatgpt'] },
   { vendor: 'xai', label: 'xAI · Grok', shortLabel: 'xAI', aliases: ['xai', 'grok'] },
-  { vendor: 'other', label: '自定义 · 其他模型', shortLabel: '其他', aliases: ['other', 'custom'] },
+  { vendor: 'other', label: '其他', shortLabel: '其他', aliases: ['other', 'custom'] },
 ];
 
 export function detectModelVendor(modelName: string): ModelVendorId | null {
@@ -167,6 +167,7 @@ function useAnchoredPortalPosition(
   anchorRef: React.RefObject<HTMLElement | null>,
   open: boolean,
   preferredMaxHeight = 320,
+  preferredMinWidth = 300,
 ) {
   const [pos, setPos] = useState<DropdownPos | null>(null);
 
@@ -177,25 +178,25 @@ function useAnchoredPortalPosition(
     const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 12);
     const spaceAbove = Math.max(0, rect.top - 12);
     const openUpward = spaceBelow < 220 && spaceAbove > spaceBelow;
-    const width = Math.max(rect.width, 300);
-    const left = Math.min(rect.left, Math.max(12, window.innerWidth - width - 12));
+    const width = Math.min(window.innerWidth - 24, Math.max(rect.width, preferredMinWidth));
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
 
     if (openUpward) {
       setPos({
         left,
-        width: rect.width >= 300 ? rect.width : width,
+        width,
         bottom: window.innerHeight - rect.top + 6,
         maxHeight: Math.min(preferredMaxHeight, Math.max(160, spaceAbove)),
       });
     } else {
       setPos({
         left,
-        width: rect.width >= 300 ? rect.width : width,
+        width,
         top: rect.bottom + 6,
         maxHeight: Math.min(preferredMaxHeight, Math.max(160, spaceBelow)),
       });
     }
-  }, [anchorRef, preferredMaxHeight]);
+  }, [anchorRef, preferredMaxHeight, preferredMinWidth]);
 
   return { pos, update };
 }
@@ -507,6 +508,8 @@ interface KeyModelBindingPickerProps {
   onResetDefaultModels?: () => void;
 }
 
+type BindingFilterTab = 'all' | 'bound' | ModelVendorId;
+
 export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
   keyId,
   keyName,
@@ -520,32 +523,40 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
   onDeleteModel,
   onResetDefaultModels,
 }) => {
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
+  const [activeVendorTab, setActiveVendorTab] = useState<BindingFilterTab>('all');
   const [search, setSearch] = useState('');
   const [newModelInput, setNewModelInput] = useState('');
 
-  const { pos, update } = useAnchoredPortalPosition(triggerRef, open, 380);
-
   const boundSet = useMemo(() => new Set(boundModels.map((m) => m.toLowerCase())), [boundModels]);
   const allGroups = useMemo(() => groupModelsByVendor(models), [models]);
-  const filteredGroups = useMemo(() => filterGroupsByQuery(allGroups, search), [allGroups, search]);
+
+  const visibleGroups = useMemo(() => {
+    const q = search.trim();
+    if (q) {
+      return filterGroupsByQuery(allGroups, q);
+    }
+    if (activeVendorTab === 'all') {
+      return allGroups;
+    }
+    if (activeVendorTab === 'bound') {
+      return allGroups
+        .map((g) => ({
+          ...g,
+          models: g.models.filter((m) => boundSet.has(m.toLowerCase())),
+        }))
+        .filter((g) => g.models.length > 0);
+    }
+    return allGroups.filter((g) => g.vendor === activeVendorTab);
+  }, [allGroups, activeVendorTab, search, boundSet]);
 
   useEffect(() => {
     if (!open) return;
-    update();
+    const focusTimer = window.setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 30);
 
-    const onOutsideMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (triggerRef.current?.contains(target)) return;
-      if (popoverRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onViewportChange = (e: Event) => {
-      if (e.type === 'scroll' && popoverRef.current?.contains(e.target as Node)) return;
-      update();
-    };
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -553,17 +564,19 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
       }
     };
 
-    document.addEventListener('mousedown', onOutsideMouseDown);
     document.addEventListener('keydown', onEsc, true);
-    window.addEventListener('resize', onViewportChange);
-    window.addEventListener('scroll', onViewportChange, true);
     return () => {
-      document.removeEventListener('mousedown', onOutsideMouseDown);
+      window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', onEsc, true);
-      window.removeEventListener('resize', onViewportChange);
-      window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [open, update]);
+  }, [open]);
+
+  const handleOpenPicker = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSearch('');
+    setActiveVendorTab('all');
+    setOpen(true);
+  };
 
   const handleAddAndBind = () => {
     const cleaned = newModelInput.trim();
@@ -576,16 +589,14 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
   };
 
   const scopeTitle = groupName ? `${groupName} · ${keyName || '当前 Key'}` : keyName || '当前 Key';
+  const trimmedNewModel = newModelInput.trim();
+  const canAddModel = Boolean(trimmedNewModel && !/\s/.test(trimmedNewModel));
 
   return (
     <>
       <button
-        ref={triggerRef}
         type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((prev) => !prev);
-        }}
+        onClick={handleOpenPicker}
         className="ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-medium whitespace-nowrap cursor-pointer shrink-0 transition-colors"
       >
         <Plus className="w-3.5 h-3.5 text-zinc-700 dark:text-zinc-300" />
@@ -593,33 +604,40 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
       </button>
 
       {open &&
-        pos &&
         createPortal(
           <div
-            ref={popoverRef}
-            style={{
-              position: 'fixed',
-              left: `${pos.left}px`,
-              width: `${Math.max(pos.width, 360)}px`,
-              top: pos.top !== undefined ? `${pos.top}px` : undefined,
-              bottom: pos.bottom !== undefined ? `${pos.bottom}px` : undefined,
-              maxHeight: `${pos.maxHeight}px`,
-              zIndex: 90,
+            role="dialog"
+            aria-modal="true"
+            aria-label={`绑定模型 ${scopeTitle}`}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setOpen(false);
             }}
-            className="ui-pop flex flex-col rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden"
+            className="ui-modal-backdrop fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-5 bg-zinc-950/40 backdrop-blur-[1px]"
           >
-            <div className="p-3 border-b border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/75 dark:bg-[#0D0D10] space-y-2.5 shrink-0">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                  绑定模型 · {scopeTitle}
-                </span>
+            <div className="ui-pop w-[min(700px,calc(100vw-24px))] h-[min(540px,84vh)] flex flex-col rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden">
+              {/* Header */}
+              <div className="px-4 py-3 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
+                    绑定模型
+                  </h4>
+                  <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">·</span>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                    {scopeTitle}
+                  </span>
+                  <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">·</span>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums whitespace-nowrap">
+                    已选 {boundModels.length}
+                  </span>
+                </div>
+
                 <div className="flex items-center gap-1.5 shrink-0">
                   {onResetDefaultModels && (
                     <button
                       type="button"
                       onClick={onResetDefaultModels}
                       title="恢复预设默认模型列表"
-                      className="ui-btn-tactile inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                      className="ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap transition-colors"
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>恢复默认</span>
@@ -628,146 +646,259 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                   <button
                     type="button"
                     onClick={() => setOpen(false)}
-                    className="p-1 rounded-md text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                    aria-label="关闭绑定模型弹窗"
+                    className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="筛选模型或厂商"
-                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
-                />
-              </div>
+              {/* Body: Left Vendor Navigation Rail + Right 2-Column Model Grid */}
+              <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
+                {/* Vendor Filter Rail */}
+                <aside className="sm:w-40 shrink-0 border-b sm:border-b-0 sm:border-r border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-[#0D0D10] p-2 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto ui-scroll">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setActiveVendorTab('all');
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      !search.trim() && activeVendorTab === 'all'
+                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60'
+                    }`}
+                  >
+                    <span>全部</span>
+                    <span className="font-mono text-[11px] tabular-nums opacity-75">{models.length}</span>
+                  </button>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {allGroups.map((g) => {
-                  const allInThisKey = g.models.every((m) => boundSet.has(m.toLowerCase()));
-                  return (
-                    <button
-                      key={g.vendor}
-                      type="button"
-                      onClick={() => onToggleVendorModels(g.models)}
-                      className={`ui-btn-tactile inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border cursor-pointer transition-colors ${
-                        allInThisKey
-                          ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-                          : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100/70 dark:hover:bg-zinc-800'
-                      }`}
-                    >
-                      <VendorIcon vendor={g.vendor} className="w-3 h-3" />
-                      <span>{g.shortLabel}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setActiveVendorTab('bound');
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      !search.trim() && activeVendorTab === 'bound'
+                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60'
+                    }`}
+                  >
+                    <span>已绑定</span>
+                    <span className="font-mono text-[11px] tabular-nums opacity-75">{boundModels.length}</span>
+                  </button>
 
-            <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
-              {filteredGroups.length > 0 ? (
-                filteredGroups.map((group) => (
-                  <div key={group.vendor} className="py-1.5">
-                    <div className="px-3.5 py-1 flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/95 dark:bg-[#111113]/95 sticky top-0 z-10">
-                      <span className="inline-flex items-center gap-2">
-                        <VendorIcon vendor={group.vendor} className="w-3.5 h-3.5" />
-                        <span>{group.label}</span>
-                      </span>
-                      <span className="tabular-nums text-zinc-400 dark:text-zinc-500">{group.models.length}</span>
-                    </div>
-                    <div className="px-1.5 pt-0.5 space-y-0.5">
-                      {group.models.map((model) => {
-                        const lower = model.toLowerCase();
-                        const owner = bindingByModel[lower];
-                        const isMine = owner?.id === keyId;
-                        const isOther = Boolean(owner && owner.id !== keyId);
-                        const otherLabel = owner
-                          ? owner.groupName
-                            ? `${owner.groupName} · ${owner.name}`
-                            : owner.name
-                          : '';
-                        return (
-                          <div
-                            key={model}
-                            className={`group flex items-center justify-between gap-1 rounded-lg pr-1.5 transition-colors ${
-                              isMine
-                                ? 'bg-zinc-900/8 dark:bg-zinc-100/12 text-zinc-950 dark:text-zinc-50 font-semibold'
-                                : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => onToggleModel(model)}
-                              className="flex-1 min-w-0 px-2.5 py-2 text-left font-mono text-xs flex items-center justify-between gap-2 cursor-pointer"
-                            >
-                              <span className="inline-flex items-center gap-2 min-w-0">
-                                <VendorIcon vendor={group.vendor} className="w-3.5 h-3.5 shrink-0" />
-                                <span className="truncate">{model}</span>
-                              </span>
-                              <span className="inline-flex items-center gap-1.5 shrink-0 font-sans text-xs">
-                                {isMine ? (
-                                  <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-zinc-100" />
-                                ) : isOther ? (
-                                  <span className="text-amber-600 dark:text-amber-400 max-w-[140px] truncate">
-                                    {otherLabel}
-                                  </span>
-                                ) : null}
-                              </span>
-                            </button>
-                            {onDeleteModel && (
-                              <button
-                                type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onDeleteModel(model);
-                                }}
-                                title={`删除模型 ${model}`}
-                                aria-label={`删除模型 ${model}`}
-                                className="p-1 rounded-md text-zinc-400 opacity-50 group-hover:opacity-100 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
+                  <div className="hidden sm:block my-1 border-t border-zinc-200/80 dark:border-zinc-800/80" />
+
+                  {allGroups.map((g) => {
+                    const boundInGroup = g.models.filter((m) => boundSet.has(m.toLowerCase())).length;
+                    const active = !search.trim() && activeVendorTab === g.vendor;
+                    return (
+                      <button
+                        key={g.vendor}
+                        type="button"
+                        onClick={() => {
+                          setSearch('');
+                          setActiveVendorTab(g.vendor);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs'
+                            : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <VendorIcon vendor={g.vendor} className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{g.shortLabel}</span>
+                        </span>
+                        <span className="font-mono text-[11px] tabular-nums opacity-75">
+                          {boundInGroup > 0 ? `${boundInGroup}/${g.models.length}` : g.models.length}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </aside>
+
+                {/* Right Panel: Search + Model Checklist */}
+                <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white dark:bg-[#111113]">
+                  <div className="px-3.5 py-2.5 border-b border-zinc-200/70 dark:border-zinc-800/80 shrink-0">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="搜索模型或厂商..."
+                        className="w-full h-8 pl-8 pr-7 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:bg-white dark:focus:bg-[#09090B] focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
+                      />
+                      {search && (
+                        <button
+                          type="button"
+                          onClick={() => setSearch('')}
+                          aria-label="清空搜索"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
-                ))
-              ) : (
-                <div className="p-4 text-center text-xs text-zinc-400 dark:text-zinc-500">未找到匹配模型</div>
-              )}
-            </div>
 
-            <div className="p-2.5 border-t border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/75 dark:bg-[#0D0D10] flex items-center gap-2 shrink-0">
-              <input
-                type="text"
-                value={newModelInput}
-                onChange={(e) => setNewModelInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    handleAddAndBind();
-                  }
-                }}
-                placeholder="输入新模型名称"
-                className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
-              />
-              <button
-                type="button"
-                onClick={handleAddAndBind}
-                disabled={!newModelInput.trim() || /\s/.test(newModelInput.trim())}
-                className="ui-btn-tactile inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 disabled:opacity-40 text-xs font-medium cursor-pointer shrink-0 shadow-xs transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>添加</span>
-              </button>
+                  <div className="ui-scroll flex-1 overflow-y-auto px-3.5 py-3 space-y-4">
+                    {visibleGroups.length > 0 ? (
+                      visibleGroups.map((group) => {
+                        const fullVendorGroup = allGroups.find((g) => g.vendor === group.vendor) || group;
+                        const allInThisKey = fullVendorGroup.models.every((m) =>
+                          boundSet.has(m.toLowerCase()),
+                        );
+                        const boundInGroup = fullVendorGroup.models.filter((m) =>
+                          boundSet.has(m.toLowerCase()),
+                        ).length;
+
+                        return (
+                          <div key={group.vendor} className="space-y-2">
+                            <div className="flex items-center justify-between gap-2 pb-1 border-b border-zinc-100 dark:border-zinc-800/80">
+                              <span className="inline-flex items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                                <VendorIcon vendor={group.vendor} className="w-3.5 h-3.5" />
+                                <span>{group.label}</span>
+                                <span className="font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                                  {boundInGroup > 0
+                                    ? `${boundInGroup}/${fullVendorGroup.models.length}`
+                                    : fullVendorGroup.models.length}
+                                </span>
+                              </span>
+
+                              {!search.trim() && activeVendorTab !== 'bound' && (
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleVendorModels(fullVendorGroup.models)}
+                                  className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer transition-colors"
+                                >
+                                  {allInThisKey ? '取消全选' : '全选该厂商'}
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {group.models.map((model) => {
+                                const lower = model.toLowerCase();
+                                const owner = bindingByModel[lower];
+                                const isMine = owner?.id === keyId;
+                                const isOther = Boolean(owner && owner.id !== keyId);
+                                const otherLabel = owner
+                                  ? owner.groupName
+                                    ? `${owner.groupName} · ${owner.name}`
+                                    : owner.name
+                                  : '';
+
+                                return (
+                                  <div
+                                    key={model}
+                                    className={`group flex items-center justify-between gap-1 rounded-lg border pr-1 transition-colors ${
+                                      isMine
+                                        ? 'border-zinc-900/80 dark:border-zinc-200/80 bg-zinc-900/5 dark:bg-zinc-100/10 text-zinc-950 dark:text-zinc-50'
+                                        : 'border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#0D0D10] text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => onToggleModel(model)}
+                                      title={isOther ? `当前已绑至 ${otherLabel}，点击改绑到当前 Key` : model}
+                                      className="flex-1 min-w-0 px-2.5 py-2 text-left flex items-center justify-between gap-2 cursor-pointer"
+                                    >
+                                      <span className="inline-flex items-center gap-2 min-w-0">
+                                        <span
+                                          className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 transition-colors ${
+                                            isMine
+                                              ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                                              : 'border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950'
+                                          }`}
+                                          aria-hidden="true"
+                                        >
+                                          {isMine && <Check className="w-2.5 h-2.5 stroke-[2.75]" />}
+                                        </span>
+                                        <span className="font-mono text-xs truncate">{model}</span>
+                                      </span>
+
+                                      {isOther && (
+                                        <span className="font-sans text-[11px] text-amber-600 dark:text-amber-400 max-w-[96px] truncate shrink-0">
+                                          {otherLabel}
+                                        </span>
+                                      )}
+                                    </button>
+
+                                    {onDeleteModel && (
+                                      <button
+                                        type="button"
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onDeleteModel(model);
+                                        }}
+                                        title={`从模型列表删除 ${model}`}
+                                        aria-label={`删除模型 ${model}`}
+                                        className="p-1 rounded-md text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0 transition-opacity"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="py-12 text-center text-xs text-zinc-400 dark:text-zinc-500">
+                        {activeVendorTab === 'bound' && !search.trim()
+                          ? '当前 Key 暂未绑定模型，请在左侧切换厂商或下方添加。'
+                          : '未找到匹配的模型'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Footer: Add Custom Model + Done */}
+              <div className="px-4 py-2.5 border-t border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 shrink-0">
+                <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                  <input
+                    type="text"
+                    value={newModelInput}
+                    onChange={(e) => setNewModelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleAddAndBind();
+                      }
+                    }}
+                    placeholder="输入自定义模型名（如 claude-sonnet-4-6）"
+                    className="flex-1 min-w-0 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddAndBind}
+                    disabled={!canAddModel}
+                    className="ui-btn-tactile inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 disabled:opacity-40 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>添加并绑定</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="ui-btn-tactile h-8 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 shadow-xs transition-colors"
+                >
+                  完成
+                </button>
+              </div>
             </div>
           </div>,
           document.body,

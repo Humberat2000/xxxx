@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight, Cpu, KeyRound, Loader2 } from 'lucide-react';
 import {
-  DEFAULT_AI_MODELS,
   getModelParamProfile,
   isRemovedMediaModel,
   type AiReasoningEffort,
@@ -40,61 +39,19 @@ interface SubmenuCoords {
 
 function buildNormalizedCatalog(
   catalog: AiVisionModelCatalogItem[] | undefined,
-  activeModel: string,
-  aiVisionModel: string,
 ): AiVisionModelCatalogItem[] {
+  if (!Array.isArray(catalog) || catalog.length === 0) return [];
   const result: AiVisionModelCatalogItem[] = [];
   const seen = new Set<string>();
 
-  const pushUnique = (item: AiVisionModelCatalogItem) => {
+  for (const item of catalog) {
+    if (!item.bound) continue;
     const clean = String(item.model || '').trim();
-    if (!clean || isRemovedMediaModel(clean)) return;
+    if (!clean || isRemovedMediaModel(clean)) continue;
     const low = clean.toLowerCase();
-    if (seen.has(low)) return;
+    if (seen.has(low)) continue;
     seen.add(low);
     result.push({ ...item, model: clean });
-  };
-
-  if (Array.isArray(catalog) && catalog.length > 0) {
-    for (const item of catalog) {
-      pushUnique(item);
-    }
-  } else {
-    if (activeModel.trim()) {
-      pushUnique({
-        model: activeModel.trim(),
-        available: true,
-        bound: true,
-      });
-    }
-    for (const m of DEFAULT_AI_MODELS) {
-      pushUnique({
-        model: m,
-        available: false,
-        bound: false,
-        reason: '未绑定 Key',
-      });
-    }
-  }
-
-  if (aiVisionModel.trim() && !seen.has(aiVisionModel.trim().toLowerCase())) {
-    const cleanVision = aiVisionModel.trim();
-    result.unshift({
-      model: cleanVision,
-      available: true,
-      bound: false,
-      reason: '自定义模型',
-    });
-    seen.add(cleanVision.toLowerCase());
-  }
-  if (activeModel.trim() && !seen.has(activeModel.trim().toLowerCase())) {
-    const cleanActive = activeModel.trim();
-    result.unshift({
-      model: cleanActive,
-      available: true,
-      bound: true,
-    });
-    seen.add(cleanActive.toLowerCase());
   }
 
   return result;
@@ -128,10 +85,23 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const hoverCloseTimerRef = useRef<number | null>(null);
 
+  const catalogItems = useMemo(
+    () => buildNormalizedCatalog(catalog),
+    [catalog],
+  );
+
+  const boundSet = useMemo(
+    () => new Set(catalogItems.map((it) => it.model.toLowerCase())),
+    [catalogItems],
+  );
+
   const cleanActiveMain = activeModel.trim();
-  const cleanVision = isVision ? aiVisionModel.trim() : '';
+  const isActiveMainBound = Boolean(cleanActiveMain && boundSet.has(cleanActiveMain.toLowerCase()));
+  const rawCleanVision = isVision ? aiVisionModel.trim() : '';
+  const cleanVision = rawCleanVision && boundSet.has(rawCleanVision.toLowerCase()) ? rawCleanVision : '';
   const isDedicatedVision = isVision && Boolean(cleanVision);
-  const effectiveModel = isVision ? cleanVision || cleanActiveMain : cleanActiveMain;
+  const rawEffective = isVision ? cleanVision || (isActiveMainBound ? cleanActiveMain : '') : (isActiveMainBound ? cleanActiveMain : '');
+  const effectiveModel = rawEffective;
   const effectiveEffortArg: AiReasoningEffort = isVision
     ? isDedicatedVision
       ? currentEffort
@@ -146,11 +116,6 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
         ? getModelParamProfile(effectiveModel, effectiveEffortArg, 'json_object')
         : null,
     [effectiveModel, effectiveEffortArg],
-  );
-
-  const catalogItems = useMemo(
-    () => buildNormalizedCatalog(catalog, cleanActiveMain, cleanVision),
-    [catalog, cleanActiveMain, cleanVision],
   );
 
   const clearHoverTimer = useCallback(() => {
@@ -330,14 +295,6 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
       ? effectiveProfile.reasoningEffort.effective
       : '';
 
-  const triggerBadge = isVision
-    ? isDedicatedVision
-      ? '识图专用'
-      : cleanActiveMain
-        ? '复用主模型'
-        : '识图模型'
-    : '当前模型';
-
   return (
     <>
       <button
@@ -350,8 +307,8 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
         onClick={() => (open ? closeMenu() : openMenu())}
         title={
           effectiveModel
-            ? `${triggerBadge} · ${effectiveModel}${effectiveEffortDisplay ? ` · ${effectiveEffortDisplay}` : ''}`
-            : `选择${triggerBadge}`
+            ? `${effectiveModel}${effectiveEffortDisplay ? ` · ${effectiveEffortDisplay}` : ''}`
+            : '选择模型'
         }
         className="ui-btn-tactile inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/90 dark:bg-[#0D0D10] hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-xs text-zinc-800 dark:text-zinc-200 max-w-full cursor-pointer disabled:opacity-60"
       >
@@ -361,12 +318,8 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
           <Cpu className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
         )}
 
-        <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
-          {triggerBadge}
-        </span>
-
         <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate max-w-[180px] sm:max-w-[240px]">
-          {effectiveModel || '未选模型'}
+          {effectiveModel || '选择模型'}
         </span>
 
         {effectiveEffortDisplay && (
@@ -420,7 +373,7 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                 style={{ maxHeight: Math.max(150, menuCoords.maxHeight - 82) }}
                 className="ui-scroll overflow-y-auto p-1.5 space-y-0.5"
               >
-                {isVision && cleanActiveMain && (
+                {isVision && isActiveMainBound && (
                   <button
                     type="button"
                     role="menuitem"
@@ -442,7 +395,7 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                         className="w-3.5 h-3.5 shrink-0"
                       />
                       <span className="truncate">
-                        复用主模型
+                        同翻译模型
                         <span className="ml-1.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                           {cleanActiveMain}
                         </span>
@@ -452,6 +405,12 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                       <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-zinc-100 shrink-0" />
                     )}
                   </button>
+                )}
+
+                {catalogItems.length === 0 && (
+                  <div className="px-3 py-5 text-center space-y-2">
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">暂无已绑定 API 的模型</p>
+                  </div>
                 )}
 
                 {catalogItems.map((item) => {

@@ -1407,17 +1407,17 @@ export function normalizePresetIdList(raw: unknown, fallback: string[] = []): st
   return out;
 }
 
-export const DEFAULT_AI_FILTER_PROMPT =
-  '二次元插画/同人图，画面必须突出展示脚部或鞋袜特写：1. 角色脱下鞋子、靴子或袜子（如拎在手里、摆在前景展示），或脚底/穿丝袜网袜的足部在前景特写；2. 最好带有冒热气、臭气烟雾或居高临下俯视/挑逗神态。排除普通站姿全身立绘、未突出鞋袜与脚部的常规图、以及纯文字截图。';
+export const DEFAULT_AI_FILTER_PRESET_ID = 'preset-default';
+export const DEFAULT_AI_FILTER_PROMPT = '';
 
 export const DEFAULT_AI_FILTER_PROMPT_PRESETS: AiFilterPromptPreset[] = [
   {
-    id: 'preset-default-foot',
-    name: '默认 · 足部/鞋袜特写',
-    prompt: DEFAULT_AI_FILTER_PROMPT,
-    folderName: '默认_足部鞋袜特写',
-    skipPassedPresetIds: ['preset-default-foot'],
-    skipRejectedPresetIds: ['preset-default-foot'],
+    id: DEFAULT_AI_FILTER_PRESET_ID,
+    name: '默认预设',
+    prompt: '',
+    folderName: '默认预设',
+    skipPassedPresetIds: [DEFAULT_AI_FILTER_PRESET_ID],
+    skipRejectedPresetIds: [DEFAULT_AI_FILTER_PRESET_ID],
   },
 ];
 
@@ -1433,12 +1433,12 @@ export const DEFAULT_AI_FILTER_SETTINGS: AiFilterSettings = {
     skipPassedPresetIds: [...item.skipPassedPresetIds],
     skipRejectedPresetIds: [...item.skipRejectedPresetIds],
   })),
-  ai_filter_active_preset_id: 'preset-default-foot',
+  ai_filter_active_preset_id: DEFAULT_AI_FILTER_PRESET_ID,
   ai_filter_error_policy: 'skip',
   ai_filter_skip_rejected: true,
   ai_filter_skip_passed: true,
-  ai_filter_skip_rejected_preset_ids: ['preset-default-foot'],
-  ai_filter_skip_passed_preset_ids: ['preset-default-foot'],
+  ai_filter_skip_rejected_preset_ids: [DEFAULT_AI_FILTER_PRESET_ID],
+  ai_filter_skip_passed_preset_ids: [DEFAULT_AI_FILTER_PRESET_ID],
   ai_filter_max_images: DEFAULT_AI_FILTER_MAX_IMAGES,
 };
 
@@ -1465,33 +1465,45 @@ export function normalizeAiFilterPromptPresets(
   for (const item of sourceList) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
-    const prompt = String(obj.prompt ?? '')
-      .replace(/\r\n/g, '\n')
-      .trim()
-      .slice(0, 4000);
-    if (!prompt) continue;
-    const name = String(obj.name ?? '').trim().slice(0, 40) || `预设 ${out.length + 1}`;
     const rawId = String(obj.id ?? '')
       .trim()
       .replace(/[^a-zA-Z0-9_-]/g, '')
       .slice(0, 64);
-    let id = rawId || `preset-${out.length + 1}`;
+    const rawName = String(obj.name ?? '').trim().slice(0, 40);
+    const rawPromptItem = String(obj.prompt ?? '')
+      .replace(/\r\n/g, '\n')
+      .trim()
+      .slice(0, 4000);
+    const isUntouchedLegacyFoot =
+      rawId === 'preset-default-foot' && rawName === '默认 · 足部/鞋袜特写';
+    const prompt = isUntouchedLegacyFoot ? '' : rawPromptItem;
+    const allowBlankPrompt = isUntouchedLegacyFoot || rawId === DEFAULT_AI_FILTER_PRESET_ID;
+    if (!prompt && !allowBlankPrompt) continue;
+
+    const name = isUntouchedLegacyFoot ? '默认预设' : rawName || `预设 ${out.length + 1}`;
+    let id = isUntouchedLegacyFoot ? DEFAULT_AI_FILTER_PRESET_ID : rawId || `preset-${out.length + 1}`;
     while (seenIds.has(id)) {
       id = `${id}-${out.length + 1}`;
     }
     seenIds.add(id);
 
-    const rawFolder = String(obj.folderName ?? obj.folder_name ?? '').trim();
+    const rawFolder = isUntouchedLegacyFoot
+      ? '默认预设'
+      : String(obj.folderName ?? obj.folder_name ?? '').trim();
     const folderName = sanitizePresetFolderName(rawFolder || name, usedFolders, id);
     usedFolders.add(folderName.toLowerCase());
 
     const rawSkipPassed = obj.skipPassedPresetIds ?? obj.skip_passed_preset_ids;
     const rawSkipRejected = obj.skipRejectedPresetIds ?? obj.skip_rejected_preset_ids;
+    const remapLegacyIds = (ids: string[]) =>
+      isUntouchedLegacyFoot
+        ? Array.from(new Set(ids.map((x) => (x === 'preset-default-foot' ? id : x))))
+        : ids;
     const skipPassedPresetIds = Array.isArray(rawSkipPassed)
-      ? normalizePresetIdList(rawSkipPassed)
+      ? remapLegacyIds(normalizePresetIdList(rawSkipPassed))
       : [id];
     const skipRejectedPresetIds = Array.isArray(rawSkipRejected)
-      ? normalizePresetIdList(rawSkipRejected)
+      ? remapLegacyIds(normalizePresetIdList(rawSkipRejected))
       : [id];
 
     out.push({
@@ -1556,9 +1568,9 @@ export function normalizeAiFilterSettings(
     'ai_filter_prompt' in src
       ? String(src.ai_filter_prompt ?? '').replace(/\r\n/g, '\n').trim()
       : fallback.ai_filter_prompt;
-  const promptVal = (rawPrompt || DEFAULT_AI_FILTER_PROMPT).slice(0, 4000);
+  let promptVal = (rawPrompt || DEFAULT_AI_FILTER_PROMPT).slice(0, 4000);
 
-  const rawActiveId = String(
+  const rawActiveIdRaw = String(
     'ai_filter_active_preset_id' in src
       ? src.ai_filter_active_preset_id ?? ''
       : fallback.ai_filter_active_preset_id ?? '',
@@ -1566,6 +1578,11 @@ export function normalizeAiFilterSettings(
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '')
     .slice(0, 64);
+  const migratedFromLegacyFoot =
+    rawActiveIdRaw === 'preset-default-foot' &&
+    !presets.some((p) => p.id === 'preset-default-foot') &&
+    presets.some((p) => p.id === DEFAULT_AI_FILTER_PRESET_ID);
+  const rawActiveId = migratedFromLegacyFoot ? DEFAULT_AI_FILTER_PRESET_ID : rawActiveIdRaw;
 
   let activePreset = presets.find((p) => p.id === rawActiveId);
   if (!activePreset && presets.length > 0) {
@@ -1575,6 +1592,14 @@ export function normalizeAiFilterSettings(
       presets[0];
   }
   const activePresetId = activePreset ? activePreset.id : '';
+  if (
+    activePreset &&
+    activePreset.id === DEFAULT_AI_FILTER_PRESET_ID &&
+    !activePreset.prompt &&
+    promptVal.startsWith('二次元插画/同人图，画面必须突出展示脚部或鞋袜特写')
+  ) {
+    promptVal = '';
+  }
 
   const skipRejected =
     'ai_filter_skip_rejected' in src
@@ -1600,9 +1625,14 @@ export function normalizeAiFilterSettings(
         ? [activePresetId]
         : []);
 
+  const remapActiveLegacy = (ids: string[]) =>
+    migratedFromLegacyFoot
+      ? Array.from(new Set(ids.map((x) => (x === 'preset-default-foot' ? DEFAULT_AI_FILTER_PRESET_ID : x))))
+      : ids;
+
   let skipRejectedPresetIds =
     'ai_filter_skip_rejected_preset_ids' in src && Array.isArray(src.ai_filter_skip_rejected_preset_ids)
-      ? normalizePresetIdList(src.ai_filter_skip_rejected_preset_ids)
+      ? remapActiveLegacy(normalizePresetIdList(src.ai_filter_skip_rejected_preset_ids))
       : normalizePresetIdList(defaultRejectedIds);
   if (skipRejected && skipRejectedPresetIds.length === 0 && activePresetId && !('ai_filter_skip_rejected_preset_ids' in src)) {
     skipRejectedPresetIds = [activePresetId];
@@ -1610,7 +1640,7 @@ export function normalizeAiFilterSettings(
 
   let skipPassedPresetIds =
     'ai_filter_skip_passed_preset_ids' in src && Array.isArray(src.ai_filter_skip_passed_preset_ids)
-      ? normalizePresetIdList(src.ai_filter_skip_passed_preset_ids)
+      ? remapActiveLegacy(normalizePresetIdList(src.ai_filter_skip_passed_preset_ids))
       : normalizePresetIdList(defaultPassedIds);
   if (skipPassed && skipPassedPresetIds.length === 0 && activePresetId && !('ai_filter_skip_passed_preset_ids' in src)) {
     skipPassedPresetIds = [activePresetId];

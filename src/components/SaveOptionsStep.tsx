@@ -60,10 +60,10 @@ export const SaveOptionsBar: React.FC<SaveOptionsBarProps> = ({
 }) => {
   const folderLabel =
     saveOpts.folderMode === 'flat'
-      ? '全部同目录'
+      ? '同目录'
       : activePlatform === 'telegram'
-        ? '按群组归类'
-        : '按作者归类';
+        ? '按对话'
+        : '按作者';
 
   return (
     <div
@@ -74,11 +74,11 @@ export const SaveOptionsBar: React.FC<SaveOptionsBarProps> = ({
         <button
           type="button"
           onClick={onPickFolder}
-          title={`当前保存目录：${saveOpts.outputDir || './downloads'}（点击更换）`}
+          title={`目录：${saveOpts.outputDir || './downloads'}`}
           className="inline-flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white min-w-0 cursor-pointer transition-colors"
         >
           <Folder className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
-          <span className="text-zinc-400 dark:text-zinc-500 shrink-0">保存目录</span>
+          <span className="text-zinc-400 dark:text-zinc-500 shrink-0">目录</span>
           <span className="font-mono font-medium truncate max-w-[160px] sm:max-w-[240px]">
             {saveOpts.outputDir || './downloads'}
           </span>
@@ -104,11 +104,11 @@ export const SaveOptionsBar: React.FC<SaveOptionsBarProps> = ({
           type="button"
           onClick={onManageHistory}
           className="inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white whitespace-nowrap cursor-pointer transition-colors"
-          title="管理全局去重与 AI 识图台账"
+          title="台账管理"
         >
           <Database className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           <span className="tabular-nums">
-            去重 {saveOpts.useArchive ? `已开 (${historyCount} 条)` : '已关'}
+            去重 {saveOpts.useArchive ? `${historyCount}` : '关'}
           </span>
         </button>
       </div>
@@ -118,10 +118,11 @@ export const SaveOptionsBar: React.FC<SaveOptionsBarProps> = ({
           id="btn-open-folder-bar"
           type="button"
           onClick={onOpenFolder}
-          className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
+          title="打开目录"
+          aria-label="打开目录"
+          className="ui-btn-tactile inline-flex items-center justify-center w-8 h-8 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
         >
           <FolderOpen className="w-3.5 h-3.5" />
-          <span>打开目录</span>
         </button>
 
         <button
@@ -131,7 +132,7 @@ export const SaveOptionsBar: React.FC<SaveOptionsBarProps> = ({
           className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <ImageIcon className="w-3.5 h-3.5" />
-          <span>浏览已下载</span>
+          <span>已下载</span>
         </button>
 
         <button
@@ -141,7 +142,7 @@ export const SaveOptionsBar: React.FC<SaveOptionsBarProps> = ({
           className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span>目录与高级设置</span>
+          <span>存储与高级</span>
         </button>
       </div>
     </div>
@@ -194,7 +195,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
         id="save-options-section"
         role="dialog"
         aria-modal="true"
-        aria-label="目录与高级设置"
+        aria-label="存储与高级"
         className={`${
           exiting ? 'ui-pop-exit' : 'ui-pop'
         } w-full max-w-3xl h-[min(660px,88vh)] rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl flex flex-col overflow-hidden`}
@@ -207,10 +208,10 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
             </div>
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm sm:text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 truncate">
-                目录与高级设置
+                存储与高级
               </h2>
               <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0">
-                {activePlatform === 'x' ? 'X 模式' : 'TG 模式'}
+                {activePlatform === 'x' ? 'X' : 'TG'}
               </span>
             </div>
           </div>
@@ -218,7 +219,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭目录与高级设置"
+            aria-label="关闭"
             className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
@@ -256,7 +257,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
               }`}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
-              <span>抓取与防封控</span>
+              <span>抓取策略</span>
               {effectiveTab === 'advanced' && (
                 <span className="absolute inset-x-0 bottom-0 h-0.5 bg-zinc-900 dark:bg-zinc-100 rounded-t-full" />
               )}
@@ -275,7 +276,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                     htmlFor="output-dir"
                     className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                   >
-                    保存目录路径
+                    保存目录
                   </label>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
@@ -311,7 +312,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border border-zinc-900/15 dark:border-zinc-700 bg-zinc-100/90 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 hover:bg-zinc-200/80 dark:hover:bg-zinc-700 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <ImageIcon className="w-3.5 h-3.5" />
-                      <span>浏览已下载</span>
+                      <span>已下载</span>
                     </button>
                   </div>
                 </div>
@@ -323,7 +324,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       htmlFor="folder-mode"
                       className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                     >
-                      目录归类方式
+                      目录结构
                     </label>
                     <SelectField
                       id="folder-mode"
@@ -333,10 +334,10 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       textSize="xs"
                       onChange={(val) => onUpdateSaveOpts({ folderMode: val as SaveOptionsState['folderMode'] })}
                       options={[
-                        { value: 'flat', label: '全部保存至同一目录' },
+                        { value: 'flat', label: '同目录' },
                         {
                           value: 'author',
-                          label: activePlatform === 'telegram' ? '按群组 / 频道分目录保存' : '按推文作者分目录保存',
+                          label: activePlatform === 'telegram' ? '按对话目录' : '按作者目录',
                         },
                       ]}
                     />
@@ -347,7 +348,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       htmlFor="caption-mode"
                       className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                     >
-                      配文与元数据保存
+                      元数据
                     </label>
                     <SelectField
                       id="caption-mode"
@@ -357,9 +358,9 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       textSize="xs"
                       onChange={(val) => onUpdateSaveOpts({ captionMode: val as SaveOptionsState['captionMode'] })}
                       options={[
-                        { value: 'none', label: '仅保存图片和视频文件' },
-                        { value: 'txt', label: '媒体 + 说明文本 (.txt)' },
-                        { value: 'json', label: '媒体 + 完整元数据 (.json)' },
+                        { value: 'none', label: '仅媒体' },
+                        { value: 'txt', label: '媒体 + TXT' },
+                        { value: 'json', label: '媒体 + JSON' },
                       ]}
                     />
                   </div>
@@ -440,7 +441,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
               {/* Dual-layer deduplication + history ledger bar */}
               <div className="pt-5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-4">
                 <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                  去重机制与历史台账
+                  去重与台账
                 </div>
 
                 <div className="flex flex-wrap items-center gap-6 text-xs text-zinc-700 dark:text-zinc-300">
@@ -452,7 +453,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       onChange={(e) => onUpdateSaveOpts({ useArchive: e.target.checked })}
                       className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-blue-500"
                     />
-                    <span className="font-medium">启用全局去重数据库</span>
+                    <span className="font-medium">全局去重</span>
                   </label>
 
                   <label className="inline-flex items-center gap-2 cursor-pointer select-none">
@@ -463,7 +464,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       onChange={(e) => onUpdateSaveOpts({ skipExistingByName: e.target.checked })}
                       className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-blue-500"
                     />
-                    <span className="font-medium">扫描目录同名文件并自动跳过</span>
+                    <span className="font-medium">同名跳过</span>
                   </label>
                 </div>
 
@@ -475,7 +476,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       id="history-count-badge"
                       className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums"
                     >
-                      {historyCount} 条
+                      {historyCount}
                     </span>
                   </div>
 
@@ -487,7 +488,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <FileText className="w-3.5 h-3.5" />
-                      <span>打开去重文本</span>
+                      <span>打开文本</span>
                     </button>
                     <button
                       id="btn-manage-history"
@@ -495,7 +496,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       onClick={onManageHistory}
                       className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <span>管理去重记录</span>
+                      <span>台账管理</span>
                     </button>
                   </div>
                 </div>
@@ -507,12 +508,12 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
               {/* 1. Scope, Quality & Size Filter */}
               <div className="space-y-3.5">
                 <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                  抓取范围、画质与体积过滤
+                  抓取与过滤
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
                     <label htmlFor="adv-include-select" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      下载内容范围
+                      抓取范围
                     </label>
                     <SelectField
                       id="adv-include-select"
@@ -522,11 +523,11 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       textSize="xs"
                       onChange={(val) => onUpdateSaveOpts({ advInclude: val })}
                       options={[
-                        { value: 'default', label: '按链接页面默认抓取' },
-                        { value: 'timeline', label: '全部时间线' },
-                        { value: 'tweets', label: '仅推文' },
-                        { value: 'media', label: '仅媒体标签页' },
-                        { value: 'all', label: '全部栏目' },
+                        { value: 'default', label: '默认' },
+                        { value: 'timeline', label: '时间线' },
+                        { value: 'tweets', label: '推文' },
+                        { value: 'media', label: '媒体页' },
+                        { value: 'all', label: '全部' },
                       ]}
                     />
                   </div>
@@ -625,7 +626,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       onChange={(e) => onUpdateSaveOpts({ advFilterAds: e.target.checked })}
                       className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-blue-500"
                     />
-                    <span>自动跳过推广广告</span>
+                    <span>跳过广告</span>
                   </label>
                 </div>
               </div>
@@ -633,12 +634,12 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
               {/* 2. Naming & Anti-Ban */}
               <div className="space-y-3.5 pt-5 border-t border-zinc-100 dark:border-zinc-800/80">
                 <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                  文件命名与防封控限速
+                  命名与限速
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
                     <label htmlFor="adv-filename-select" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      X 文件命名模板
+                      命名模板
                     </label>
                     <SelectField
                       id="adv-filename-select"
@@ -659,7 +660,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                   {saveOpts.advFilenameSelect === 'custom' && (
                     <div>
                       <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                        自定义文件名模板
+                        自定义模板
                       </label>
                       <input
                         type="text"
@@ -673,73 +674,73 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
 
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      媒体序号范围
+                      序号范围
                     </label>
                     <input
                       type="text"
                       value={saveOpts.advRange}
                       onChange={(e) => onUpdateSaveOpts({ advRange: e.target.value })}
-                      placeholder="例如 1-200"
+                      placeholder="1-200"
                       className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      连续跳过即停止数量
+                      连续跳过上限
                     </label>
                     <input
                       type="number"
                       min={0}
                       value={saveOpts.advAbortAfter}
                       onChange={(e) => onUpdateSaveOpts({ advAbortAfter: e.target.value })}
-                      placeholder="0 表示不限制"
+                      placeholder="0 为不限"
                       className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      请求间隔秒数
+                      请求间隔 (秒)
                     </label>
                     <input
                       type="text"
                       value={saveOpts.advSleepRequest}
                       onChange={(e) => onUpdateSaveOpts({ advSleepRequest: e.target.value })}
-                      placeholder="如 1.5"
+                      placeholder="1.5"
                       className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      文件下载间隔秒数
+                      下载间隔 (秒)
                     </label>
                     <input
                       type="text"
                       value={saveOpts.advSleep}
                       onChange={(e) => onUpdateSaveOpts({ advSleep: e.target.value })}
-                      placeholder="如 0.5-1.5"
+                      placeholder="0.5-1.5"
                       className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      下载速率上限
+                      速率上限
                     </label>
                     <input
                       type="text"
                       value={saveOpts.advRateLimit}
                       onChange={(e) => onUpdateSaveOpts({ advRateLimit: e.target.value })}
-                      placeholder="如 5M"
+                      placeholder="5M"
                       className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
                     />
                   </div>
 
                   <div>
                     <label htmlFor="adv-ratelimit-select" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      遇到 X 限流时处理策略
+                      限流策略
                     </label>
                     <SelectField
                       id="adv-ratelimit-select"
@@ -753,8 +754,8 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                         })
                       }
                       options={[
-                        { value: 'wait', label: '自动等待恢复后继续' },
-                        { value: 'abort', label: '立即停止当前任务' },
+                        { value: 'wait', label: '等待恢复' },
+                        { value: 'abort', label: '立即停止' },
                       ]}
                     />
                   </div>
@@ -768,7 +769,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       onChange={(e) => onUpdateSaveOpts({ advSyncMtime: e.target.checked })}
                       className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-blue-500"
                     />
-                    <span>将文件修改时间同步为发帖时间</span>
+                    <span>同步发帖时间</span>
                   </label>
                   <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                     <input
@@ -777,7 +778,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       onChange={(e) => onUpdateSaveOpts({ advWindowsFilenames: e.target.checked })}
                       className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-blue-500"
                     />
-                    <span>强制清洗 Windows 非法文件名字符</span>
+                    <span>Windows 安全命名</span>
                   </label>
                   <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                     <input
@@ -786,7 +787,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       onChange={(e) => onUpdateSaveOpts({ advNoSkip: e.target.checked })}
                       className="rounded border-zinc-300 dark:border-zinc-600 accent-rose-600"
                     />
-                    <span className="text-rose-600 dark:text-rose-400">强制重新下载</span>
+                    <span className="text-rose-600 dark:text-rose-400">强制重下</span>
                   </label>
                 </div>
               </div>

@@ -117,8 +117,8 @@ def build_search_url(payload: Dict[str, Any]) -> str:
     query = " ".join(parts).strip()
     if not query:
         raise ValueError("请至少填写一个搜索关键词、标签或作者用户名")
-    raw_tab = str(payload.get("search_tab") or "live").strip().lower()
-    search_tab = raw_tab if raw_tab in {"top", "live", "media", "list"} else "live"
+    raw_tab = str(payload.get("search_tab") or "top").strip().lower()
+    search_tab = raw_tab if raw_tab in {"top", "live", "media", "list"} else "top"
     return f"https://x.com/search?q={quote(query)}&f={search_tab}"
 
 

@@ -87,7 +87,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-baseline gap-2.5 flex-wrap">
           <span className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
-            多语言翻译
+            翻译
           </span>
           {translator.sourceSummary && (
             <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
@@ -108,7 +108,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
             onClick={onSelectAllForeign}
             className="ui-btn-tactile h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:text-zinc-950 dark:hover:text-zinc-50 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
           >
-            全选外语
+            全选
           </button>
           <button
             type="button"
@@ -116,7 +116,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
             onClick={onClearLangs}
             className="ui-btn-tactile h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-600 dark:text-zinc-300 transition-colors cursor-pointer"
           >
-            清空所选
+            清空
           </button>
           <button
             type="button"
@@ -125,7 +125,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
             className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
-            <span>恢复原词</span>
+            <span>还原</span>
           </button>
           <button
             type="button"
@@ -152,7 +152,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
 
       {!hasTerms && !translator.loading && !translator.error && (
         <div className="py-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
-          上方输入框暂无关键词或 #标签
+          暂无关键词
         </div>
       )}
 
@@ -168,7 +168,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
-              保留原词 + 选中外语
+              含原词
             </button>
             <button
               type="button"
@@ -179,7 +179,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
-              只用选中外语
+              仅外语
             </button>
           </div>
 
@@ -194,7 +194,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                     : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
-                按语言分组
+                按语种
               </button>
               <button
                 type="button"
@@ -205,7 +205,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                     : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
-                跨语言混搭
+                按词条
               </button>
             </div>
           )}

@@ -21,7 +21,7 @@ export type XMode = 'search' | 'links';
 export type SearchTab = 'top' | 'live' | 'media' | 'list';
 export type TranslateLangCode = 'zh' | 'en' | 'ja' | 'ko';
 export type LogLevel = 'cmd' | 'success' | 'skip' | 'simulate' | 'warn' | 'error' | 'info';
-export type LogFilterMode = 'all' | 'success' | 'issues';
+export type LogFilterMode = 'all' | 'success' | 'skip' | 'issues';
 export type XBrowserMode = 'split_windows' | 'dual_tabs';
 
 export interface XBrowserStatus {

@@ -28,14 +28,23 @@ from py_backend.db import (
     list_custom_lexicon_entries,
     list_task_runs,
     load_history_index,
+    lookup_ai_record_media_urls,
     rename_ai_filter_preset_records,
     replace_custom_lexicon_entries,
     upsert_custom_lexicon_entry,
 )
-from py_backend.ai_vision_service import rescue_rejected_items
+from py_backend.ai_vision_service import (
+    _detect_image_mime,
+    fetch_binary_sync,
+    is_allowed_x_media_url,
+    is_video_or_gif_media,
+    rescue_rejected_items,
+    to_x_thumb_and_orig,
+)
 from py_backend.files_service import (
     batch_delete_downloaded_files,
     ensure_ai_filter_preset_folder,
+    find_local_thumbnail_file,
     list_downloaded_files,
     open_folder_native,
     pick_folder_native,
@@ -1037,6 +1046,139 @@ async def api_ai_filter_records_delete(req: Request):
 async def api_ai_filter_rescue(req: Request):
     body = await req.json()
     return await rescue_rejected_items(body if isinstance(body, dict) else {})
+
+
+_REMOTE_THUMB_CACHE: dict = {}
+
+
+@app.get("/api/media/thumbnail")
+async def api_media_thumbnail(
+    dir: str = Query(""),
+    filename: str = Query(""),
+    author: str = Query(""),
+    preset_folder: str = Query(""),
+    x_pair_key: str = Query(""),
+    x_tweet_id: str = Query(""),
+    platform_id: str = Query(""),
+    thumb_url: str = Query(""),
+    orig_url: str = Query(""),
+    media_url: str = Query(""),
+):
+    import asyncio
+    import time
+
+    eff_pair = str(x_pair_key or "").strip()
+    if not eff_pair and platform_id.startswith("x:"):
+        cand_pid = platform_id[2:].strip()
+        if "_" in cand_pid:
+            eff_pair = cand_pid
+    if not eff_pair and filename:
+        m_pair = re.search(r"(\d{15,20})_(\d{1,3})(?=[._\s-]|$)", filename)
+        if m_pair:
+            eff_pair = f"{m_pair.group(1)}_{m_pair.group(2)}"
+
+    eff_tid = str(x_tweet_id or "").strip()
+    if not eff_tid and eff_pair and "_" in eff_pair:
+        eff_tid = eff_pair.split("_", 1)[0]
+    if not eff_tid and platform_id.startswith("x:"):
+        m_tid = re.search(r"(\d{15,20})", platform_id)
+        if m_tid:
+            eff_tid = m_tid.group(1)
+    if not eff_tid and filename:
+        m_tid = re.search(r"(\d{15,20})", filename)
+        if m_tid:
+            eff_tid = m_tid.group(1)
+
+    local_hit = find_local_thumbnail_file(
+        custom_dir=dir,
+        filename=filename,
+        author=author,
+        preset_folder=preset_folder,
+        x_pair_key=eff_pair,
+        x_tweet_id=eff_tid,
+    )
+    if local_hit is not None and local_hit.is_file():
+        return FileResponse(
+            local_hit,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "public, max-age=300",
+            },
+        )
+
+    raw_urls = [thumb_url.strip(), orig_url.strip(), media_url.strip()]
+    if not any(raw_urls) and (eff_pair or eff_tid or filename):
+        db_urls = lookup_ai_record_media_urls(eff_pair, eff_tid, filename)
+        if db_urls:
+            raw_urls.extend([db_urls["thumb_url"], db_urls["orig_url"], db_urls["media_url"]])
+
+    candidate_urls = []
+    seen_urls = set()
+    for raw_u in raw_urls:
+        if not raw_u or not is_allowed_x_media_url(raw_u):
+            continue
+        if is_video_or_gif_media(raw_u, None):
+            continue
+        t_url, _ = to_x_thumb_and_orig(raw_u)
+        for cand_u in ([t_url, raw_u] if t_url else [raw_u]):
+            if cand_u and cand_u not in seen_urls and is_allowed_x_media_url(cand_u) and not is_video_or_gif_media(cand_u, None):
+                seen_urls.add(cand_u)
+                candidate_urls.append(cand_u)
+
+    if not candidate_urls:
+        raise HTTPException(status_code=404, detail="未找到可用缩略图")
+
+    now = time.monotonic()
+    for cand_u in candidate_urls:
+        cached = _REMOTE_THUMB_CACHE.get(cand_u)
+        if cached and (now - cached[0]) < 300.0:
+            return Response(
+                content=cached[2],
+                media_type=cached[1],
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "public, max-age=300",
+                },
+            )
+
+    config.auto_sync_system_proxy()
+    x_proxy = str(config.user_settings.get("proxy") or "").strip()
+    try:
+        x_proxy = config.normalize_proxy_url(x_proxy) if x_proxy else ""
+    except Exception:
+        x_proxy = ""
+    x_token = str(config.user_settings.get("auth_token") or "").strip()
+    headers = {"Cookie": f"auth_token={x_token}"} if x_token else {}
+
+    for cand_u in candidate_urls:
+        try:
+            raw_bytes, ct = await asyncio.to_thread(
+                fetch_binary_sync,
+                cand_u,
+                x_proxy,
+                headers,
+                12.0,
+                8 * 1024 * 1024,
+            )
+            mime = _detect_image_mime(raw_bytes, ct)
+            if not mime:
+                continue
+            if len(_REMOTE_THUMB_CACHE) >= 180:
+                oldest_key = next(iter(_REMOTE_THUMB_CACHE))
+                _REMOTE_THUMB_CACHE.pop(oldest_key, None)
+            _REMOTE_THUMB_CACHE[cand_u] = (time.monotonic(), mime, raw_bytes)
+            return Response(
+                content=raw_bytes,
+                media_type=mime,
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "public, max-age=300",
+                },
+            )
+        except Exception:
+            continue
+
+    raise HTTPException(status_code=404, detail="未找到可用缩略图")
 
 
 @app.get("/api/tg/status")

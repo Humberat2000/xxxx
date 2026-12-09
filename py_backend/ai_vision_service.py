@@ -960,8 +960,8 @@ def _build_gallery_dl_dump_args(
     if 0 < abort_after <= 100000:
         args.extend(["-A", str(abort_after)])
 
-    effective_cap = max(1, int(max_images) + max(0, int(range_buffer)))
-    args.extend(["--range", f"1-{effective_cap}"])
+    pool_cap = min(2000, max(int(max_images) * 8, int(max_images) + 120) + max(0, int(range_buffer)))
+    args.extend(["--range", f"1-{max(1, pool_cap)}"])
 
     sleep_req = config.safe_simple_token(payload.get("sleep_request"), r"^[0-9]+(?:\.[0-9]+)?(?:-[0-9]+(?:\.[0-9]+)?)?$")
     if sleep_req:
@@ -1068,7 +1068,9 @@ def start_x_ai_filtered_task(
     base_root: Path = preset_ctx["base_root"]
 
     batch_size = int(ai_cfg["ai_filter_batch_size"])
-    filter_prompt = str(ai_cfg["ai_filter_prompt"])
+    filter_prompt = str(ai_cfg["ai_filter_prompt"]).strip()
+    if not filter_prompt:
+        raise HTTPException(status_code=400, detail="请先填写 AI 识图筛选提示词")
     error_policy = str(ai_cfg["ai_filter_error_policy"])
     skip_rejected = bool(ai_cfg["ai_filter_skip_rejected"])
     skip_passed = bool(ai_cfg["ai_filter_skip_passed"])
@@ -1303,7 +1305,8 @@ def start_x_ai_filtered_task(
                         "meta": meta,
                     }
                 )
-                if len(candidates) >= max_images:
+                cand_cap = min(1500, max(int(max_images) * 8, int(max_images) + 80))
+                if len(candidates) >= cand_cap:
                     break
 
             state["total_candidates"] = len(raw_items)
@@ -1321,7 +1324,7 @@ def start_x_ai_filtered_task(
                 extra_stats.append(f"预设去重跳过 {dedup_skipped} 条")
             suffix_note = f"（{'，'.join(extra_stats)}）" if extra_stats else "（已自动过滤视频/GIF 及所选预设历史记录）"
             task_manager.append_log(
-                f"[AI 视觉筛选] 本次收集到新增待识图 {len(candidates)} 张（分 {total_batches} 批）{suffix_note}。",
+                f"[AI 视觉筛选] 候选 {len(candidates)} 张（目标新增下载 {max_images} 张，分 {total_batches} 批）{suffix_note}。",
                 "info",
             )
 
@@ -1398,16 +1401,17 @@ def start_x_ai_filtered_task(
 
             state["phase"] = "filtering"
             task_manager.set_ai_filter(state)
+            downloaded_count = 0
 
             for b_idx in range(total_batches):
-                if stop_ev and stop_ev.is_set():
+                if (stop_ev and stop_ev.is_set()) or downloaded_count >= max_images:
                     break
                 start = b_idx * batch_size
                 batch = candidates[start : start + batch_size]
                 state["batch_index"] = b_idx + 1
                 task_manager.set_ai_filter(state)
                 task_manager.append_log(
-                    f"[AI 第 {b_idx + 1}/{total_batches} 批] 正在并发拉取缩略图并识别 {len(batch)} 张图片...",
+                    f"[AI 第 {b_idx + 1}/{total_batches} 批] 正在并发拉取缩略图并识别 {len(batch)} 张图片（已新增下载 {downloaded_count}/{max_images}）...",
                     "info",
                 )
 
@@ -1416,7 +1420,7 @@ def start_x_ai_filtered_task(
                     break
 
                 for item_res in results:
-                    if stop_ev and stop_ev.is_set():
+                    if (stop_ev and stop_ev.is_set()) or downloaded_count >= max_images:
                         break
                     cand = item_res["cand"]
                     st = item_res["status"]
@@ -1483,8 +1487,9 @@ def start_x_ai_filtered_task(
                         reason_text = f"识别异常: {err_msg[:36]}"
                         if error_policy == "download":
                             should_download = True
+                            src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
                             task_manager.append_log(
-                                f"[AI 异常兜底下载] {cand['filename']} ({err_msg})",
+                                f"[AI 异常兜底下载] {cand['filename']} ({err_msg}){src_suffix}",
                                 "warn",
                                 "errors",
                             )
@@ -1505,8 +1510,9 @@ def start_x_ai_filtered_task(
                                     "orig_url": cand["orig_url"],
                                 }
                             )
+                            src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
                             task_manager.append_log(
-                                f"[错误] [AI 异常跳过] {cand['filename']} | {err_msg}",
+                                f"[错误] [AI 异常跳过] {cand['filename']} | {err_msg}{src_suffix}",
                                 "error",
                                 "errors",
                             )
@@ -1514,6 +1520,8 @@ def start_x_ai_filtered_task(
                             continue
 
                     if should_download:
+                        if downloaded_count >= max_images:
+                            break
                         try:
                             hd_bytes, real_ext, used_orig_url = await asyncio.to_thread(
                                 _download_orig_image_bytes_sync,
@@ -1536,7 +1544,9 @@ def start_x_ai_filtered_task(
                                 include_twitter_subdir=False,
                             )
                             if target_path.exists() and not no_skip and skip_by_name:
-                                task_manager.append_log(f"# [预设目录已存在跳过] {preset_folder_name}/{target_path.name}", "skip", "skipped")
+                                state["skipped"] += 1
+                                src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
+                                task_manager.append_log(f"# [预设目录已存在跳过] {preset_folder_name}/{target_path.name}{src_suffix}", "skip", "skipped")
                             else:
                                 await asyncio.to_thread(_write_atomic_bytes, target_path, hd_bytes)
                                 await asyncio.to_thread(_apply_meta_mtime, target_path, cand["meta"], sync_mtime)
@@ -1567,7 +1577,8 @@ def start_x_ai_filtered_task(
                                 )
 
                                 if verdict_clean:
-                                    state["matched"] += 1
+                                    downloaded_count += 1
+                                    state["matched"] = downloaded_count
                                     upsert_ai_filter_record(
                                         verdict="passed",
                                         x_pair_key=cand["pair_key"],
@@ -1599,14 +1610,16 @@ def start_x_ai_filtered_task(
                                             "orig_url": used_orig_url,
                                         }
                                     )
+                                    src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
                                     task_manager.append_log(
-                                        f"[AI 命中] {rel} | {reason_text}",
+                                        f"[AI 命中] {rel} | {reason_text}{src_suffix}",
                                         "success",
                                         "downloaded",
                                     )
                                 else:
+                                    src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
                                     task_manager.append_log(
-                                        f"[AI 兜底已保存] {rel}",
+                                        f"[AI 兜底已保存] {rel}{src_suffix}",
                                         "success",
                                         "downloaded",
                                     )
@@ -1622,7 +1635,7 @@ def start_x_ai_filtered_task(
             state["phase"] = "done"
             task_manager.set_ai_filter(state)
             task_manager.append_log(
-                f"[AI 视觉筛选完成] 预设「{active_preset_name}」已识别 {state['processed']}/{state['queued_images']} 张｜命中下载 {state['matched']} 张（保存至 {preset_folder_name}/）｜AI 跳过 {state['skipped']} 张｜异常 {state['errors']} 条。",
+                f"[AI 视觉筛选完成] 预设「{active_preset_name}」已识别 {state['processed']} 张｜新增下载 {downloaded_count}/{max_images} 张（保存至 {preset_folder_name}/）｜AI 跳过 {state['skipped']} 张｜异常 {state['errors']} 条。",
                 "info",
             )
         finally:

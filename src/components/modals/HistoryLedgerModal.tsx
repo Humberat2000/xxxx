@@ -1,13 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Database, Download, ExternalLink, FileText, RefreshCw, Search, Trash2, X } from 'lucide-react';
-import { consoleApi, formatApiError } from '../../api/client';
+import { createPortal } from 'react-dom';
+import {
+  Database,
+  Download,
+  ExternalLink,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+  ZoomIn,
+} from 'lucide-react';
+import { consoleApi, formatApiError, getMediaThumbnailUrl } from '../../api/client';
 import type {
   AiFilterCounts,
   AiFilterPromptPreset,
   AiFilterRecord,
   HistoryEntry,
 } from '../../types/console';
-import { openExternalSafe, resolveRecordJumpUrl } from '../../utils/xQuery';
+import { extractTweetIdFromText, openExternalSafe, resolveRecordJumpUrl } from '../../utils/xQuery';
 import { SelectField } from '../SelectField';
 
 export type HistoryLedgerTab = 'history' | 'rejected' | 'passed';
@@ -25,7 +38,85 @@ interface HistoryLedgerModalProps {
   folderMode?: 'flat' | 'author';
   useArchive?: boolean;
   windowsFilenames?: boolean;
+  onOpenUrl?: (url: string) => void;
 }
+
+interface PreviewTarget {
+  src: string;
+  title: string;
+  subtitle?: string;
+  jumpUrl?: string;
+}
+
+const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|mkv|avi|ts|flv|wmv|m3u8|mpd|gifv|3gp|ogv)$/i;
+
+const LedgerThumbnail: React.FC<{
+  src: string;
+  alt: string;
+  isVideo?: boolean;
+  onClick?: () => void;
+}> = ({ src, alt, isVideo = false, onClick }) => {
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(src ? 'loading' : 'error');
+
+  useEffect(() => {
+    setStatus(src ? 'loading' : 'error');
+  }, [src]);
+
+  if (isVideo) {
+    return (
+      <div
+        title="视频"
+        className="w-12 h-12 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center shrink-0 text-zinc-400 dark:text-zinc-500"
+      >
+        <Film className="w-4 h-4" />
+      </div>
+    );
+  }
+
+  if (!src || status === 'error') {
+    return (
+      <div
+        title="无缩略图"
+        className="w-12 h-12 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center shrink-0 text-zinc-400 dark:text-zinc-500"
+      >
+        <ImageIcon className="w-4 h-4" />
+      </div>
+    );
+  }
+
+  const interactive = status === 'loaded' && Boolean(onClick);
+  return (
+    <button
+      type="button"
+      disabled={!interactive}
+      onClick={interactive ? onClick : undefined}
+      title={interactive ? '预览大图' : alt}
+      className={`group relative w-12 h-12 rounded-lg overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 shrink-0 ${
+        interactive ? 'cursor-zoom-in hover:border-zinc-400 dark:hover:border-zinc-600' : 'cursor-default'
+      }`}
+    >
+      {status === 'loading' && (
+        <div className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
+      )}
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onLoad={() => setStatus('loaded')}
+        onError={() => setStatus('error')}
+        className={`w-full h-full object-cover transition-opacity duration-200 ${
+          status === 'loaded' ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+      {interactive && (
+        <span className="pointer-events-none absolute inset-0 bg-zinc-950/0 group-hover:bg-zinc-950/35 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all">
+          <ZoomIn className="w-4 h-4 text-white drop-shadow" />
+        </span>
+      )}
+    </button>
+  );
+};
 
 export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   open,
@@ -40,7 +131,9 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   folderMode = 'author',
   useArchive = true,
   windowsFilenames = true,
+  onOpenUrl,
 }) => {
+  const openTargetUrl = onOpenUrl || openExternalSafe;
   const [activeTab, setActiveTab] = useState<HistoryLedgerTab>(initialTab);
   const [selectedPresetFilter, setSelectedPresetFilter] = useState<string>(initialPresetId || 'all');
   const [search, setSearch] = useState('');
@@ -53,12 +146,21 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   const [error, setError] = useState('');
   const [statusNotice, setStatusNotice] = useState('');
   const [armedClearAll, setArmedClearAll] = useState(false);
+  const [previewItem, setPreviewItem] = useState<PreviewTarget | null>(null);
 
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
   const onAiCountsChangedRef = useRef(onAiCountsChanged);
   onAiCountsChangedRef.current = onAiCountsChanged;
   const loadSeqRef = useRef(0);
+
+  const presetFolderMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of presets) {
+      if (p.id && p.folderName) m.set(p.id, p.folderName);
+    }
+    return m;
+  }, [presets]);
 
   const loadHistory = useCallback(async (q: string) => {
     const seq = ++loadSeqRef.current;
@@ -99,7 +201,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         }
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
-        setError(formatApiError(err, '读取 AI 识图记录失败'));
+        setError(formatApiError(err, '读取 AI 记录失败'));
       } finally {
         if (seq === loadSeqRef.current) {
           setLoading(false);
@@ -121,13 +223,17 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPreviewItem(null);
+      return;
+    }
     const nextPreset = initialPresetId || 'all';
     setActiveTab(initialTab);
     setSelectedPresetFilter(nextPreset);
     setSearch('');
     setArmedClearAll(false);
     setStatusNotice('');
+    setPreviewItem(null);
     void reloadCurrentTab(initialTab, '', nextPreset);
     if (initialTab === 'history') {
       void consoleApi
@@ -141,6 +247,22 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         .catch(() => {});
     }
   }, [open, initialTab, initialPresetId, reloadCurrentTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (previewItem) {
+          setPreviewItem(null);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, previewItem, onClose]);
 
   const presetFilterOptions = useMemo(() => {
     const byPreset = aiCounts.byPreset || {};
@@ -203,7 +325,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         await loadAiRecords(activeTab, search, selectedPresetFilter);
       }
     } catch (err) {
-      setError(formatApiError(err, '移除 AI 筛选记录失败'));
+      setError(formatApiError(err, '移除记录失败'));
     }
   };
 
@@ -241,19 +363,19 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
       }
       const savedTotal = res.savedCount ?? res.downloaded ?? (res.saved?.length || 0);
       if (savedTotal > 0) {
-        const msg = `已补下载原图：${record.filename || record.x_pair_key}`;
+        const msg = `已补下载：${record.filename || record.x_pair_key}`;
         setStatusNotice(msg);
         onAiRescued?.(msg);
       } else {
         const errDetail =
           (Array.isArray(res.failed) ? res.failed[0]?.error : undefined) ||
           res.details?.[0]?.error ||
-          '下载失败或链接不可用';
+          '下载失败';
         setError(`补下载失败：${errDetail}`);
       }
       await loadAiRecords('rejected', search, selectedPresetFilter);
     } catch (err) {
-      setError(formatApiError(err, '补下载原图失败'));
+      setError(formatApiError(err, '补下载失败'));
     } finally {
       setRescuingId(null);
     }
@@ -323,11 +445,12 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               <span className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center">
                 <Database className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
               </span>
-              <span>去重与 AI 识图台账管理</span>
+              <span>台账管理</span>
             </h3>
             <button
               type="button"
               onClick={onClose}
+              aria-label="关闭"
               className="ui-btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
@@ -380,8 +503,8 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                 }}
                 placeholder={
                   activeTab === 'history'
-                    ? '筛选文件名、推文/消息 ID 或链接...'
-                    : '筛选文件名、作者、推文 ID、预设名或理由...'
+                    ? '筛选文件名、ID 或链接'
+                    : '筛选文件名、作者、ID 或原因'
                 }
                 className="w-full h-9 pl-8 pr-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
               />
@@ -390,7 +513,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
             {activeTab !== 'history' && (
               <SelectField
                 id="select-ledger-preset-filter"
-                ariaLabel="按预设筛选 AI 记录"
+                ariaLabel="按预设筛选"
                 value={selectedPresetFilter}
                 options={presetFilterOptions}
                 onChange={(val) => {
@@ -421,7 +544,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                 className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
                 <FileText className="w-3.5 h-3.5" />
-                <span>打开文本文件</span>
+                <span>打开文本</span>
               </button>
             )}
             <button
@@ -438,14 +561,12 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               <Trash2 className="w-3.5 h-3.5" />
               <span>
                 {armedClearAll
-                  ? '再次点击确认清空'
+                  ? '确认清空'
                   : activeTab === 'history'
-                    ? '清空全部记录'
+                    ? '全部清空'
                     : selectedPresetFilter !== 'all'
-                      ? '清空当前预设记录'
-                      : activeTab === 'rejected'
-                        ? '清空淘汰记录'
-                        : '清空通过记录'}
+                      ? '清空预设'
+                      : '清空'}
               </span>
             </button>
           </div>
@@ -465,10 +586,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/80 text-xs">
           {activeTab === 'history' ? (
             loading && entries.length === 0 ? (
-              <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">正在加载去重台账...</div>
+              <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">加载中...</div>
             ) : entries.length === 0 ? (
               <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">
-                {search ? '没有匹配的去重记录。' : '当前暂无任何去重记录。'}
+                {search ? '无匹配记录' : '暂无记录'}
               </div>
             ) : (
               entries.map((entry, idx) => {
@@ -477,49 +598,78 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                   platformId: entry.platformId,
                   filename: entry.filename,
                 });
+                const isVideo = VIDEO_EXT_RE.test(entry.filename || '');
+                const tweetId =
+                  extractTweetIdFromText(entry.platformId) ||
+                  extractTweetIdFromText(entry.url) ||
+                  extractTweetIdFromText(entry.filename);
+                const thumbSrc = isVideo
+                  ? ''
+                  : getMediaThumbnailUrl({
+                      dir: outputDir,
+                      filename: entry.filename,
+                      platformId: entry.platformId,
+                      xTweetId: tweetId,
+                    });
+                const displayTitle = entry.filename || entry.platformId;
                 return (
                   <div
                     key={`${entry.id ?? entry.lineIndex}-${idx}`}
                     className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 transition-colors"
                   >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono font-medium text-zinc-800 dark:text-zinc-100 truncate">
-                          {entry.filename || entry.platformId}
-                        </span>
-                        {entry.platformId && (
-                          <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
-                            · {entry.platformId}
+                    <div className="min-w-0 flex-1 flex items-center gap-3">
+                      <LedgerThumbnail
+                        src={thumbSrc}
+                        alt={displayTitle}
+                        isVideo={isVideo}
+                        onClick={() =>
+                          setPreviewItem({
+                            src: thumbSrc,
+                            title: displayTitle,
+                            subtitle: [entry.platformId, entry.timestamp].filter(Boolean).join(' · '),
+                            jumpUrl,
+                          })
+                        }
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono font-medium text-zinc-800 dark:text-zinc-100 truncate">
+                            {displayTitle}
                           </span>
-                        )}
-                        {entry.timestamp && (
-                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
-                            · {entry.timestamp}
-                          </span>
+                          {entry.platformId && (
+                            <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
+                              · {entry.platformId}
+                            </span>
+                          )}
+                          {entry.timestamp && (
+                            <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
+                              · {entry.timestamp}
+                            </span>
+                          )}
+                        </div>
+                        {jumpUrl && (
+                          <button
+                            type="button"
+                            onClick={() => openTargetUrl(jumpUrl)}
+                            title={jumpUrl}
+                            className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline truncate block max-w-full text-left cursor-pointer"
+                          >
+                            {jumpUrl}
+                          </button>
                         )}
                       </div>
-                      {jumpUrl && (
-                        <button
-                          type="button"
-                          onClick={() => openExternalSafe(jumpUrl)}
-                          title={`跳转到源地址：${jumpUrl}`}
-                          className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline truncate block max-w-full text-left cursor-pointer"
-                        >
-                          {jumpUrl}
-                        </button>
-                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       {jumpUrl && (
                         <button
                           type="button"
-                          onClick={() => openExternalSafe(jumpUrl)}
-                          title={`打开源地址：${jumpUrl}`}
-                          className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                          onClick={() => openTargetUrl(jumpUrl)}
+                          title={`源地址：${jumpUrl}`}
+                          aria-label="源地址"
+                          className="ui-btn-tactile inline-flex items-center justify-center w-7 h-7 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors shrink-0"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                          <span>源地址</span>
                         </button>
                       )}
                       <button
@@ -535,14 +685,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               })
             )
           ) : loading && aiRecords.length === 0 ? (
-            <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">正在加载 AI 识图记录...</div>
+            <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">加载中...</div>
           ) : aiRecords.length === 0 ? (
             <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">
-              {search
-                ? '没有匹配的 AI 识图记录。'
-                : activeTab === 'rejected'
-                  ? '暂无 AI 淘汰记录。'
-                  : '暂无 AI 通过记录。'}
+              {search ? '无匹配记录' : '暂无记录'}
             </div>
           ) : (
             aiRecords.map((rec) => {
@@ -552,47 +698,88 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                 filename: rec.filename,
                 author: rec.author,
               });
+              const isVideo =
+                VIDEO_EXT_RE.test(rec.filename || '') ||
+                VIDEO_EXT_RE.test(rec.orig_url || '') ||
+                VIDEO_EXT_RE.test(rec.media_url || '') ||
+                (rec.media_url || '').toLowerCase().includes('video.twimg.com');
+              const presetFolder = rec.preset_id ? presetFolderMap.get(rec.preset_id) || '' : '';
+              const thumbSrc = isVideo
+                ? ''
+                : getMediaThumbnailUrl({
+                    dir: outputDir,
+                    filename: rec.filename,
+                    author: rec.author,
+                    presetFolder,
+                    xPairKey: rec.x_pair_key,
+                    xTweetId: rec.x_tweet_id,
+                    thumbUrl: rec.thumb_url,
+                    origUrl: rec.orig_url,
+                    mediaUrl: rec.media_url,
+                  });
+              const displayTitle = rec.filename || rec.x_pair_key;
               return (
                 <div
                   key={rec.id}
                   className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 transition-colors"
                 >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-                      <span className="font-mono font-medium text-zinc-800 dark:text-zinc-100 truncate">
-                        {rec.filename || rec.x_pair_key}
-                      </span>
-                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
-                        · 预设「{rec.preset_name || '历史默认预设'}」
-                      </span>
-                      {rec.author && (
+                  <div className="min-w-0 flex-1 flex items-center gap-3">
+                    <LedgerThumbnail
+                      src={thumbSrc}
+                      alt={displayTitle}
+                      isVideo={isVideo}
+                      onClick={() =>
+                        setPreviewItem({
+                          src: thumbSrc,
+                          title: displayTitle,
+                          subtitle: [
+                            rec.preset_name || '默认预设',
+                            rec.author ? `@${rec.author}` : '',
+                            rec.reason || '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · '),
+                          jumpUrl,
+                        })
+                      }
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                        <span className="font-mono font-medium text-zinc-800 dark:text-zinc-100 truncate">
+                          {displayTitle}
+                        </span>
                         <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
-                          @{rec.author}
+                          · {rec.preset_name || '默认预设'}
                         </span>
-                      )}
-                      {rec.model && (
-                        <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
-                          · {rec.model}
-                        </span>
-                      )}
-                      {rec.created_at && (
-                        <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
-                          · {rec.created_at}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
-                      <span className="truncate max-w-xl">AI 原因：{rec.reason || '—'}</span>
-                      {jumpUrl && (
-                        <button
-                          type="button"
-                          onClick={() => openExternalSafe(jumpUrl)}
-                          title={`跳转到源地址：${jumpUrl}`}
-                          className="font-mono text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline truncate max-w-xs cursor-pointer"
-                        >
-                          · {jumpUrl}
-                        </button>
-                      )}
+                        {rec.author && (
+                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                            @{rec.author}
+                          </span>
+                        )}
+                        {rec.model && (
+                          <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
+                            · {rec.model}
+                          </span>
+                        )}
+                        {rec.created_at && (
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
+                            · {rec.created_at}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
+                        <span className="truncate max-w-xl">原因：{rec.reason || '—'}</span>
+                        {jumpUrl && (
+                          <button
+                            type="button"
+                            onClick={() => openTargetUrl(jumpUrl)}
+                            title={jumpUrl}
+                            className="font-mono text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline truncate max-w-xs cursor-pointer"
+                          >
+                            · {jumpUrl}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -600,12 +787,12 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                     {jumpUrl && (
                       <button
                         type="button"
-                        onClick={() => openExternalSafe(jumpUrl)}
-                        title={`打开原推文 (${jumpUrl})`}
-                        className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                        onClick={() => openTargetUrl(jumpUrl)}
+                        title={`源地址：${jumpUrl}`}
+                        aria-label="源地址"
+                        className="ui-btn-tactile inline-flex items-center justify-center w-7 h-7 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors shrink-0"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
-                        <span>源地址</span>
                       </button>
                     )}
                     {activeTab === 'rejected' && (
@@ -616,7 +803,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                         className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 disabled:opacity-50 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-xs"
                       >
                         <Download className="w-3 h-3" />
-                        <span>{rescuingId === rec.id ? '下载中...' : '补下原图'}</span>
+                        <span>{rescuingId === rec.id ? '下载中...' : '补下载'}</span>
                       </button>
                     )}
                     <button
@@ -633,6 +820,57 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
           )}
         </div>
       </div>
+
+      {previewItem &&
+        createPortal(
+          <div
+            id="ledger-image-lightbox"
+            className="fixed inset-0 z-[70] flex items-center justify-center p-4 sm:p-8 bg-zinc-950/85 backdrop-blur-sm"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setPreviewItem(null);
+            }}
+          >
+            <div className="relative max-w-[92vw] max-h-[90vh] flex flex-col items-center gap-3">
+              <div className="flex items-center justify-between gap-4 w-full max-w-2xl text-xs text-zinc-200">
+                <div className="min-w-0 flex-1">
+                  <div className="font-mono font-medium truncate">{previewItem.title}</div>
+                  {previewItem.subtitle && (
+                    <div className="text-[11px] text-zinc-400 truncate mt-0.5">{previewItem.subtitle}</div>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {previewItem.jumpUrl && (
+                    <button
+                      type="button"
+                      onClick={() => openTargetUrl(previewItem.jumpUrl!)}
+                      title={`源地址：${previewItem.jumpUrl}`}
+                      aria-label="源地址"
+                      className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-700 text-zinc-200 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPreviewItem(null)}
+                    aria-label="关闭预览"
+                    className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-700 text-zinc-200 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <img
+                src={previewItem.src}
+                alt={previewItem.title}
+                referrerPolicy="no-referrer"
+                className="max-w-[90vw] max-h-[80vh] rounded-xl object-contain shadow-2xl border border-zinc-800 bg-zinc-950"
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };
+

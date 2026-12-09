@@ -231,6 +231,110 @@ def ensure_ai_filter_preset_folder(
     }
 
 
+_IMAGE_THUMB_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".jfif", ".bmp", ".heic"}
+_THUMB_INDEX_CACHE: Dict[str, Tuple[float, Dict[str, Dict[str, Path]]]] = {}
+
+
+def _get_cached_image_index(root: Path) -> Dict[str, Dict[str, Path]]:
+    import time
+
+    key = str(root)
+    now = time.monotonic()
+    cached = _THUMB_INDEX_CACHE.get(key)
+    if cached and (now - cached[0]) < 10.0:
+        return cached[1]
+    by_name: Dict[str, Path] = {}
+    by_stem: Dict[str, Path] = {}
+    by_pair: Dict[str, Path] = {}
+    by_tid: Dict[str, Path] = {}
+    if root.exists():
+        try:
+            for p in root.rglob("*"):
+                if not p.is_file() or p.is_symlink():
+                    continue
+                if p.suffix.lower() not in _IMAGE_THUMB_EXTS:
+                    continue
+                nl = p.name.lower()
+                if nl not in by_name:
+                    by_name[nl] = p
+                sl = p.stem.lower()
+                if sl and sl not in by_stem:
+                    by_stem[sl] = p
+                pair, tid = extract_x_pair_or_id(p.name, "")
+                if pair and pair not in by_pair:
+                    by_pair[pair] = p
+                elif tid and tid not in by_tid:
+                    by_tid[tid] = p
+        except Exception:
+            pass
+    idx = {"by_name": by_name, "by_stem": by_stem, "by_pair": by_pair, "by_tid": by_tid}
+    _THUMB_INDEX_CACHE[key] = (now, idx)
+    return idx
+
+
+def find_local_thumbnail_file(
+    custom_dir: str = "",
+    filename: str = "",
+    author: str = "",
+    preset_folder: str = "",
+    x_pair_key: str = "",
+    x_tweet_id: str = "",
+) -> Path | None:
+    try:
+        root = resolve_downloads_browse_root(custom_dir)
+    except Exception:
+        return None
+    if not root.exists():
+        return None
+
+    clean_fname = Path(str(filename or "").strip()).name if str(filename or "").strip() else ""
+    clean_author = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(author or "").strip()).strip()
+    clean_preset = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(preset_folder or "").strip()).strip()
+
+    if clean_fname:
+        rel_candidates: List[Path] = [root / clean_fname]
+        if clean_author:
+            rel_candidates.append(root / "twitter" / clean_author / clean_fname)
+            rel_candidates.append(root / clean_author / clean_fname)
+        if clean_preset:
+            rel_candidates.append(root / clean_preset / clean_fname)
+            if clean_author:
+                rel_candidates.append(root / clean_preset / clean_author / clean_fname)
+        for cand in rel_candidates:
+            try:
+                resolved = cand.resolve()
+                resolved.relative_to(root)
+                if resolved.is_file() and not resolved.is_symlink() and resolved.suffix.lower() in _IMAGE_THUMB_EXTS:
+                    return resolved
+            except Exception:
+                continue
+
+    idx = _get_cached_image_index(root)
+    if clean_fname:
+        hit = idx["by_name"].get(clean_fname.lower())
+        if hit and hit.is_file():
+            return hit
+        stem = strip_ext_lower(clean_fname)
+        if stem:
+            hit = idx["by_stem"].get(stem)
+            if hit and hit.is_file():
+                return hit
+
+    pk = str(x_pair_key or "").strip()
+    if pk:
+        hit = idx["by_pair"].get(pk)
+        if hit and hit.is_file():
+            return hit
+
+    tid = str(x_tweet_id or "").strip()
+    if tid:
+        hit = idx["by_pair"].get(f"{tid}_1") or idx["by_tid"].get(tid)
+        if hit and hit.is_file():
+            return hit
+
+    return None
+
+
 async def pick_folder_native() -> Dict[str, Any]:
     if sys.platform != "win32":
         return {
@@ -265,3 +369,4 @@ async def pick_folder_native() -> Dict[str, Any]:
         return {"ok": True, "cancelled": False, "path": picked}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+

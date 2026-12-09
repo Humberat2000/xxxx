@@ -23,6 +23,7 @@ interface DownloadsModalProps {
   open: boolean;
   outputDir: string;
   onClose: () => void;
+  onOpenUrl?: (url: string) => void;
 }
 
 type KindFilter = 'all' | 'image' | 'video' | 'text' | 'json' | 'other';
@@ -44,7 +45,8 @@ function getAllFolderAncestors(relPath: string): string[] {
   return out;
 }
 
-export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir, onClose }) => {
+export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir, onClose, onOpenUrl }) => {
+  const openTargetUrl = onOpenUrl || openExternalSafe;
   const [files, setFiles] = useState<DownloadedFileItem[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
   const [resolvedDir, setResolvedDir] = useState('');
@@ -355,14 +357,14 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
     { value: 'video', label: '视频' },
     { value: 'text', label: '文本' },
     { value: 'json', label: 'JSON' },
-    { value: 'other', label: '其他文件' },
+    { value: 'other', label: '其他' },
   ];
 
   const sortOptions = [
-    { value: 'mtime_desc', label: '最新下载优先' },
-    { value: 'mtime_asc', label: '最早下载优先' },
-    { value: 'size_desc', label: '文件由大到小' },
-    { value: 'name_asc', label: '文件名 A-Z' },
+    { value: 'mtime_desc', label: '最新优先' },
+    { value: 'mtime_asc', label: '最早优先' },
+    { value: 'size_desc', label: '体积降序' },
+    { value: 'name_asc', label: '名称 A-Z' },
   ];
 
   return (
@@ -381,7 +383,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
             </span>
             <div className="min-w-0">
               <h3 className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 tabular-nums">
-                已下载媒体浏览器 ({visibleFiles.length}
+                已下载文件 ({visibleFiles.length}
                 {visibleFiles.length !== files.length ? ` / ${files.length}` : ''})
               </h3>
               <p className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 truncate mt-0.5">
@@ -751,7 +753,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                       <ChevronRight className="w-4 h-4" />
                     </button>
                     <span className="hidden sm:inline text-[11px] text-zinc-400 dark:text-zinc-500 pl-1">
-                      支持 ↑ ↓ ← → 方向键切换
+                      方向键切换
                     </span>
                   </div>
 
@@ -761,12 +763,13 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                         id="btn-open-download-tweet"
                         type="button"
                         onClick={() =>
-                          openExternalSafe(`https://x.com/i/web/status/${currentTweetId}`)
+                          openTargetUrl(`https://x.com/i/web/status/${currentTweetId}`)
                         }
-                        className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                        title="源地址"
+                        aria-label="源地址"
+                        className="ui-btn-tactile inline-flex items-center justify-center w-8 h-8 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors shrink-0"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
-                        <span>打开原推文</span>
                       </button>
                     )}
                     <button
@@ -775,7 +778,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                       className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
-                      <span>在文件夹定位</span>
+                      <span>定位</span>
                     </button>
                     <button
                       type="button"
@@ -788,7 +791,7 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>
-                        {armedDeletePath === currentFile.relPath ? '再次点击确认删除' : '删除文件'}
+                        {armedDeletePath === currentFile.relPath ? '确认删除' : '删除'}
                       </span>
                     </button>
                   </div>
