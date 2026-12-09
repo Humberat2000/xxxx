@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDown,
@@ -10,6 +10,8 @@ import {
   ExternalLink,
   Eye,
   FlaskConical,
+  FolderOpen,
+  History,
   Image as ImageIcon,
   ListOrdered,
   ListPlus,
@@ -66,6 +68,12 @@ interface ExecutionMonitorStepProps {
   onLoadTaskLogs: (taskId: number) => Promise<TaskLogDbRow[]>;
   onRescueAiItems?: (items: AiFilterLiveItem[]) => Promise<void> | void;
   rescuingKeys?: Record<string, boolean>;
+  onOpenDownloads?: () => void;
+  onOpenAiHistory?: (tab: 'rejected' | 'passed', presetId?: string) => void;
+  onOpenOutputFolder?: () => void;
+  onOpenLedger?: () => void;
+  targetSummary?: string;
+  aiFilterSummary?: string;
 }
 
 const LOG_LEVEL_CLASS: Record<string, string> = {
@@ -106,7 +114,7 @@ function resolveLogLineDisplay(
   const raw = entry.text || '';
   const isCmdOrSummary =
     entry.level === 'cmd' ||
-    /^\s*(?:执行命令[:：]|\[AI 视觉筛选\]|\[AI 视觉筛选完成\]|\[AI 第 \d+\/\d+ 批\]|正在解析目标[:：]|gallery-dl\b)/i.test(
+    /^\s*(?:执行命令[:：]|\[(?:AI 视觉筛选|AI 视觉筛选完成|AI 筛选|AI 完成|沙箱演练)\]|\[AI (?:第 \d+\/\d+ 批|批次 \d+\/\d+)\]|(?:正在解析目标|目标)[:：]|(?:提取配置|已载入去重)[:：]|预设「.+」去重[:：]|gallery-dl\b)/i.test(
       raw,
     );
 
@@ -117,6 +125,7 @@ function resolveLogLineDisplay(
   let linkUrl = findTweetOrTgUrl(raw);
   const displayText = raw
     .replace(/\s*\|\s*https?:\/\/(?:x\.com|twitter\.com|t\.me|telegram\.me)\/[^\s"'<>]+\s*$/i, '')
+    .replace(/\s*\(来源:\s*https?:\/\/(?:x\.com|twitter\.com|t\.me|telegram\.me)\/[^\s"'<>)]+\)\s*$/i, '')
     .trimEnd();
 
   if (
@@ -139,9 +148,19 @@ function resolveLogLineDisplay(
 
 const HoverThumbPreviewImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(src ? 'loading' : 'error');
+  const imgRef = useRef<HTMLImageElement>(null);
 
-  useEffect(() => {
-    setStatus(src ? 'loading' : 'error');
+  useLayoutEffect(() => {
+    if (!src) {
+      setStatus('error');
+      return;
+    }
+    const el = imgRef.current;
+    if (el && el.complete) {
+      setStatus(el.naturalWidth > 0 ? 'loaded' : 'error');
+    } else {
+      setStatus('loading');
+    }
   }, [src]);
 
   if (!src || status === 'error') {
@@ -159,6 +178,7 @@ const HoverThumbPreviewImage: React.FC<{ src: string; alt: string }> = ({ src, a
         <div className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
       )}
       <img
+        ref={imgRef}
         src={src}
         alt={alt}
         referrerPolicy="no-referrer"
@@ -201,6 +221,12 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
   onLoadTaskLogs,
   onRescueAiItems,
   rescuingKeys = {},
+  onOpenDownloads,
+  onOpenAiHistory,
+  onOpenOutputFolder,
+  onOpenLedger,
+  targetSummary = '',
+  aiFilterSummary = '',
 }) => {
   const logContainerRef = useRef<HTMLDivElement>(null);
   const verdictListRef = useRef<HTMLDivElement>(null);
@@ -271,7 +297,22 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
       className="w-full md:w-[300px] lg:w-[340px] xl:w-[400px] 2xl:w-[456px] shrink-0 border-t md:border-t-0 md:border-l border-zinc-200/85 dark:border-zinc-800/90 bg-white dark:bg-[#111113] flex flex-col min-h-0 transition-colors"
     >
       {/* Pinned Top Execution Actions */}
-      <div className="px-3.5 lg:px-4 py-2.5 lg:py-3 border-b border-zinc-100 dark:border-zinc-800/80 shrink-0">
+      <div className="px-3.5 lg:px-4 py-2.5 lg:py-3 border-b border-zinc-100 dark:border-zinc-800/80 space-y-2 shrink-0">
+        {targetSummary && (
+          <div
+            id="monitor-target-summary"
+            className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400"
+          >
+            <span className="truncate min-w-0" title={targetSummary}>
+              目标：<strong className="font-medium text-zinc-800 dark:text-zinc-200">{targetSummary}</strong>
+            </span>
+            {activePlatform === 'x' && aiFilterSummary && (
+              <span className="shrink-0 font-medium text-zinc-600 dark:text-zinc-300">
+                {aiFilterSummary}
+              </span>
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <button
             id="btn-primary-action"
@@ -372,6 +413,98 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
         </div>
       </div>
 
+      {/* Post-Task Handoff Strip */}
+      {!isRunning &&
+        (taskStatus.status === 'completed' ||
+          taskStatus.status === 'stopped' ||
+          taskStatus.status === 'error') && (
+          <div
+            id="post-task-handoff-strip"
+            className="px-3.5 lg:px-4 py-2 border-b border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/90 dark:bg-[#0B0B0E] space-y-1.5 text-[11px] shrink-0"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-medium text-zinc-800 dark:text-zinc-200">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    taskStatus.status === 'completed'
+                      ? 'bg-emerald-500'
+                      : taskStatus.status === 'stopped'
+                        ? 'bg-amber-500'
+                        : 'bg-rose-500'
+                  }`}
+                />
+                <span>
+                  {taskStatus.status === 'completed'
+                    ? taskStatus.stats.downloaded === 0 && taskStatus.stats.errors === 0 && !aiFilter
+                      ? '本次未新增文件（可能已去重或无匹配）'
+                      : '任务已完成，可继续查看结果'
+                    : taskStatus.status === 'stopped'
+                      ? '任务已停止'
+                      : `任务结束（含 ${taskStatus.stats.errors} 项异常）`}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {taskStatus.stats.downloaded > 0 && onOpenDownloads && (
+                <button
+                  type="button"
+                  onClick={onOpenDownloads}
+                  className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 cursor-pointer transition-colors"
+                >
+                  <ImageIcon className="w-3 h-3" />
+                  <span>查看已下载 ({taskStatus.stats.downloaded})</span>
+                </button>
+              )}
+
+              {onOpenOutputFolder && (
+                <button
+                  type="button"
+                  onClick={onOpenOutputFolder}
+                  className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                >
+                  <FolderOpen className="w-3 h-3" />
+                  <span>打开目录</span>
+                </button>
+              )}
+
+              {aiFilter && onOpenAiHistory && (
+                <>
+                  {aiFilter.matched > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAiHistory('passed', aiFilter.preset_id || 'all')}
+                      className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                    >
+                      <span>AI 通过 ({aiFilter.matched})</span>
+                    </button>
+                  )}
+                  {aiFilter.skipped > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAiHistory('rejected', aiFilter.preset_id || 'all')}
+                      className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100/70 cursor-pointer transition-colors"
+                    >
+                      <span>AI 淘汰 ({aiFilter.skipped})</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {taskStatus.stats.downloaded === 0 && !aiFilter && onOpenLedger && (
+                <button
+                  type="button"
+                  onClick={onOpenLedger}
+                  className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                >
+                  <Database className="w-3 h-3" />
+                  <span>查看去重台账</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
       {/* Dock Sub-Tab Switcher */}
       <div className="px-3.5 lg:px-4 h-10 border-b border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1 h-full">
@@ -403,7 +536,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
             }`}
           >
-            <Database className="w-3.5 h-3.5" />
+            <History className="w-3.5 h-3.5" />
             <span className="tabular-nums">任务 ({recentTasks.length})</span>
             {dockTab === 'history' && (
               <span className="absolute inset-x-1 bottom-0 h-0.5 bg-zinc-900 dark:bg-zinc-100 rounded-t-full" />
@@ -570,7 +703,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                                 }`}
                               >
                                 {item.rescued
-                                  ? '已补'
+                                  ? '已补下载'
                                   : item.verdict === 'match'
                                     ? '命中'
                                     : item.verdict === 'error_download'
@@ -587,8 +720,8 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => openTargetUrl(jumpUrl)}
-                                  title="源地址"
-                                  aria-label="源地址"
+                                  title="打开原帖"
+                                  aria-label="打开原帖"
                                   className="p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
                                 >
                                   <ExternalLink className="w-3 h-3" />
@@ -601,7 +734,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                                   onClick={() => void onRescueAiItems([item])}
                                   className="px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 disabled:opacity-50 cursor-pointer"
                                 >
-                                  {rescuing ? '下载中' : '补下'}
+                                  {rescuing ? '下载中' : '补下载'}
                                 </button>
                               )}
                             </div>
@@ -772,7 +905,27 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
               className="log-scroll flex-1 min-h-0 overflow-y-auto p-3 font-mono text-xs space-y-1 leading-relaxed"
             >
               {visibleLogs.length === 0 ? (
-                <div className="text-zinc-500">等待任务...</div>
+                logs.length === 0 ? (
+                  <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center px-4 py-6 space-y-1">
+                    <div className="text-xs font-medium text-zinc-300">等待发起任务</div>
+                    <div className="text-[11px] text-zinc-500">
+                      在左侧设置目标或条件后，点击上方「试跑」或「开始下载」
+                    </div>
+                  </div>
+                ) : (
+                  <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center px-4 py-6 space-y-2">
+                    <div className="text-xs text-zinc-400">
+                      当前筛选下暂无日志（共 {logs.length} 条记录）
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onChangeLogFilter('all')}
+                      className="px-2.5 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-[11px] text-zinc-200 cursor-pointer transition-colors"
+                    >
+                      查看全部日志
+                    </button>
+                  </div>
+                )
               ) : (
                 visibleLogs.map((entry, idx) => {
                   const { displayText, linkUrl } = resolveLogLineDisplay(entry, aiFilter?.recent_items);
@@ -786,8 +939,8 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                         <button
                           type="button"
                           onClick={() => openTargetUrl(linkUrl)}
-                          title="源地址"
-                          aria-label="源地址"
+                          title="打开原帖"
+                          aria-label="打开原帖"
                           className="shrink-0 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-blue-300 cursor-pointer transition-colors"
                         >
                           ↗ 打开
@@ -803,9 +956,25 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
       ) : (
         /* History Tasks Tab */
         <div key="history" className="ui-view-switch flex-1 min-h-0 overflow-y-auto ui-scroll p-3.5">
-          {recentTasks.length === 0 ? (
-            <div className="py-12 text-center text-xs text-zinc-500 dark:text-zinc-400">
-              暂无历史任务记录
+          {recentTasksLoading && recentTasks.length === 0 ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span>正在读取任务记录...</span>
+            </div>
+          ) : recentTasks.length === 0 ? (
+            <div className="py-12 flex flex-col items-center justify-center text-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 px-4">
+              <p className="font-medium text-zinc-700 dark:text-zinc-300">暂无历史任务记录</p>
+              <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                执行一次试跑或下载任务后，这里会自动记录运行结果与日志
+              </p>
+              <button
+                type="button"
+                onClick={onRefreshRecentTasks}
+                className="ui-btn-tactile mt-1 inline-flex items-center gap-1.5 h-7 px-3 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>刷新记录</span>
+              </button>
             </div>
           ) : (
             <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-[#0D0D10] divide-y divide-zinc-200/80 dark:divide-zinc-800 overflow-hidden">
@@ -904,7 +1073,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
           });
           const isMatch = item.verdict === 'match' || item.verdict === 'error_download';
           const badgeLabel = item.rescued
-            ? '已补'
+            ? '已补下载'
             : item.verdict === 'match'
               ? '命中'
               : item.verdict === 'error_download'

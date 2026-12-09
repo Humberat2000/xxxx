@@ -24,6 +24,7 @@ interface KeywordTranslatorProps {
   onRevertToken: (termIdx: number, lang: TranslateLangCode) => void;
   onToggleSynonym: (termIdx: number, lang: TranslateLangCode, synonymRaw: string) => void;
   onToggleTermEnabled: (termIdx: number) => void;
+  onRetry?: () => void;
   onClose: () => void;
 }
 
@@ -40,6 +41,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
   onRevertToken,
   onToggleSynonym,
   onToggleTermEnabled,
+  onRetry,
   onClose,
 }) => {
   const [editingCell, setEditingCell] = useState<{ termIdx: number; lang: TranslateLangCode } | null>(null);
@@ -116,7 +118,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
             onClick={onClearLangs}
             className="ui-btn-tactile h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-600 dark:text-zinc-300 transition-colors cursor-pointer"
           >
-            清空
+            清空语种
           </button>
           <button
             type="button"
@@ -139,8 +141,19 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
       </div>
 
       {translator.error && (
-        <div className="rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 break-all">
-          {translator.error}
+        <div className="rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300 break-all">
+          <span className="min-w-0 flex-1">{translator.error}</span>
+          {onRetry && hasInput && (
+            <button
+              type="button"
+              disabled={translator.loading}
+              onClick={onRetry}
+              className="ui-btn-tactile inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-300 dark:border-rose-700 bg-white dark:bg-zinc-900 text-rose-700 dark:text-rose-200 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>重试翻译</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -151,8 +164,8 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
       )}
 
       {!hasTerms && !translator.loading && !translator.error && (
-        <div className="py-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
-          暂无关键词
+        <div className="py-4 text-center space-y-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+          <p>请在上方输入框填写关键词，或点击「词库」选入标签后再试。</p>
         </div>
       )}
 

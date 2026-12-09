@@ -285,11 +285,11 @@ export class TaskManager {
         this.status = this.exitCode === 0 ? 'completed' : 'error';
       }
       if (wasStopped) {
-        this.appendLog('任务已由用户手动停止。', 'warn');
+        this.appendLog('任务已停止', 'warn');
       } else if (this.exitCode === 0) {
-        this.appendLog('任务执行完毕 (退出码 0)。', 'success');
+        this.appendLog('任务完成', 'success');
       } else {
-        this.appendLog(`任务结束，退出码: ${this.exitCode}`, 'error', 'errors');
+        this.appendLog(`任务异常结束 (${this.exitCode})`, 'error', 'errors');
       }
       this.persistFinish(this.status, this.exitCode);
     });
@@ -342,7 +342,7 @@ export class TaskManager {
         } else {
           this.exitCode = 0;
           this.status = 'completed';
-          this.appendLog('任务执行完毕 (退出码 0)。', 'success');
+          this.appendLog('任务完成', 'success');
         }
         this.persistFinish(this.status, this.exitCode);
       } catch (err) {
@@ -391,7 +391,7 @@ export class TaskManager {
         if (isLast) {
           this.exitCode = 0;
           this.status = 'completed';
-          this.appendLog('任务执行完毕 (退出码 0)。', 'success');
+          this.appendLog('任务完成', 'success');
           this.persistFinish('completed', 0);
         }
       }, step.delayMs);
@@ -401,7 +401,7 @@ export class TaskManager {
     if (steps.length === 0) {
       this.exitCode = 0;
       this.status = 'completed';
-      this.appendLog('任务执行完毕 (退出码 0)。', 'success');
+      this.appendLog('任务完成', 'success');
       this.persistFinish('completed', 0);
     }
   }
@@ -438,13 +438,13 @@ export class TaskManager {
       }
       this.runActiveCleanup();
       this.exitCode = 130;
-      this.appendLog('任务已由用户手动停止（已强制结束后台进程树）。', 'warn');
+      this.appendLog('任务已停止', 'warn');
       this.persistFinish('stopped', 130);
       return true;
     }
     this.runActiveCleanup();
     this.exitCode = 130;
-    this.appendLog('任务已由用户手动停止。', 'warn');
+    this.appendLog('任务已停止', 'warn');
     this.persistFinish('stopped', 130);
     return true;
   }

@@ -22,6 +22,7 @@ from py_backend.db import (
     delete_history_entry,
     export_all_custom_lexicon_entries,
     get_ai_filter_counts,
+    get_ai_filter_record_by_id,
     get_task_logs_db,
     init_db,
     list_ai_filter_records,
@@ -29,6 +30,7 @@ from py_backend.db import (
     list_task_runs,
     load_history_index,
     lookup_ai_record_media_urls,
+    reject_passed_ai_filter_record,
     rename_ai_filter_preset_records,
     replace_custom_lexicon_entries,
     upsert_custom_lexicon_entry,
@@ -43,13 +45,16 @@ from py_backend.ai_vision_service import (
 )
 from py_backend.files_service import (
     batch_delete_downloaded_files,
+    delete_local_media_for_ai_record,
     ensure_ai_filter_preset_folder,
     find_local_thumbnail_file,
+    invalidate_local_thumb_index_cache,
     list_downloaded_files,
     open_folder_native,
     pick_folder_native,
     resolve_safe_download_target,
 )
+from py_backend.translate_service import _is_proxy_tcp_reachable
 from py_backend.tasks import task_manager
 from py_backend.tg_service import start_tg_download_task, tg_mgr
 from py_backend.translate_service import (
@@ -896,6 +901,7 @@ async def api_downloads_delete(req: Request):
     target = resolve_safe_download_target(rel_path, custom_dir)
     try:
         target.unlink()
+        invalidate_local_thumb_index_cache()
         return {"ok": True, "deleted": rel_path, "message": "已删除文件"}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"删除文件失败: {exc}")
@@ -908,7 +914,10 @@ async def api_downloads_batch_delete(req: Request):
     if not isinstance(raw_paths, list) or not raw_paths:
         raise HTTPException(status_code=400, detail="请至少选择一个要删除的文件")
     custom_dir = str(body.get("dir") or "")
-    return batch_delete_downloaded_files([str(p or "") for p in raw_paths], custom_dir)
+    res = batch_delete_downloaded_files([str(p or "") for p in raw_paths], custom_dir)
+    if res.get("deletedCount", 0) > 0:
+        invalidate_local_thumb_index_cache()
+    return res
 
 
 @app.get("/api/backup/export")
@@ -1042,6 +1051,41 @@ async def api_ai_filter_records_delete(req: Request):
     return {"ok": True, **res}
 
 
+@app.post("/api/ai-filter/records/reject")
+async def api_ai_filter_records_reject(req: Request):
+    body = await req.json()
+    if not isinstance(body, dict) or not isinstance(body.get("id"), int):
+        raise HTTPException(status_code=400, detail="请提供有效的 AI 记录 ID")
+    record_id = int(body["id"])
+    rec = get_ai_filter_record_by_id(record_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="未找到对应 AI 记录")
+
+    custom_dir = str(body.get("output_dir") or "./downloads")
+    ai_cfg = config.normalize_ai_filter_settings(config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS)
+    preset_lookup = {str(p.get("id") or ""): p for p in (ai_cfg.get("ai_filter_prompt_presets") or [])}
+    matched_preset = preset_lookup.get(str(rec.get("preset_id") or ""))
+    preset_folder = (
+        str(body.get("preset_folder") or "").strip()
+        or str((matched_preset or {}).get("folderName") or "").strip()
+        or str(rec.get("preset_name") or "").strip()
+    )
+
+    deleted_file = False
+    if str(rec.get("verdict") or "").lower() == "passed":
+        deleted_file = delete_local_media_for_ai_record(
+            custom_dir=custom_dir,
+            filename=str(rec.get("filename") or ""),
+            author=str(rec.get("author") or ""),
+            preset_folder=preset_folder,
+            x_pair_key=str(rec.get("x_pair_key") or ""),
+            x_tweet_id=str(rec.get("x_tweet_id") or ""),
+        )
+
+    res = reject_passed_ai_filter_record(record_id, str(body.get("reason") or ""))
+    return {"ok": True, "deletedFile": deleted_file, **res}
+
+
 @app.post("/api/ai-filter/rescue")
 async def api_ai_filter_rescue(req: Request):
     body = await req.json()
@@ -1049,6 +1093,93 @@ async def api_ai_filter_rescue(req: Request):
 
 
 _REMOTE_THUMB_CACHE: dict = {}
+_SYNDICATION_MEDIA_CACHE: dict = {}
+_REMOTE_THUMB_SEM = None
+_INFLIGHT_THUMB_TASKS: dict = {}
+
+
+def _fetch_syndication_photo_urls_sync(tweet_id: str, pair_key: str, proxy_routes: list) -> list:
+    import json
+    import shutil
+    import urllib.request
+
+    tid = str(tweet_id or "").strip()
+    if not tid or not re.match(r"^\d{15,20}$", tid):
+        return []
+
+    url = f"https://cdn.syndication.twimg.com/tweet-result?id={tid}&token=x"
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    raw_json = ""
+    for route in proxy_routes:
+        if route and not _is_proxy_tcp_reachable(route, timeout_sec=1.0):
+            continue
+        try:
+            if route and route.lower().startswith("socks"):
+                curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+                if not curl_bin:
+                    continue
+                proc = subprocess.run(
+                    [curl_bin, "-sS", "-L", "--fail", "--connect-timeout", "5", "--max-time", "8", "--proxy", route, "-A", ua, url],
+                    capture_output=True,
+                    timeout=10,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+                )
+                if proc.returncode == 0 and proc.stdout:
+                    raw_json = proc.stdout.decode("utf-8", errors="replace")
+                    break
+            else:
+                req = urllib.request.Request(url, method="GET", headers={"User-Agent": ua, "Accept": "application/json"})
+                opener = (
+                    urllib.request.build_opener(urllib.request.ProxyHandler({"http": route, "https": route}))
+                    if route
+                    else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                )
+                with opener.open(req, timeout=8) as resp:
+                    if int(getattr(resp, "status", 200) or 200) < 400:
+                        raw_json = resp.read().decode("utf-8", errors="replace")
+                        break
+        except Exception:
+            continue
+
+    if not raw_json:
+        return []
+    try:
+        payload = json.loads(raw_json)
+    except Exception:
+        return []
+    if not isinstance(payload, dict):
+        return []
+
+    photo_urls = []
+    media_details = payload.get("mediaDetails")
+    if isinstance(media_details, list):
+        for md in media_details:
+            if not isinstance(md, dict):
+                continue
+            if str(md.get("type") or "").lower() != "photo":
+                continue
+            mu = str(md.get("media_url_https") or md.get("media_url") or "").strip()
+            if mu:
+                photo_urls.append(mu)
+    if not photo_urls and isinstance(payload.get("photos"), list):
+        for ph in payload["photos"]:
+            if not isinstance(ph, dict):
+                continue
+            pu = str(ph.get("url") or "").strip()
+            if pu:
+                photo_urls.append(pu)
+    if not photo_urls:
+        return []
+
+    idx = 0
+    if pair_key and "_" in pair_key:
+        try:
+            n = int(pair_key.rsplit("_", 1)[-1])
+            if n >= 1:
+                idx = min(n - 1, len(photo_urls) - 1)
+        except Exception:
+            idx = 0
+    return [photo_urls[idx]] if photo_urls else []
 
 
 @app.get("/api/media/thumbnail")
@@ -1066,6 +1197,10 @@ async def api_media_thumbnail(
 ):
     import asyncio
     import time
+
+    global _REMOTE_THUMB_SEM
+    if _REMOTE_THUMB_SEM is None:
+        _REMOTE_THUMB_SEM = asyncio.Semaphore(6)
 
     eff_pair = str(x_pair_key or "").strip()
     if not eff_pair and platform_id.startswith("x:"):
@@ -1112,6 +1247,28 @@ async def api_media_thumbnail(
         if db_urls:
             raw_urls.extend([db_urls["thumb_url"], db_urls["orig_url"], db_urls["media_url"]])
 
+    config.auto_sync_system_proxy()
+    x_proxy = str(config.user_settings.get("proxy") or "").strip()
+    try:
+        x_proxy = config.normalize_proxy_url(x_proxy) if x_proxy else ""
+    except Exception:
+        x_proxy = ""
+    proxy_routes = [x_proxy, ""] if x_proxy else [""]
+
+    if not any(raw_urls) and eff_tid:
+        syn_key = f"{eff_tid}:{eff_pair}"
+        now_s = time.monotonic()
+        syn_cached = _SYNDICATION_MEDIA_CACHE.get(syn_key)
+        if syn_cached and (now_s - syn_cached[0]) < (300.0 if syn_cached[1] else 20.0):
+            raw_urls.extend(syn_cached[1])
+        else:
+            async with _REMOTE_THUMB_SEM:
+                syn_urls = await asyncio.to_thread(_fetch_syndication_photo_urls_sync, eff_tid, eff_pair, proxy_routes)
+            if len(_SYNDICATION_MEDIA_CACHE) >= 300:
+                _SYNDICATION_MEDIA_CACHE.pop(next(iter(_SYNDICATION_MEDIA_CACHE)), None)
+            _SYNDICATION_MEDIA_CACHE[syn_key] = (time.monotonic(), syn_urls)
+            raw_urls.extend(syn_urls)
+
     candidate_urls = []
     seen_urls = set()
     for raw_u in raw_urls:
@@ -1141,28 +1298,49 @@ async def api_media_thumbnail(
                 },
             )
 
-    config.auto_sync_system_proxy()
-    x_proxy = str(config.user_settings.get("proxy") or "").strip()
-    try:
-        x_proxy = config.normalize_proxy_url(x_proxy) if x_proxy else ""
-    except Exception:
-        x_proxy = ""
     x_token = str(config.user_settings.get("auth_token") or "").strip()
     headers = {"Cookie": f"auth_token={x_token}"} if x_token else {}
 
+    async def _fetch_remote_dedup(target_u: str):
+        existing_task = _INFLIGHT_THUMB_TASKS.get(target_u)
+        if existing_task is not None and not existing_task.done():
+            return await asyncio.shield(existing_task)
+
+        async def _do_fetch():
+            async with _REMOTE_THUMB_SEM:
+                for route in proxy_routes:
+                    if route and not _is_proxy_tcp_reachable(route, timeout_sec=1.0):
+                        continue
+                    try:
+                        raw_bytes, ct = await asyncio.to_thread(
+                            fetch_binary_sync,
+                            target_u,
+                            route,
+                            headers,
+                            12.0,
+                            8 * 1024 * 1024,
+                        )
+                        mime = _detect_image_mime(raw_bytes, ct)
+                        if mime:
+                            return mime, raw_bytes
+                    except Exception:
+                        continue
+            return None
+
+        task = asyncio.create_task(_do_fetch())
+        _INFLIGHT_THUMB_TASKS[target_u] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if _INFLIGHT_THUMB_TASKS.get(target_u) is task:
+                _INFLIGHT_THUMB_TASKS.pop(target_u, None)
+
     for cand_u in candidate_urls:
         try:
-            raw_bytes, ct = await asyncio.to_thread(
-                fetch_binary_sync,
-                cand_u,
-                x_proxy,
-                headers,
-                12.0,
-                8 * 1024 * 1024,
-            )
-            mime = _detect_image_mime(raw_bytes, ct)
-            if not mime:
+            fetched = await _fetch_remote_dedup(cand_u)
+            if not fetched:
                 continue
+            mime, raw_bytes = fetched
             if len(_REMOTE_THUMB_CACHE) >= 180:
                 oldest_key = next(iter(_REMOTE_THUMB_CACHE))
                 _REMOTE_THUMB_CACHE.pop(oldest_key, None)

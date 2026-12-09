@@ -14,6 +14,7 @@ import {
   deleteHistoryEntry,
   exportAllCustomLexiconEntries,
   getAiFilterCounts,
+  getAiFilterRecordById,
   getCustomLexiconForSource,
   getHistoryFilePath,
   getTaskLogsDb,
@@ -25,6 +26,7 @@ import {
   loadHistoryIndex,
   lookupAiRecordMediaUrls,
   recordXDownloadLine,
+  rejectPassedAiFilterRecord,
   renameAiFilterPresetRecords,
   replaceCustomLexiconEntries,
   scanFolderMediaIndex,
@@ -1625,6 +1627,21 @@ function ensureAiFilterPresetFolder(opts: {
   };
 }
 
+const localThumbIndexCache = new Map<
+  string,
+  {
+    ts: number;
+    byName: Map<string, string>;
+    byStem: Map<string, string>;
+    byPair: Map<string, string>;
+    byTid: Map<string, string>;
+  }
+>();
+
+function invalidateLocalThumbIndexCache(): void {
+  localThumbIndexCache.clear();
+}
+
 function buildSimulatedSteps(
   payload: RunTaskPayload,
   urls: string[],
@@ -1651,14 +1668,14 @@ function buildSimulatedSteps(
 
   steps.push({
     delayMs: 120,
-    text: '[云端沙箱模式] 当前运行在 Node.js 云端容器，已生成等效 gallery-dl 配置并执行任务流演练。',
+    text: '[沙箱演练] 已生成等效配置',
     level: 'info',
   });
 
   if (!settings.auth_token) {
     steps.push({
       delayMs: 240,
-      text: '[warning] 未配置 X auth_token，真实环境中搜索与年龄限制推文可能被限制。',
+      text: '[warning] 未配置 X auth_token',
       level: 'warn',
     });
   }
@@ -1741,7 +1758,7 @@ function buildSimulatedSteps(
 
     steps.push({
       delayMs: 360,
-      text: `[AI 视觉筛选] 预设「${activePresetName}」｜目录 ${presetFolderName}/｜模型 ${visionModel} (${visionEffortEffective})｜候选 ${candidates.length} 张（目标新增下载 ${maxNewImages} 张，去重跳过 ${dedupSkipped} 条）`,
+      text: `[AI 筛选] 预设「${activePresetName}」｜${presetFolderName}/｜${visionModel} (${visionEffortEffective})｜候选 ${candidates.length} 张（目标 ${maxNewImages} 张，跳过 ${dedupSkipped}）`,
       level: 'info',
       onTrigger: (mgr) => {
         mgr.setAiFilter({
@@ -1774,7 +1791,7 @@ function buildSimulatedSteps(
     if (simulate) {
       steps.push({
         delayMs: 700,
-        text: `# [模拟送审] 候选 ${candidates.length} 张（目标新增下载 ${maxNewImages} 张）-> ${presetFolderName}/`,
+        text: `# [模拟送审] 候选 ${candidates.length} 张（目标 ${maxNewImages} 张）-> ${presetFolderName}/`,
         level: 'simulate',
         statDelta: 'downloaded',
         onTrigger: (mgr) => {
@@ -1872,6 +1889,7 @@ function buildSimulatedSteps(
             fs.mkdirSync(subDir, { recursive: true });
             const targetFile = path.join(subDir, fname);
             fs.writeFileSync(targetFile, SAMPLE_SIM_PNG_BYTES);
+            invalidateLocalThumbIndexCache();
             appendHistoryEntry({ filename: fname, platformId: `x:${s.id}`, url: sourceUrl });
             upsertAiFilterRecord({
               preset_id: activePresetId,
@@ -1939,7 +1957,7 @@ function buildSimulatedSteps(
 
   steps.push({
     delayMs: 380,
-    text: `已加载 twitter 提取器配置 (${payload.folder_mode === 'author' ? '按作者分目录' : '平铺目录'} · 文案模式: ${payload.caption_mode || 'txt'})`,
+    text: `提取配置: ${payload.folder_mode === 'author' ? '按作者分目录' : '平铺目录'} · 文案: ${payload.caption_mode || 'txt'}`,
     level: 'info',
   });
 
@@ -1954,7 +1972,7 @@ function buildSimulatedSteps(
   urls.slice(0, 3).forEach((targetUrl, uIdx) => {
     steps.push({
       delayMs: 520 + uIdx * 650,
-      text: `正在解析目标: ${targetUrl}`,
+      text: `目标: ${targetUrl}`,
       level: 'info',
     });
 
@@ -1985,7 +2003,7 @@ function buildSimulatedSteps(
     } else if (isInGlobalHist) {
       steps.push({
         delayMs: 740 + uIdx * 650,
-        text: `# ${fullFilePath} (已在全局去重记录中，自动跳过)`,
+        text: `# [去重跳过] ${fullFilePath}`,
         level: 'skip',
         statDelta: 'skipped',
       });
@@ -1993,7 +2011,7 @@ function buildSimulatedSteps(
       const sourceUrl = `https://x.com/${authorHandle}/status/${tweetId}`;
       steps.push({
         delayMs: 740 + uIdx * 650,
-        text: `${fullFilePath} (来源: ${sourceUrl})`,
+        text: `${fullFilePath} | ${sourceUrl}`,
         level: 'success',
         statDelta: 'downloaded',
         onTrigger: (mgr) => {
@@ -2005,6 +2023,7 @@ function buildSimulatedSteps(
             fs.mkdirSync(targetSubDir, { recursive: true });
             const targetFile = path.join(targetSubDir, resolvedName);
             fs.writeFileSync(targetFile, SAMPLE_SIM_PNG_BYTES);
+            invalidateLocalThumbIndexCache();
             const rel =
               payload.folder_mode === 'author'
                 ? `twitter/${authorHandle}/${resolvedName}`
@@ -2029,7 +2048,7 @@ function buildSimulatedSteps(
         const skippedId = '1897415022310891520';
         steps.push({
           delayMs: 920 + uIdx * 650,
-          text: `# ${displayDir}/${skippedId}_1.${ext} (已在本地去重记录中，自动跳过)`,
+          text: `# [本地跳过] ${displayDir}/${skippedId}_1.${ext}`,
           level: 'skip',
           statDelta: 'skipped',
         });
@@ -2039,7 +2058,7 @@ function buildSimulatedSteps(
 
   steps.push({
     delayMs: 1100 + Math.min(urls.length, 3) * 650,
-    text: `生成配置摘要: ${JSON.stringify(configData).slice(0, 180)}...`,
+    text: '配置已就绪',
     level: 'info',
   });
 
@@ -3475,15 +3494,13 @@ async function createServer() {
         }
       } catch (err) {
         if (isTimeoutOrAbortError(err)) {
-          timeoutOccurred = true;
           const tMsg = '请求超时（超过45秒未响应），请检查网络或稍后重试';
           console.error(
             `[Grok API] 请求超时 (${routeLabel}, >${GROK_API_TIMEOUT_MS}ms) endpoint=${endpoint} model=${cfg.model}: ${
               err instanceof Error ? `${err.name}: ${err.message}` : String(err)
             }`,
           );
-          attemptLogs.push(`${routeLabel}: ${tMsg}`);
-          if (!primaryErr) primaryErr = new GrokTimeoutError(tMsg);
+          throw new GrokTimeoutError(tMsg);
         } else {
           const errMsg = err instanceof Error ? err.message : String(err);
           console.error(
@@ -4505,7 +4522,7 @@ async function createServer() {
         }
       }
       preLogs.push(
-        `已加载预设「${presetCtx.activePresetName}」独立去重库（通过 ${aiIdx.passedPairs.size + aiIdx.passedIds.size} 条，淘汰 ${aiIdx.rejectedPairs.size + aiIdx.rejectedIds.size} 条）与目录「${presetCtx.presetFolderName}/」（已有媒体 ${folderIdx.count} 个），已忽略全局去重记录。`,
+        `预设「${presetCtx.activePresetName}」去重: 通过 ${aiIdx.passedPairs.size + aiIdx.passedIds.size} / 淘汰 ${aiIdx.rejectedPairs.size + aiIdx.rejectedIds.size} / 目录 ${folderIdx.count} · 已忽略全局`,
       );
     } else {
       const hist = useArchive && !payload.no_skip ? loadHistoryIndex() : null;
@@ -4523,10 +4540,10 @@ async function createServer() {
       }
       if (!payload.no_skip && (useArchive || skipByName)) {
         const notes: string[] = [];
-        if (hist) notes.push(`全局去重文本（${hist.total} 条记录）`);
-        if (skipByName) notes.push(`保存目录已有媒体（${folderIdx.count} 个）`);
+        if (hist) notes.push(`历史 ${hist.total}`);
+        if (skipByName) notes.push(`目录 ${folderIdx.count}`);
         if (notes.length > 0) {
-          preLogs.push(`已加载${notes.join('与')}，命中将自动跳过。`);
+          preLogs.push(`已载入去重: ${notes.join(' / ')}`);
         }
       }
     }
@@ -4573,7 +4590,11 @@ async function createServer() {
             displayCmd,
             preLogs,
             process.cwd(),
-            !payload.simulate && (useArchive || isAiFilter) ? (line) => { recordXDownloadLine(line); } : undefined,
+            !payload.simulate && (useArchive || isAiFilter)
+              ? (line) => {
+                  if (recordXDownloadLine(line)) invalidateLocalThumbIndexCache();
+                }
+              : undefined,
             targetSummary,
             effectiveRunDir,
             cleanupTmpDir,
@@ -4838,6 +4859,7 @@ async function createServer() {
         return;
       }
       fs.unlinkSync(fullPath);
+      invalidateLocalThumbIndexCache();
       res.json({ ok: true, deleted: relPath, message: '已删除文件' });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
@@ -4868,6 +4890,7 @@ async function createServer() {
         failed.push({ path: relPath, reason: err instanceof Error ? err.message : String(err) });
       }
     }
+    if (deleted.length > 0) invalidateLocalThumbIndexCache();
     res.json({
       ok: true,
       deleted,
@@ -5280,6 +5303,93 @@ async function createServer() {
     res.json({ ok: true, ...result });
   });
 
+  app.post('/api/ai-filter/records/reject', (req: Request, res: Response) => {
+    const recordId = Number(req.body?.id);
+    if (!Number.isInteger(recordId) || recordId <= 0) {
+      res.status(400).json({ detail: '无效的记录 ID' });
+      return;
+    }
+    const rec = getAiFilterRecordById(recordId);
+    if (!rec) {
+      res.status(404).json({ detail: '未找到对应 AI 记录' });
+      return;
+    }
+
+    let deletedFile = false;
+    try {
+      const rawOutputDir = String(req.body?.output_dir || './downloads');
+      const { resolvedDir } = resolveConfinedOutputDir(rawOutputDir);
+      const aiCfg = normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS);
+      const matchedPreset = aiCfg.ai_filter_prompt_presets.find((p) => p.id === rec.preset_id);
+      const rawFolder =
+        String(req.body?.preset_folder || '').trim() ||
+        String(matchedPreset?.folderName || '').trim() ||
+        String(rec.preset_name || '').trim();
+      const presetFolder = rawFolder
+        ? sanitizePresetFolderName(rawFolder, undefined, rec.preset_id || 'ai_preset')
+        : '';
+
+      if (String(rec.verdict || '').toLowerCase() === 'passed' && fs.existsSync(resolvedDir)) {
+        const cleanFname = rec.filename ? path.basename(String(rec.filename).trim()) : '';
+        const cleanAuthor = String(rec.author || '').trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+        const candidates: string[] = [];
+        if (cleanFname) {
+          if (presetFolder) {
+            candidates.push(path.resolve(resolvedDir, presetFolder, cleanFname));
+            if (cleanAuthor) candidates.push(path.resolve(resolvedDir, presetFolder, cleanAuthor, cleanFname));
+          }
+          candidates.push(path.resolve(resolvedDir, cleanFname));
+          if (cleanAuthor) {
+            candidates.push(path.resolve(resolvedDir, 'twitter', cleanAuthor, cleanFname));
+            candidates.push(path.resolve(resolvedDir, cleanAuthor, cleanFname));
+          }
+        }
+        let targetToDelete = candidates.find((c) => {
+          if (c !== resolvedDir && !c.startsWith(resolvedDir + path.sep)) return false;
+          try {
+            const st = fs.lstatSync(c);
+            return st.isFile() && !st.isSymbolicLink();
+          } catch {
+            return false;
+          }
+        });
+        if (!targetToDelete) {
+          const idx = buildLocalThumbIndex(resolvedDir, true);
+          const pairKey = String(rec.x_pair_key || '').trim();
+          const tweetId = String(rec.x_tweet_id || '').trim();
+          const stem = cleanFname ? path.basename(cleanFname, path.extname(cleanFname)).toLowerCase() : '';
+          const indexedHit =
+            (cleanFname ? idx.byName.get(cleanFname.toLowerCase()) : undefined) ||
+            (stem ? idx.byStem.get(stem) : undefined) ||
+            (pairKey ? idx.byPair.get(pairKey) : undefined) ||
+            (!pairKey && tweetId ? idx.byTid.get(tweetId) : undefined);
+          if (
+            indexedHit &&
+            (indexedHit === resolvedDir || indexedHit.startsWith(resolvedDir + path.sep))
+          ) {
+            try {
+              const st = fs.lstatSync(indexedHit);
+              if (st.isFile() && !st.isSymbolicLink()) targetToDelete = indexedHit;
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (targetToDelete) {
+          fs.unlinkSync(targetToDelete);
+          invalidateLocalThumbIndexCache();
+          deletedFile = true;
+        }
+      }
+
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      const result = rejectPassedAiFilterRecord(recordId, reason);
+      res.json({ ok: true, deletedFile, ...result });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post('/api/ai-filter/rescue', async (req: Request, res: Response) => {
     const rawItems = Array.isArray(req.body?.items) ? (req.body.items as Array<Record<string, unknown>>) : [];
     if (rawItems.length === 0) {
@@ -5357,6 +5467,7 @@ async function createServer() {
             reason: '人工复核补下载',
             model: 'manual_rescue',
           });
+          if (saved.length >= 0) invalidateLocalThumbIndexCache();
           saved.push({
             preset_id: itemPresetId,
             x_pair_key: pairKey,
@@ -5378,22 +5489,36 @@ async function createServer() {
   const thumbImageExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.jfif', '.bmp', '.heic']);
   const thumbVideoHintRe = /\.(?:mp4|m4v|mov|webm|mkv|avi|ts|flv|wmv|m3u8|mpd|gifv|3gp|ogv)$/i;
   const allowedThumbHostRe = /(?:^|\.)(?:twimg\.com|x\.com|twitter\.com)$/i;
-  const localThumbIndexCache = new Map<
-    string,
-    {
-      ts: number;
-      byName: Map<string, string>;
-      byStem: Map<string, string>;
-      byPair: Map<string, string>;
-      byTid: Map<string, string>;
-    }
-  >();
   const remoteThumbCache = new Map<string, { ts: number; mime: string; buf: Buffer }>();
+  const syndicationCache = new Map<string, { ts: number; urls: string[] }>();
+  const inFlightThumbFetches = new Map<string, Promise<{ buf: Buffer; mime: string }>>();
+  const MAX_REMOTE_THUMB_CONCURRENCY = 6;
+  let activeRemoteThumbCount = 0;
+  const remoteThumbWaiters: Array<() => void> = [];
 
-  const buildLocalThumbIndex = (root: string) => {
+  const acquireRemoteThumbSlot = (): Promise<void> => {
+    if (activeRemoteThumbCount < MAX_REMOTE_THUMB_CONCURRENCY) {
+      activeRemoteThumbCount += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      remoteThumbWaiters.push(() => {
+        activeRemoteThumbCount += 1;
+        resolve();
+      });
+    });
+  };
+
+  const releaseRemoteThumbSlot = (): void => {
+    activeRemoteThumbCount = Math.max(0, activeRemoteThumbCount - 1);
+    const next = remoteThumbWaiters.shift();
+    if (next) next();
+  };
+
+  const buildLocalThumbIndex = (root: string, forceRefresh = false) => {
     const now = Date.now();
     const cached = localThumbIndexCache.get(root);
-    if (cached && now - cached.ts < 10000) return cached;
+    if (!forceRefresh && cached && now - cached.ts < 10000) return cached;
     const byName = new Map<string, string>();
     const byStem = new Map<string, string>();
     const byPair = new Map<string, string>();
@@ -5429,9 +5554,39 @@ async function createServer() {
       }
     };
     if (fs.existsSync(root)) walk(root);
-    const entry = { ts: now, byName, byStem, byPair, byTid };
+    const entry = { ts: Date.now(), byName, byStem, byPair, byTid };
     localThumbIndexCache.set(root, entry);
     return entry;
+  };
+
+  const lookupLocalThumbInIndex = (
+    idx: {
+      byName: Map<string, string>;
+      byStem: Map<string, string>;
+      byPair: Map<string, string>;
+      byTid: Map<string, string>;
+    },
+    cleanFname: string,
+    xPairKey: string,
+    xTweetId: string,
+  ): string | null => {
+    if (cleanFname) {
+      const byN = idx.byName.get(cleanFname.toLowerCase());
+      if (byN && fs.existsSync(byN)) return byN;
+      const ext = path.extname(cleanFname);
+      const stem = (ext ? cleanFname.slice(0, -ext.length) : cleanFname).toLowerCase();
+      const byS = stem ? idx.byStem.get(stem) : undefined;
+      if (byS && fs.existsSync(byS)) return byS;
+    }
+    if (xPairKey) {
+      const byP = idx.byPair.get(xPairKey);
+      if (byP && fs.existsSync(byP)) return byP;
+    }
+    if (xTweetId) {
+      const byT = idx.byPair.get(`${xTweetId}_1`) || idx.byTid.get(xTweetId);
+      if (byT && fs.existsSync(byT)) return byT;
+    }
+    return null;
   };
 
   const findLocalThumbFile = (opts: {
@@ -5478,22 +5633,13 @@ async function createServer() {
       }
     }
 
-    const idx = buildLocalThumbIndex(root);
-    if (cleanFname) {
-      const byN = idx.byName.get(cleanFname.toLowerCase());
-      if (byN && fs.existsSync(byN)) return byN;
-      const ext = path.extname(cleanFname);
-      const stem = (ext ? cleanFname.slice(0, -ext.length) : cleanFname).toLowerCase();
-      const byS = stem ? idx.byStem.get(stem) : undefined;
-      if (byS && fs.existsSync(byS)) return byS;
-    }
-    if (opts.xPairKey) {
-      const byP = idx.byPair.get(opts.xPairKey);
-      if (byP && fs.existsSync(byP)) return byP;
-    }
-    if (opts.xTweetId) {
-      const byT = idx.byPair.get(`${opts.xTweetId}_1`) || idx.byTid.get(opts.xTweetId);
-      if (byT && fs.existsSync(byT)) return byT;
+    const idx = buildLocalThumbIndex(root, false);
+    const firstHit = lookupLocalThumbInIndex(idx, cleanFname, opts.xPairKey, opts.xTweetId);
+    if (firstHit) return firstHit;
+    if (Date.now() - idx.ts > 1500) {
+      const refreshed = buildLocalThumbIndex(root, true);
+      const retryHit = lookupLocalThumbInIndex(refreshed, cleanFname, opts.xPairKey, opts.xTweetId);
+      if (retryHit) return retryHit;
     }
     return null;
   };
@@ -5534,75 +5680,182 @@ async function createServer() {
     return '';
   };
 
+  const spawnCurlBytes = (
+    urlStr: string,
+    proxyUrl: string,
+    extraHeaders: string[],
+    ua: string,
+    maxBytes = 8 * 1024 * 1024,
+  ): Promise<Buffer> => {
+    const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const cfg = [
+      `url = "${esc(urlStr)}"`,
+      `proxy = "${esc(proxyUrl)}"`,
+      'location',
+      'fail',
+      'connect-timeout = 6',
+      'max-time = 10',
+      'silent',
+      `user-agent = "${ua}"`,
+      ...extraHeaders.map((h) => `header = "${esc(h)}"`),
+    ];
+    return new Promise<Buffer>((resolve, reject) => {
+      const child = spawn(curlBin, ['-K', '-'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('timeout'));
+      }, 12000);
+      child.stdout.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total <= maxBytes) chunks.push(chunk);
+      });
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (code !== 0) {
+          reject(new Error(`curl ${code}`));
+          return;
+        }
+        resolve(Buffer.concat(chunks));
+      });
+      child.stdin.write(`${cfg.join('\n')}\n`);
+      child.stdin.end();
+    });
+  };
+
   const fetchThumbViaProxyOrDirect = async (urlStr: string): Promise<{ buf: Buffer; mime: string }> => {
-    const proxyUrl = String(userSettings.proxy || '').trim();
-    const authToken = String(userSettings.auth_token || '').trim();
-    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-    if (proxyUrl) {
-      const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
-      const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      const cfg = [
-        `url = "${esc(urlStr)}"`,
-        `proxy = "${esc(proxyUrl)}"`,
-        'location',
-        'fail',
-        'connect-timeout = 8',
-        'max-time = 12',
-        'silent',
-        `user-agent = "${ua}"`,
-        'header = "Referer: https://x.com/"',
-        ...(authToken ? [`header = "${esc(`Cookie: auth_token=${authToken}`)}"`] : []),
-      ];
-      const buf = await new Promise<Buffer>((resolve, reject) => {
-        const child = spawn(curlBin, ['-K', '-'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-        const chunks: Buffer[] = [];
-        let total = 0;
-        const timer = setTimeout(() => {
-          child.kill();
-          reject(new Error('timeout'));
-        }, 14000);
-        child.stdout.on('data', (chunk: Buffer) => {
-          total += chunk.length;
-          if (total <= 8 * 1024 * 1024) chunks.push(chunk);
-        });
-        child.on('error', (e) => {
-          clearTimeout(timer);
-          reject(e);
-        });
-        child.on('close', (code) => {
-          clearTimeout(timer);
-          if (code !== 0) {
-            reject(new Error(`curl ${code}`));
-            return;
+    const existing = inFlightThumbFetches.get(urlStr);
+    if (existing) return existing;
+
+    const run = (async (): Promise<{ buf: Buffer; mime: string }> => {
+      await acquireRemoteThumbSlot();
+      try {
+        const proxyUrl = String(userSettings.proxy || '').trim();
+        const authToken = String(userSettings.auth_token || '').trim();
+        const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+        const routes = proxyUrl && (await isProxyTcpReachable(proxyUrl, 1000)) ? [proxyUrl, ''] : [''];
+        let lastErr: Error = new Error('fetch failed');
+
+        for (const routeProxy of routes) {
+          try {
+            if (routeProxy) {
+              const hdrs = ['Referer: https://x.com/'];
+              if (authToken) hdrs.push(`Cookie: auth_token=${authToken}`);
+              const buf = await spawnCurlBytes(urlStr, routeProxy, hdrs, ua);
+              const mime = detectImageMimeBuf(buf);
+              if (!mime) throw new Error('invalid image');
+              return { buf, mime };
+            }
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 10000);
+            try {
+              const resp = await fetch(urlStr, {
+                signal: ctrl.signal,
+                headers: {
+                  'User-Agent': ua,
+                  Referer: 'https://x.com/',
+                  ...(authToken ? { Cookie: `auth_token=${authToken}` } : {}),
+                },
+              });
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              const buf = Buffer.from(await resp.arrayBuffer());
+              const mime = detectImageMimeBuf(buf, resp.headers.get('content-type') || '');
+              if (!mime) throw new Error('invalid image');
+              return { buf, mime };
+            } finally {
+              clearTimeout(timer);
+            }
+          } catch (err) {
+            lastErr = err instanceof Error ? err : new Error(String(err));
           }
-          resolve(Buffer.concat(chunks));
-        });
-        child.stdin.write(`${cfg.join('\n')}\n`);
-        child.stdin.end();
-      });
-      const mime = detectImageMimeBuf(buf);
-      if (!mime) throw new Error('invalid image');
-      return { buf, mime };
-    }
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 12000);
+        }
+        throw lastErr;
+      } finally {
+        releaseRemoteThumbSlot();
+      }
+    })();
+
+    inFlightThumbFetches.set(urlStr, run);
     try {
-      const resp = await fetch(urlStr, {
-        signal: ctrl.signal,
-        headers: {
-          'User-Agent': ua,
-          Referer: 'https://x.com/',
-          ...(authToken ? { Cookie: `auth_token=${authToken}` } : {}),
-        },
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const buf = Buffer.from(await resp.arrayBuffer());
-      const mime = detectImageMimeBuf(buf, resp.headers.get('content-type') || '');
-      if (!mime) throw new Error('invalid image');
-      return { buf, mime };
+      return await run;
     } finally {
-      clearTimeout(timer);
+      inFlightThumbFetches.delete(urlStr);
     }
+  };
+
+  const fetchSyndicationPhotoUrls = async (tweetId: string): Promise<string[]> => {
+    const cleanTid = tweetId.trim();
+    if (!/^\d{10,22}$/.test(cleanTid)) return [];
+    const now = Date.now();
+    const cached = syndicationCache.get(cleanTid);
+    if (cached) {
+      const ttl = cached.urls.length > 0 ? 300000 : 20000;
+      if (now - cached.ts < ttl) return cached.urls;
+    }
+
+    const endpoint = `https://cdn.syndication.twimg.com/tweet-result?id=${cleanTid}&token=x`;
+    const proxyUrl = String(userSettings.proxy || '').trim();
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+    const routes = proxyUrl && (await isProxyTcpReachable(proxyUrl, 1000)) ? [proxyUrl, ''] : [''];
+
+    let urls: string[] = [];
+    for (const routeProxy of routes) {
+      try {
+        let rawJson = '';
+        if (routeProxy) {
+          const buf = await spawnCurlBytes(endpoint, routeProxy, ['Accept: application/json', 'Referer: https://x.com/'], ua, 2 * 1024 * 1024);
+          rawJson = buf.toString('utf-8');
+        } else {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 8000);
+          try {
+            const resp = await fetch(endpoint, {
+              signal: ctrl.signal,
+              headers: { 'User-Agent': ua, Accept: 'application/json', Referer: 'https://x.com/' },
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            rawJson = await resp.text();
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        const parsed = JSON.parse(rawJson) as {
+          mediaDetails?: Array<{ type?: string; media_url_https?: string }>;
+          photos?: Array<{ url?: string }>;
+        };
+        const out: string[] = [];
+        if (Array.isArray(parsed.mediaDetails)) {
+          for (const md of parsed.mediaDetails) {
+            if (md && (md.type === 'photo' || !md.type) && typeof md.media_url_https === 'string' && md.media_url_https) {
+              out.push(md.media_url_https);
+            }
+          }
+        }
+        if (out.length === 0 && Array.isArray(parsed.photos)) {
+          for (const ph of parsed.photos) {
+            if (ph && typeof ph.url === 'string' && ph.url) out.push(ph.url);
+          }
+        }
+        if (out.length > 0) {
+          urls = out;
+          break;
+        }
+      } catch {
+        // try next route
+      }
+    }
+    if (syndicationCache.size >= 400) {
+      const firstKey = syndicationCache.keys().next().value;
+      if (firstKey) syndicationCache.delete(firstKey);
+    }
+    syndicationCache.set(cleanTid, { ts: Date.now(), urls });
+    return urls;
   };
 
   app.get('/api/media/thumbnail', async (req: Request, res: Response) => {
@@ -5659,6 +5912,22 @@ async function createServer() {
         if (dbHit.thumb_url) rawUrls.push(dbHit.thumb_url);
         if (dbHit.orig_url) rawUrls.push(dbHit.orig_url);
         if (dbHit.media_url) rawUrls.push(dbHit.media_url);
+      }
+    }
+
+    if (rawUrls.length === 0 && effTid) {
+      const synUrls = await fetchSyndicationPhotoUrls(effTid);
+      if (synUrls.length > 0) {
+        let pickIdx = 0;
+        const pairNumM = effPair.match(/_(\d{1,3})$/);
+        if (pairNumM) {
+          const parsedIdx = Number(pairNumM[1]) - 1;
+          if (Number.isInteger(parsedIdx) && parsedIdx >= 0 && parsedIdx < synUrls.length) {
+            pickIdx = parsedIdx;
+          }
+        }
+        rawUrls.push(synUrls[pickIdx]);
+        if (pickIdx !== 0 && synUrls[0]) rawUrls.push(synUrls[0]);
       }
     }
 

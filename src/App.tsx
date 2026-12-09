@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, KeyRound, RefreshCw, ShieldCheck } from 'lucide-react';
 import {
   areAiFilterPromptPresetsEqual,
   calculatePromptDiffRatio,
@@ -24,6 +25,7 @@ import { TgAuthModal } from './components/modals/TgAuthModal';
 import { SaveOptionsDrawer } from './components/SaveOptionsStep';
 import { TelegramWorkspace } from './components/TelegramWorkspace';
 import { WorkbenchSidebar } from './components/WorkbenchSidebar';
+import { WorkflowToastBanner, type WorkflowToastItem } from './components/WorkflowToastBanner';
 import { XWorkspace } from './components/XWorkspace';
 import type {
   AiFilterCounts,
@@ -331,7 +333,7 @@ function extractFailedRetryFromLogs(
     if (entry.level === 'cmd' || /^\s*执行命令[:：]/.test(entry.text)) {
       continue;
     }
-    const targetMatch = entry.text.match(/正在解析目标:\s*(https?:\/\/(?:x|twitter)\.com\/[^\s"'<>]+)/i);
+    const targetMatch = entry.text.match(/(?:正在解析目标|目标):\s*(https?:\/\/(?:x|twitter)\.com\/[^\s"'<>]+)/i);
     if (targetMatch) {
       const parsedTarget = targetMatch[1].replace(/[),.;]+$/, '');
       if (!/^https?:\/\/(?:x|twitter)\.com\/search(?:[/?#]|$)/i.test(parsedTarget)) {
@@ -402,6 +404,7 @@ export function App() {
 
   // Backend & Extension Status
   const [backendAvailable, setBackendAvailable] = useState(true);
+  const [healthLoaded, setHealthLoaded] = useState(false);
   const [extensionReady, setExtensionReady] = useState(false);
   const [extensionBridgeInfo, setExtensionBridgeInfo] = useState<{
     hasXTab: boolean;
@@ -412,6 +415,7 @@ export function App() {
   const [health, setHealth] = useState<HealthData>(INITIAL_HEALTH);
   const [tgStatus, setTgStatus] = useState<TgStatus>(INITIAL_TG_STATUS);
   const [tgDialogs, setTgDialogs] = useState<TgDialogItem[]>([]);
+  const [tgDialogsLoading, setTgDialogsLoading] = useState(false);
   const [tgFolders, setTgFolders] = useState<TgDialogFolder[]>([]);
   const [historyCount, setHistoryCount] = useState(0);
   const [lexiconEntries, setLexiconEntries] = useState<BuiltinLexiconEntry[]>(INITIAL_LEXICON_ENTRIES);
@@ -567,6 +571,39 @@ export function App() {
   const [historyModalPresetId, setHistoryModalPresetId] = useState<string>('all');
   const [saveDrawerOpen, setSaveDrawerOpen] = useState(false);
   const [rescuingKeys, setRescuingKeys] = useState<Record<string, boolean>>({});
+  const [toast, setToast] = useState<WorkflowToastItem | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const lastNotifiedTaskEndRef = useRef<string>('');
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  const showToast = useCallback((opts: Omit<WorkflowToastItem, 'id'> & { durationMs?: number }) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const { durationMs, ...item } = opts;
+    setToast({ ...item, id });
+    const autoHide =
+      typeof durationMs === 'number'
+        ? durationMs
+        : item.tone === 'error' || item.actionLabel
+          ? 6500
+          : 3800;
+    if (autoHide > 0) {
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        setToast((cur) => (cur?.id === id ? null : cur));
+      }, autoHide);
+    }
+  }, []);
 
   const appendUiLog = useCallback((text: string, level: LogEntry['level'] = 'info') => {
     setLogs((prev) => [...prev, { ts: nowHms(), level, text }]);
@@ -676,26 +713,45 @@ export function App() {
   }, []);
 
   // Refresh Telegram dialogs
-  const refreshTgDialogs = useCallback(async (force = false) => {
-    try {
-      const res = await consoleApi.getTgDialogs(force);
-      if (res.authorized) {
-        setTgDialogs(res.dialogs || []);
-        setTgFolders(res.folders || []);
-      } else {
-        setTgDialogs([]);
-        setTgFolders([]);
+  const refreshTgDialogs = useCallback(
+    async (force = false) => {
+      setTgDialogsLoading(true);
+      try {
+        const res = await consoleApi.getTgDialogs(force);
+        if (res.authorized) {
+          setTgDialogs(res.dialogs || []);
+          setTgFolders(res.folders || []);
+        } else {
+          setTgDialogs([]);
+          setTgFolders([]);
+        }
+      } catch (err) {
+        const msg = formatApiError(err, '刷新 Telegram 对话失败');
+        appendUiLog(msg, 'warn');
+        if (force) {
+          showToast({
+            tone: 'warning',
+            title: 'Telegram 对话刷新失败',
+            message: msg,
+            actionLabel: '重试',
+            onAction: () => {
+              void refreshTgDialogs(true);
+            },
+          });
+        }
+      } finally {
+        setTgDialogsLoading(false);
       }
-    } catch (err) {
-      appendUiLog(formatApiError(err, '刷新 Telegram 对话失败'), 'warn');
-    }
-  }, [appendUiLog]);
+    },
+    [appendUiLog, showToast],
+  );
 
   // Health Poll
   const refreshHealth = useCallback(async () => {
     try {
       const data = await consoleApi.getHealth();
       setBackendAvailable(true);
+      setHealthLoaded(true);
       setHealth(data);
       if (!tempPendingRef.current) {
         if (data.grok_model_params && typeof data.grok_model_params === 'object') {
@@ -778,6 +834,7 @@ export function App() {
       }
     } catch {
       setBackendAvailable(false);
+      setHealthLoaded(true);
     }
   }, [tgDialogs.length, refreshTgDialogs]);
 
@@ -942,6 +999,12 @@ export function App() {
             `AI 识图错杀补下载完成：成功 ${savedTotal} 张${failedTotal ? `，失败 ${failedTotal} 张` : ''}。`,
             'success',
           );
+          showToast({
+            tone: 'success',
+            message: `AI 错杀补下载完成：成功 ${savedTotal} 张${failedTotal ? `，失败 ${failedTotal} 张` : ''}`,
+            actionLabel: '查看已下载',
+            onAction: () => setDownloadsModalOpen(true),
+          });
           refreshHealth();
         } else {
           const errMsg =
@@ -949,9 +1012,20 @@ export function App() {
             res.details?.[0]?.error ||
             '请检查网络或代理';
           appendUiLog(`补下载未完成：${errMsg}`, 'warn');
+          showToast({
+            tone: 'warning',
+            title: '补下载未完成',
+            message: errMsg,
+          });
         }
       } catch (err) {
-        appendUiLog(formatApiError(err, '补下载原图失败'), 'error');
+        const msg = formatApiError(err, '补下载原图失败');
+        appendUiLog(msg, 'error');
+        showToast({
+          tone: 'error',
+          title: '补下载原图失败',
+          message: msg,
+        });
       } finally {
         setRescuingKeys((prev) => {
           const next = { ...prev };
@@ -969,6 +1043,7 @@ export function App() {
       saveOpts.aiFilterPromptPresets,
       appendUiLog,
       refreshHealth,
+      showToast,
     ],
   );
 
@@ -1287,16 +1362,22 @@ export function App() {
         refreshRecentTasks();
 
         const meta = activeTaskMetaRef.current;
-        if (meta && (st.status === 'error' || (st.stats?.errors || 0) > 0)) {
-          setFailedRetryInfo(extractFailedRetryFromLogs(allLogsRef.current, meta.platform, meta.basePayload));
+        const retryInfo =
+          meta && (st.status === 'error' || (st.stats?.errors || 0) > 0)
+            ? extractFailedRetryFromLogs(allLogsRef.current, meta.platform, meta.basePayload)
+            : null;
+        if (retryInfo) {
+          setFailedRetryInfo(retryInfo);
         }
 
+        let willContinueQueue = false;
         if (manualStopRef.current || st.status === 'stopped') {
           if (taskQueueRef.current.length > 0) {
             setQueuePaused(true);
             appendUiLog('检测到任务被手动停止，已暂停后续排队任务。', 'warn');
           }
         } else if (!queuePausedRef.current && taskQueueRef.current.length > 0) {
+          willContinueQueue = true;
           const [nextItem, ...rest] = taskQueueRef.current;
           setTaskQueue(rest);
           window.setTimeout(() => {
@@ -1312,6 +1393,50 @@ export function App() {
             });
           }, 350);
         }
+
+        if (!willContinueQueue) {
+          const notifyKey = `${st.task_id ?? 'cur'}:${st.status}:${st.stats?.downloaded || 0}:${st.stats?.errors || 0}`;
+          if (lastNotifiedTaskEndRef.current !== notifyKey) {
+            lastNotifiedTaskEndRef.current = notifyKey;
+            if (st.status === 'error') {
+              showToast({
+                tone: 'error',
+                title: '任务执行含异常',
+                message: `本次下载 ${st.stats?.downloaded || 0} 个文件，含 ${st.stats?.errors || 0} 项异常。`,
+                actionLabel: st.stats?.downloaded ? '查看已下载' : '查看任务历史',
+                onAction: () => {
+                  if (st.stats?.downloaded) {
+                    setDownloadsModalOpen(true);
+                  } else {
+                    setHistoryModalTab('history');
+                    setHistoryModalPresetId('all');
+                    setHistoryModalOpen(true);
+                  }
+                },
+              });
+            } else if (st.status === 'completed') {
+              const dlCount = st.stats?.downloaded || 0;
+              showToast({
+                tone: dlCount > 0 ? 'success' : 'info',
+                title: dlCount > 0 ? '任务已完成' : '任务已结束',
+                message:
+                  dlCount > 0
+                    ? `本次新增下载 ${dlCount} 个文件。`
+                    : '本次未新增文件（可能已被去重跳过或暂无匹配内容）。',
+                actionLabel: dlCount > 0 ? '查看已下载' : '查看去重台账',
+                onAction: () => {
+                  if (dlCount > 0) {
+                    setDownloadsModalOpen(true);
+                  } else {
+                    setHistoryModalTab('history');
+                    setHistoryModalPresetId('all');
+                    setHistoryModalOpen(true);
+                  }
+                },
+              });
+            }
+          }
+        }
       }
     } catch {
       if (statusTimerRef.current !== null) {
@@ -1319,7 +1444,7 @@ export function App() {
         statusTimerRef.current = null;
       }
     }
-  }, [appendUiLog, dispatchTaskSpec, refreshHealth, refreshRecentTasks]);
+  }, [appendUiLog, dispatchTaskSpec, refreshHealth, refreshRecentTasks, showToast]);
 
   const startStatusPolling = useCallback(() => {
     if (statusTimerRef.current !== null) {
@@ -1557,6 +1682,9 @@ export function App() {
       window.clearInterval(healthInterval);
       if (statusTimerRef.current !== null) {
         window.clearInterval(statusTimerRef.current);
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
       }
     };
   }, [refreshHealth, refreshRecentTasks, refreshBuiltinLexicon, startStatusPolling]);
@@ -2090,11 +2218,17 @@ export function App() {
       | { type: 'revertToken'; termIdx: number; lang: TranslateLangCode }
       | { type: 'toggleSynonym'; termIdx: number; lang: TranslateLangCode; synonym: string }
       | { type: 'toggleTerm'; termIdx: number }
+      | { type: 'retry' }
       | { type: 'close' },
   ) => {
     const cur = translators[target];
     if (action.type === 'close') {
       setTranslators((prev) => ({ ...prev, [target]: { ...prev[target], open: false } }));
+      return;
+    }
+    if (action.type === 'retry') {
+      const text = getTargetInput(target);
+      void fetchTranslationForTarget(target, text, true);
       return;
     }
     if (action.type === 'restoreOriginal') {
@@ -2509,11 +2643,13 @@ export function App() {
           setSyncStatusText(
             data.method === 'inpage_search'
               ? '已在右侧 X 搜索框免刷新搜索'
-              : data.inSplitView
-                ? '已在右侧 X 拆分视图打开搜索'
-                : data.created
-                  ? '已在当前窗口右侧打开 X 页面'
-                  : '已在右侧 X 标签页打开搜索',
+              : data.method === 'inpage_navigate'
+                ? '已在右侧 X 页面免刷新跳转'
+                : data.inSplitView
+                  ? '已在右侧 X 拆分视图打开'
+                  : data.created
+                    ? '已在当前窗口右侧打开 X 页面'
+                    : '已在右侧 X 标签页打开',
           );
           window.setTimeout(() => setSyncStatusText(''), 2500);
         } else {
@@ -2686,11 +2822,14 @@ export function App() {
       const res = await consoleApi.pickFolder(saveOpts.outputDir);
       if (res.ok && res.path) {
         setSaveOpts((prev) => ({ ...prev, outputDir: res.path! }));
+        showToast({ tone: 'success', message: `保存目录已切换为：${res.path}` });
       } else if (res.detail) {
         appendUiLog(res.detail, 'info');
       }
     } catch (err) {
-      appendUiLog(formatApiError(err, '选择文件夹失败'), 'warn');
+      const msg = formatApiError(err, '选择文件夹失败');
+      appendUiLog(msg, 'warn');
+      showToast({ tone: 'error', message: msg });
     }
   };
 
@@ -2699,7 +2838,9 @@ export function App() {
       const res = await consoleApi.openFolder(saveOpts.outputDir);
       if (res.message) appendUiLog(res.message, 'info');
     } catch (err) {
-      appendUiLog(formatApiError(err, '打开保存目录失败'), 'warn');
+      const msg = formatApiError(err, '打开保存目录失败');
+      appendUiLog(msg, 'warn');
+      showToast({ tone: 'error', message: msg });
     }
   };
 
@@ -2708,7 +2849,9 @@ export function App() {
       const res = await consoleApi.openHistoryFile();
       if (res.message) appendUiLog(res.message, 'info');
     } catch (err) {
-      appendUiLog(formatApiError(err, '打开去重文本失败'), 'warn');
+      const msg = formatApiError(err, '打开去重文本失败');
+      appendUiLog(msg, 'warn');
+      showToast({ tone: 'error', message: msg });
     }
   };
 
@@ -2749,7 +2892,7 @@ export function App() {
     simulate: boolean,
   ):
     | { ok: true; platform: Platform; label: string; simulate: boolean; payload: Record<string, unknown> }
-    | { ok: false; error: string } => {
+    | { ok: false; error: string; recovery?: { label: string; run: () => void } } => {
     if (activePlatform === 'x') {
       const cleanKeyword = normalizeAdjacentHashtags(searchForm.keyword.trim());
       const linksList = linksForm.batchMode
@@ -2763,11 +2906,31 @@ export function App() {
       if (xMode === 'search') {
         const query = buildSearchQueryParts({ ...searchForm, keyword: cleanKeyword });
         if (!query) {
-          return { ok: false, error: '请至少填写一个搜索关键词、#标签或指定作者用户名。' };
+          return {
+            ok: false,
+            error: '请至少填写一个搜索关键词、#标签或指定作者用户名。',
+            recovery:
+              effectiveWorkspaceTab !== 'target'
+                ? {
+                    label: '返回检索配置',
+                    run: () => setWorkspaceTab('target'),
+                  }
+                : undefined,
+          };
         }
         recordRecentSearch({ ...searchForm, keyword: cleanKeyword });
       } else if (linksList.length === 0) {
-        return { ok: false, error: '请至少粘贴一条有效的 X 链接。' };
+        return {
+          ok: false,
+          error: '请至少粘贴一条有效的 X 链接。',
+          recovery:
+            effectiveWorkspaceTab !== 'target'
+              ? {
+                  label: '返回链接抓取',
+                  run: () => setWorkspaceTab('target'),
+                }
+              : undefined,
+        };
       }
 
       const filenameTpl =
@@ -2797,7 +2960,17 @@ export function App() {
       let resolvedRejectedIds = saveOpts.aiFilterSkipRejectedPresetIds || [];
 
       if (saveOpts.aiFilterEnabled && !resolvedPrompt) {
-        return { ok: false, error: '已开启 AI 识图，请先在「AI 识图」中填写筛选提示词。' };
+        return {
+          ok: false,
+          error: '已开启 AI 识图，请先在「AI 识图」中填写筛选提示词。',
+          recovery: {
+            label: '去填写提示词',
+            run: () => {
+              setActivePlatform('x');
+              setWorkspaceTab('ai');
+            },
+          },
+        };
       }
 
       if (saveOpts.aiFilterEnabled && resolvedPrompt) {
@@ -2988,8 +3161,14 @@ export function App() {
       return { ok: false, error: '请先输入 Telegram 频道、群组或单条消息链接。' };
     }
     if (tgForm.sourceMode === 'dialog' && !tgStatus.isAuthorized) {
-      setTgAuthOpen(true);
-      return { ok: false, error: '请先登录 Telegram 账号后再执行群组扫描与下载。' };
+      return {
+        ok: false,
+        error: '请先登录 Telegram 账号后再执行群组扫描与下载。',
+        recovery: {
+          label: '打开 TG 登录',
+          run: () => setTgAuthOpen(true),
+        },
+      };
     }
     if (
       tgForm.sourceMode === 'dialog' &&
@@ -3059,12 +3238,29 @@ export function App() {
     const spec = buildCurrentTaskSpec(simulate);
     if (!spec.ok) {
       appendUiLog(spec.error, 'error');
+      showToast({
+        tone: 'warning',
+        title: '无法启动任务',
+        message: spec.error,
+        actionLabel: spec.recovery?.label,
+        onAction: spec.recovery?.run,
+      });
       return;
     }
     try {
       await dispatchTaskSpec(spec);
     } catch (err) {
-      appendUiLog(formatApiError(err, `启动 ${spec.platform === 'x' ? 'X' : 'Telegram'} 任务失败`), 'error');
+      const msg = formatApiError(err, `启动 ${spec.platform === 'x' ? 'X' : 'Telegram'} 任务失败`);
+      appendUiLog(msg, 'error');
+      showToast({
+        tone: 'error',
+        title: '启动任务失败',
+        message: msg,
+        actionLabel: '再试一次',
+        onAction: () => {
+          void executeTask(simulate);
+        },
+      });
     }
   };
 
@@ -3072,6 +3268,13 @@ export function App() {
     const spec = buildCurrentTaskSpec(simulate);
     if (!spec.ok) {
       appendUiLog(spec.error, 'error');
+      showToast({
+        tone: 'warning',
+        title: '无法加入队列',
+        message: spec.error,
+        actionLabel: spec.recovery?.label,
+        onAction: spec.recovery?.run,
+      });
       return;
     }
     const item: QueuedTaskItem = {
@@ -3084,6 +3287,10 @@ export function App() {
     };
     setTaskQueue((prev) => [...prev, item]);
     appendUiLog(`已加入执行队列: ${item.label}`, 'info');
+    showToast({
+      tone: 'info',
+      message: `已加入队列：${item.label}`,
+    });
   };
 
   const handleMoveQueueItem = (id: string, delta: -1 | 1) => {
@@ -3180,7 +3387,9 @@ export function App() {
       await consoleApi.updateCore();
       startStatusPolling();
     } catch (err) {
-      appendUiLog(formatApiError(err, '更新内核失败'), 'error');
+      const msg = formatApiError(err, '更新内核失败');
+      appendUiLog(msg, 'error');
+      showToast({ tone: 'error', title: '更新内核失败', message: msg });
     }
   };
 
@@ -3189,8 +3398,10 @@ export function App() {
     try {
       await navigator.clipboard.writeText(text);
       appendUiLog('已复制全部终端日志到剪贴板。', 'info');
+      showToast({ tone: 'success', message: '已复制全部终端日志到剪贴板' });
     } catch {
       appendUiLog('复制失败，请手动选中终端文本复制。', 'warn');
+      showToast({ tone: 'warning', message: '复制失败，请手动选中终端文本复制' });
     }
   };
 
@@ -3198,19 +3409,149 @@ export function App() {
     try {
       await navigator.clipboard.writeText(url);
       appendUiLog(`已复制 X 搜索链接: ${url}`, 'info');
+      showToast({ tone: 'success', message: '已复制 X 搜索链接' });
     } catch {
       appendUiLog('复制链接失败。', 'warn');
+      showToast({ tone: 'warning', message: '复制链接失败，请重试' });
     }
   };
 
   const effectiveWorkspaceTab: WorkspaceTab =
     activePlatform === 'telegram' && workspaceTab === 'ai' ? 'target' : workspaceTab;
 
+  const hasBoundVisionModel = (health.ai_vision_model_catalog || []).some(
+    (it) => it.bound && it.available,
+  );
+  const readinessBlockers: Array<{
+    id: string;
+    tone: 'error' | 'warning';
+    text: string;
+    actionLabel: string;
+    onAction: () => void;
+  }> = [];
+
+  if (!backendAvailable) {
+    readinessBlockers.push({
+      id: 'backend-offline',
+      tone: 'error',
+      text: '本地服务未连接，请确认后台运行后重试。',
+      actionLabel: '重试连接',
+      onAction: () => {
+        void refreshHealth();
+      },
+    });
+  } else if (healthLoaded) {
+    if (activePlatform === 'x' && !health.exe_found) {
+      readinessBlockers.push({
+        id: 'missing-exe',
+        tone: 'warning',
+        text: '未检测到 gallery-dl 内核，X 抓取需先安装或更新内核。',
+        actionLabel: '更新内核',
+        onAction: () => {
+          void handleUpdateCore();
+        },
+      });
+    }
+    if (activePlatform === 'x' && !health.has_token) {
+      readinessBlockers.push({
+        id: 'missing-token',
+        tone: 'warning',
+        text: '尚未配置 X Auth Token，部分内容可能受限。',
+        actionLabel: '配置 Token',
+        onAction: () => {
+          setSettingsInitialTab('general');
+          setSettingsModalOpen(true);
+        },
+      });
+    }
+    if (activePlatform === 'x' && saveOpts.aiFilterEnabled && effectiveWorkspaceTab !== 'ai') {
+      if (!hasBoundVisionModel) {
+        readinessBlockers.push({
+          id: 'missing-ai-model',
+          tone: 'warning',
+          text: '已开启 AI 识图，但尚未绑定可用的 API 与模型。',
+          actionLabel: '绑定模型',
+          onAction: () => {
+            setSettingsInitialTab('models');
+            setSettingsModalOpen(true);
+          },
+        });
+      } else if (!saveOpts.aiFilterPrompt.trim()) {
+        readinessBlockers.push({
+          id: 'missing-ai-prompt',
+          tone: 'warning',
+          text: '已开启 AI 识图，但筛选提示词为空。',
+          actionLabel: '填写提示词',
+          onAction: () => {
+            setActivePlatform('x');
+            setWorkspaceTab('ai');
+          },
+        });
+      }
+    }
+    if (activePlatform === 'telegram' && !tgStatus.isAuthorized) {
+      readinessBlockers.push({
+        id: 'tg-unauthorized',
+        tone: 'warning',
+        text: 'Telegram 尚未登录，群组列表模式需登录后使用（公开链接可直接抓取）。',
+        actionLabel: 'TG 登录',
+        onAction: () => setTgAuthOpen(true),
+      });
+    }
+  }
+
+  const activeAiPreset = (saveOpts.aiFilterPromptPresets || []).find(
+    (p) => p.id === saveOpts.aiFilterActivePresetId,
+  );
+  const activeAiPresetName = activeAiPreset?.name || '';
+  const aiFilterSummary = saveOpts.aiFilterEnabled
+    ? activeAiPresetName
+      ? `AI 识图 · ${activeAiPresetName}`
+      : 'AI 识图已开'
+    : 'AI 识图未开';
+
+  const activeTargetSummary = (() => {
+    if (activePlatform === 'x') {
+      if (xMode === 'search') {
+        const q = buildSearchQueryParts(searchForm).trim();
+        if (q) return q;
+        if (searchForm.author.trim()) return `@${searchForm.author.trim().replace(/^@/, '')}`;
+        return '未填写搜索条件';
+      }
+      if (linksForm.batchMode) {
+        const cnt = extractLinksFromText(linksForm.batchUrls).filter((i) => i.platform === 'x').length;
+        return cnt > 0 ? `批量 X 链接 (${cnt} 条)` : '未填入批量 X 链接';
+      }
+      return linksForm.singleUrl.trim() || '未填写 X 链接';
+    }
+    if (tgForm.sourceMode === 'link') {
+      return tgForm.chatLink.trim() || '未填写 Telegram 链接';
+    }
+    if (tgForm.dialogScope === 'all_chats') {
+      return getAllChatsScopeLabel(tgForm.typeFilter);
+    }
+    if (tgForm.dialogScope === 'folder') {
+      return `文件夹：${tgForm.selectedDialogTitle || tgForm.selectedFolderId}`;
+    }
+    if (tgForm.dialogScope === 'multi') {
+      return tgForm.selectedDialogIds.length > 0
+        ? `已多选 ${tgForm.selectedDialogIds.length} 个对话`
+        : '未勾选群组';
+    }
+    return tgForm.selectedDialogTitle || tgForm.selectedDialogId || '未选择群组';
+  })();
+
   return (
     <div className="min-h-screen md:h-screen md:overflow-hidden flex flex-col bg-[#F4F4F5] dark:bg-[#09090B] transition-colors">
       <Header
         activePlatform={activePlatform}
+        workspaceTab={effectiveWorkspaceTab}
+        xMode={xMode}
+        tgSourceMode={tgForm.sourceMode}
         tgStatus={tgStatus}
+        taskStatus={taskStatus}
+        queueCount={taskQueue.length}
+        aiFilterEnabled={saveOpts.aiFilterEnabled}
         onLaunchXBrowser={() => handleLaunchXBrowser(xBrowserMode || 'dual_tabs')}
         onOpenTgLogin={() => setTgAuthOpen(true)}
         darkMode={darkMode}
@@ -3277,6 +3618,43 @@ export function App() {
         {/* Workspace Stage + Right Monitor Dock */}
         <div className="flex-1 min-w-0 min-h-0 flex flex-col md:flex-row">
           <main className="flex-1 min-w-0 min-h-0 overflow-y-auto ui-scroll bg-white dark:bg-[#111113] transition-colors">
+            {readinessBlockers.length > 0 && (
+              <div
+                id="workspace-readiness-strip"
+                className="border-b border-amber-200/80 dark:border-amber-900/60 bg-amber-50/75 dark:bg-[#19140E]/90 px-4 sm:px-6 py-2"
+              >
+                <div className="max-w-5xl mx-auto flex flex-wrap items-center gap-2 text-xs">
+                  {readinessBlockers.map((blocker) => (
+                    <div
+                      key={blocker.id}
+                      className={`inline-flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1 border ${
+                        blocker.tone === 'error'
+                          ? 'border-rose-300 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200'
+                          : 'border-amber-200 dark:border-amber-800/70 bg-white/80 dark:bg-zinc-900/75 text-amber-900 dark:text-amber-200'
+                      }`}
+                    >
+                      {blocker.id === 'tg-unauthorized' ? (
+                        <ShieldCheck className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      ) : blocker.id === 'missing-ai-model' ? (
+                        <KeyRound className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      ) : blocker.id === 'backend-offline' ? (
+                        <RefreshCw className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      )}
+                      <span>{blocker.text}</span>
+                      <button
+                        type="button"
+                        onClick={blocker.onAction}
+                        className="ui-btn-tactile px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-[11px] font-medium cursor-pointer transition-colors"
+                      >
+                        {blocker.actionLabel}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="max-w-5xl mx-auto w-full">
               <div
                 key={activePlatform}
@@ -3382,11 +3760,22 @@ export function App() {
                 onChangeModelParams={handleChangeModelParams}
                 onCommitModelParams={handleCommitModelParams}
                 onResetModelParams={handleResetModelParams}
+                aiFilterEnabled={saveOpts.aiFilterEnabled}
+                aiActivePresetName={activeAiPresetName}
+                outputDir={saveOpts.outputDir}
+                folderMode={saveOpts.folderMode}
+                useArchive={saveOpts.useArchive}
+                onOpenAiVision={() => {
+                  setActivePlatform('x');
+                  setWorkspaceTab('ai');
+                }}
+                onOpenSaveDrawer={() => setSaveDrawerOpen(true)}
               />
             ) : (
               <TelegramWorkspace
                 tgStatus={tgStatus}
                 dialogs={tgDialogs}
+                dialogsLoading={tgDialogsLoading}
                 folders={tgFolders}
                 form={tgForm}
                 onUpdateForm={(patch) => {
@@ -3415,6 +3804,7 @@ export function App() {
                 onDeleteLexiconCategory={handleDeleteLexiconCategory}
                 onReorderLexiconCategories={handleReorderLexiconCategories}
                 onOpenTgLogin={() => setTgAuthOpen(true)}
+                onRefreshDialogs={() => refreshTgDialogs(true)}
                 activeModel={health.grok_model || ''}
                 modelParams={modelParams}
                 modelCatalog={health.ai_vision_model_catalog || []}
@@ -3427,6 +3817,10 @@ export function App() {
                 onChangeModelParams={handleChangeModelParams}
                 onCommitModelParams={handleCommitModelParams}
                 onResetModelParams={handleResetModelParams}
+                outputDir={saveOpts.outputDir}
+                folderMode={saveOpts.folderMode}
+                useArchive={saveOpts.useArchive}
+                onOpenSaveDrawer={() => setSaveDrawerOpen(true)}
                   />
                 )}
               </div>
@@ -3450,6 +3844,7 @@ export function App() {
                       setSettingsInitialTab('models');
                       setSettingsModalOpen(true);
                     }}
+                    healthLoaded={healthLoaded}
                     aiRejectedCount={aiFilterCounts.rejected}
                     aiPassedCount={aiFilterCounts.passed}
                     aiFilterCounts={aiFilterCounts}
@@ -3461,6 +3856,11 @@ export function App() {
                       setHistoryModalPresetId(presetId || 'all');
                       setHistoryModalOpen(true);
                     }}
+                    targetSummaryText={activeTargetSummary}
+                    isTaskRunning={taskStatus.status === 'running'}
+                    onBackToTarget={() => setWorkspaceTab('target')}
+                    onRunSimulate={() => executeTask(true)}
+                    onStartDownload={() => executeTask(false)}
                   />
                 </div>
               )}
@@ -3502,6 +3902,20 @@ export function App() {
           }}
           onRescueAiItems={handleRescueAiItems}
           rescuingKeys={rescuingKeys}
+          onOpenDownloads={() => setDownloadsModalOpen(true)}
+          onOpenAiHistory={(tab, presetId) => {
+            setHistoryModalTab(tab);
+            setHistoryModalPresetId(presetId || 'all');
+            setHistoryModalOpen(true);
+          }}
+          onOpenOutputFolder={handleOpenFolder}
+          onOpenLedger={() => {
+            setHistoryModalTab('history');
+            setHistoryModalPresetId('all');
+            setHistoryModalOpen(true);
+          }}
+          targetSummary={activeTargetSummary}
+          aiFilterSummary={aiFilterSummary}
         />
         </div>
       </div>
@@ -3535,12 +3949,14 @@ export function App() {
         onSaved={() => {
           tempPendingRef.current = false;
           refreshHealth();
-          appendUiLog('Token 与代理设置已保存生效。', 'success');
+          appendUiLog('设置与模型已保存生效。', 'success');
+          showToast({ tone: 'success', message: '设置已保存生效' });
         }}
         onBackupImported={() => {
           refreshHealth();
           refreshBuiltinLexicon();
           appendUiLog('备份数据已导入，设置与词库已刷新。', 'success');
+          showToast({ tone: 'success', message: '备份数据已导入，设置与词库已刷新' });
         }}
       />
       <TgAuthModal
@@ -3551,11 +3967,13 @@ export function App() {
           if (dialogs) setTgDialogs(dialogs);
           if (folders) setTgFolders(folders);
           refreshHealth();
+          showToast({ tone: 'success', message: 'Telegram 账号已登录，对话列表已同步' });
         }}
         onLoggedOut={() => {
           setTgDialogs([]);
           setTgFolders([]);
           refreshHealth();
+          showToast({ tone: 'info', message: '已退出当前 Telegram 账号' });
         }}
       />
       <DownloadsModal
@@ -3575,6 +3993,12 @@ export function App() {
         onAiRescued={(msg) => {
           appendUiLog(msg, 'success');
           refreshHealth();
+          showToast({
+            tone: 'success',
+            message: msg,
+            actionLabel: '查看已下载',
+            onAction: () => setDownloadsModalOpen(true),
+          });
         }}
         outputDir={saveOpts.outputDir}
         folderMode={saveOpts.folderMode}
@@ -3582,6 +4006,7 @@ export function App() {
         windowsFilenames={saveOpts.advWindowsFilenames}
         onOpenUrl={handleOpenSourceUrl}
       />
+      <WorkflowToastBanner toast={toast} onDismiss={dismissToast} />
     </div>
   );
 }

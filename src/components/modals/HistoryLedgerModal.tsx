@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Database,
@@ -8,6 +8,7 @@ import {
   Film,
   Image as ImageIcon,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   X,
@@ -57,10 +58,20 @@ const LedgerThumbnail: React.FC<{
   onClick?: () => void;
 }> = ({ src, alt, isVideo = false, onClick }) => {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(src ? 'loading' : 'error');
+  const imgRef = useRef<HTMLImageElement>(null);
 
-  useEffect(() => {
-    setStatus(src ? 'loading' : 'error');
-  }, [src]);
+  useLayoutEffect(() => {
+    if (isVideo || !src) {
+      setStatus(src ? 'loading' : 'error');
+      return;
+    }
+    const el = imgRef.current;
+    if (el && el.complete) {
+      setStatus(el.naturalWidth > 0 ? 'loaded' : 'error');
+    } else {
+      setStatus('loading');
+    }
+  }, [src, isVideo]);
 
   if (isVideo) {
     return (
@@ -99,9 +110,9 @@ const LedgerThumbnail: React.FC<{
         <div className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
       )}
       <img
+        ref={imgRef}
         src={src}
         alt={alt}
-        loading="lazy"
         referrerPolicy="no-referrer"
         onLoad={() => setStatus('loaded')}
         onError={() => setStatus('error')}
@@ -143,10 +154,12 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   const [aiCounts, setAiCounts] = useState<AiFilterCounts>({ passed: 0, rejected: 0, byPreset: {} });
   const [loading, setLoading] = useState(false);
   const [rescuingId, setRescuingId] = useState<number | null>(null);
+  const [rejectingId, setRejectingId] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [statusNotice, setStatusNotice] = useState('');
   const [armedClearAll, setArmedClearAll] = useState(false);
   const [previewItem, setPreviewItem] = useState<PreviewTarget | null>(null);
+  const [previewError, setPreviewError] = useState(false);
 
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
@@ -247,6 +260,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         .catch(() => {});
     }
   }, [open, initialTab, initialPresetId, reloadCurrentTab]);
+
+  useEffect(() => {
+    setPreviewError(false);
+  }, [previewItem?.src]);
 
   useEffect(() => {
     if (!open) return;
@@ -381,6 +398,36 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
     }
   };
 
+  const handleRejectRecord = async (record: AiFilterRecord) => {
+    if (rejectingId !== null || rescuingId !== null) return;
+    setRejectingId(record.id);
+    setError('');
+    setStatusNotice('');
+    try {
+      const matchedPreset = presets.find((p) => p.id === record.preset_id);
+      const res = await consoleApi.rejectAiFilterRecord({
+        id: record.id,
+        output_dir: outputDir.trim() || './downloads',
+        preset_folder: matchedPreset?.folderName || '',
+      });
+      if (res.counts) {
+        setAiCounts(res.counts);
+        onAiCountsChanged?.(res.counts);
+      }
+      if (typeof res.historyTotal === 'number') {
+        setTotal(res.historyTotal);
+        onChanged(res.historyTotal);
+      }
+      const msg = `已移入淘汰${res.deletedFile ? '（并删本地图）' : ''}：${record.filename || record.x_pair_key}`;
+      setStatusNotice(msg);
+      await loadAiRecords('passed', search, selectedPresetFilter);
+    } catch (err) {
+      setError(formatApiError(err, '移入淘汰失败'));
+    } finally {
+      setRejectingId(null);
+    }
+  };
+
   const handleClearAll = async () => {
     if (!armedClearAll) {
       setArmedClearAll(true);
@@ -445,7 +492,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               <span className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center">
                 <Database className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
               </span>
-              <span>台账管理</span>
+              <span>去重台账</span>
             </h3>
             <button
               type="button"
@@ -460,7 +507,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
           <nav className="flex items-center gap-6 overflow-x-auto text-xs" aria-label="台账分类">
             {(
               [
-                { id: 'history', label: `全局去重台账 (${total})` },
+                { id: 'history', label: `全局去重记录 (${total})` },
                 { id: 'rejected', label: `AI 淘汰记录 (${aiCounts.rejected})` },
                 { id: 'passed', label: `AI 通过记录 (${aiCounts.passed})` },
               ] as Array<{ id: HistoryLedgerTab; label: string }>
@@ -573,12 +620,19 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         </div>
 
         {error && (
-          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 border-b border-rose-200 dark:border-rose-900">
-            {error}
+          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 border-b border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2 shrink-0">
+            <span className="truncate">{error}</span>
+            <button
+              type="button"
+              onClick={() => void reloadCurrentTab(activeTab, search, selectedPresetFilter)}
+              className="ui-btn-tactile shrink-0 px-2 py-0.5 rounded border border-rose-300 dark:border-rose-800 bg-white dark:bg-zinc-900 text-rose-700 dark:text-rose-300 hover:bg-rose-100/70 cursor-pointer"
+            >
+              重试
+            </button>
           </div>
         )}
         {statusNotice && (
-          <div className="px-5 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300 border-b border-emerald-200 dark:border-emerald-900">
+          <div className="px-5 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300 border-b border-emerald-200 dark:border-emerald-900 shrink-0">
             {statusNotice}
           </div>
         )}
@@ -586,11 +640,50 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/80 text-xs">
           {activeTab === 'history' ? (
             loading && entries.length === 0 ? (
-              <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">加载中...</div>
-            ) : entries.length === 0 ? (
-              <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">
-                {search ? '无匹配记录' : '暂无记录'}
+              <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-400 dark:text-zinc-500">
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                <span>正在加载记录...</span>
               </div>
+            ) : entries.length === 0 ? (
+              search.trim() ? (
+                <div className="py-12 px-4 text-center space-y-2.5 text-zinc-500 dark:text-zinc-400">
+                  <p>没有匹配「{search.trim()}」的去重记录</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      void loadHistory('');
+                    }}
+                    className="ui-btn-tactile h-7 px-3 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    清空搜索
+                  </button>
+                </div>
+              ) : (
+                <div className="py-12 px-4 text-center space-y-2 text-zinc-500 dark:text-zinc-400">
+                  <p className="font-medium text-zinc-700 dark:text-zinc-300">全局去重台账为空</p>
+                  <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                    完成下载任务后会自动写入去重记录，用于跳过已抓过的推文与文件
+                  </p>
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void loadHistory(search)}
+                      className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-3 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>刷新</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="ui-btn-tactile h-7 px-3 rounded-md bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 font-medium cursor-pointer"
+                    >
+                      关闭返回
+                    </button>
+                  </div>
+                </div>
+              )
             ) : (
               entries.map((entry, idx) => {
                 const jumpUrl = resolveRecordJumpUrl({
@@ -599,6 +692,14 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                   filename: entry.filename,
                 });
                 const isVideo = VIDEO_EXT_RE.test(entry.filename || '');
+                const pidRaw = String(entry.platformId || '').trim();
+                const pidSub = pidRaw.startsWith('x:') ? pidRaw.slice(2).trim() : '';
+                const fnamePairM = (entry.filename || '').match(/(\d{15,20})_(\d{1,3})(?=[._\s-]|$)/);
+                const xPairKey = pidSub.includes('_')
+                  ? pidSub
+                  : fnamePairM
+                    ? `${fnamePairM[1]}_${fnamePairM[2]}`
+                    : '';
                 const tweetId =
                   extractTweetIdFromText(entry.platformId) ||
                   extractTweetIdFromText(entry.url) ||
@@ -609,6 +710,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                       dir: outputDir,
                       filename: entry.filename,
                       platformId: entry.platformId,
+                      xPairKey,
                       xTweetId: tweetId,
                     });
                 const displayTitle = entry.filename || entry.platformId;
@@ -665,8 +767,8 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                         <button
                           type="button"
                           onClick={() => openTargetUrl(jumpUrl)}
-                          title={`源地址：${jumpUrl}`}
-                          aria-label="源地址"
+                          title={`打开原帖：${jumpUrl}`}
+                          aria-label="打开原帖"
                           className="ui-btn-tactile inline-flex items-center justify-center w-7 h-7 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors shrink-0"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
@@ -685,11 +787,55 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               })
             )
           ) : loading && aiRecords.length === 0 ? (
-            <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">加载中...</div>
-          ) : aiRecords.length === 0 ? (
-            <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">
-              {search ? '无匹配记录' : '暂无记录'}
+            <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-400 dark:text-zinc-500">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span>正在加载记录...</span>
             </div>
+          ) : aiRecords.length === 0 ? (
+            search.trim() || selectedPresetFilter !== 'all' ? (
+              <div className="py-12 px-4 text-center space-y-2.5 text-zinc-500 dark:text-zinc-400">
+                <p>
+                  当前筛选条件下暂无{activeTab === 'rejected' ? '淘汰' : '通过'}记录
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setSelectedPresetFilter('all');
+                    void loadAiRecords(activeTab, '', 'all');
+                  }}
+                  className="ui-btn-tactile h-7 px-3 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  重置筛选
+                </button>
+              </div>
+            ) : (
+              <div className="py-12 px-4 text-center space-y-2 text-zinc-500 dark:text-zinc-400">
+                <p className="font-medium text-zinc-700 dark:text-zinc-300">
+                  暂无 AI {activeTab === 'rejected' ? '淘汰' : '通过'}记录
+                </p>
+                <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                  开启「AI 识图」并执行检索下载后，{activeTab === 'rejected' ? '被判定跳过' : '筛选命中'}的图片会汇总于此
+                </p>
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void loadAiRecords(activeTab, search, selectedPresetFilter)}
+                    className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-3 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>刷新</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="ui-btn-tactile h-7 px-3 rounded-md bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 font-medium cursor-pointer"
+                  >
+                    关闭返回
+                  </button>
+                </div>
+              </div>
+            )
           ) : (
             aiRecords.map((rec) => {
               const jumpUrl = resolveRecordJumpUrl({
@@ -788,8 +934,8 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                       <button
                         type="button"
                         onClick={() => openTargetUrl(jumpUrl)}
-                        title={`源地址：${jumpUrl}`}
-                        aria-label="源地址"
+                        title={`打开原帖：${jumpUrl}`}
+                        aria-label="打开原帖"
                         className="ui-btn-tactile inline-flex items-center justify-center w-7 h-7 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors shrink-0"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
@@ -804,6 +950,18 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                       >
                         <Download className="w-3 h-3" />
                         <span>{rescuingId === rec.id ? '下载中...' : '补下载'}</span>
+                      </button>
+                    )}
+                    {activeTab === 'passed' && (
+                      <button
+                        type="button"
+                        disabled={rejectingId === rec.id}
+                        onClick={() => void handleRejectRecord(rec)}
+                        title="删除本地图片、清除去重记录并移入 AI 淘汰记录"
+                        className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/60 disabled:opacity-50 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>{rejectingId === rec.id ? '处理中...' : '移入淘汰'}</span>
                       </button>
                     )}
                     <button
@@ -843,8 +1001,8 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => openTargetUrl(previewItem.jumpUrl!)}
-                      title={`源地址：${previewItem.jumpUrl}`}
-                      aria-label="源地址"
+                      title={`打开原帖：${previewItem.jumpUrl}`}
+                      aria-label="打开原帖"
                       className="p-2 rounded-lg bg-zinc-900/80 border border-zinc-700 text-zinc-200 hover:text-white hover:bg-zinc-800 cursor-pointer"
                     >
                       <ExternalLink className="w-4 h-4" />
@@ -860,12 +1018,29 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                   </button>
                 </div>
               </div>
-              <img
-                src={previewItem.src}
-                alt={previewItem.title}
-                referrerPolicy="no-referrer"
-                className="max-w-[90vw] max-h-[80vh] rounded-xl object-contain shadow-2xl border border-zinc-800 bg-zinc-950"
-              />
+              {previewError || !previewItem.src ? (
+                <div className="w-72 h-48 rounded-xl border border-zinc-800 bg-zinc-950 flex flex-col items-center justify-center gap-2 text-zinc-400 text-xs">
+                  <ImageIcon className="w-6 h-6 text-zinc-500" />
+                  <span>无法加载大图预览</span>
+                  {previewItem.jumpUrl && (
+                    <button
+                      type="button"
+                      onClick={() => openTargetUrl(previewItem.jumpUrl!)}
+                      className="px-2.5 py-1 rounded-md border border-zinc-700 text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                    >
+                      打开原帖
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <img
+                  src={previewItem.src}
+                  alt={previewItem.title}
+                  referrerPolicy="no-referrer"
+                  onError={() => setPreviewError(true)}
+                  className="max-w-[90vw] max-h-[80vh] rounded-xl object-contain shadow-2xl border border-zinc-800 bg-zinc-950"
+                />
+              )}
             </div>
           </div>,
           document.body,

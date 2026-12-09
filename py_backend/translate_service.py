@@ -883,17 +883,14 @@ def _translate_batch_with_grok_sync(
                     f"[Grok API] 请求超时 ({route_label}, >{int(GROK_API_TIMEOUT_SEC)}s) endpoint={endpoint} model={model}: {exc}",
                     file=sys.stderr,
                 )
-                attempt_logs.append(f"{route_label}: {t_msg}")
-                if primary_err is None:
-                    primary_err = GrokTimeoutError(t_msg)
-            else:
-                print(
-                    f"[Grok API] 网络连接异常 ({route_label}) endpoint={endpoint} model={model}: {exc}",
-                    file=sys.stderr,
-                )
-                attempt_logs.append(f"{route_label}: {exc}")
-                if primary_err is None:
-                    primary_err = exc
+                raise GrokTimeoutError(t_msg) from exc
+            print(
+                f"[Grok API] 网络连接异常 ({route_label}) endpoint={endpoint} model={model}: {exc}",
+                file=sys.stderr,
+            )
+            attempt_logs.append(f"{route_label}: {exc}")
+            if primary_err is None:
+                primary_err = exc
             continue
 
         if status_code < 200 or status_code >= 300:

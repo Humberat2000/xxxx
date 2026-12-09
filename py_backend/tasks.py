@@ -233,11 +233,11 @@ class LocalTaskManager:
                         self.status = "completed" if code == 0 else "error"
                     final_status = self.status
                 if was_stopped:
-                    self.append_log("任务已由用户手动停止（已强制结束后台下载进程树）。", "warn")
+                    self.append_log("任务已停止", "warn")
                 elif code == 0:
-                    self.append_log("任务执行完毕 (退出码 0)。", "success")
+                    self.append_log("任务完成", "success")
                 else:
-                    self.append_log(f"任务结束，退出码: {code}", "error", "errors")
+                    self.append_log(f"任务异常结束 ({code})", "error", "errors")
                 self._persist_finish(final_status, code)
             except Exception as exc:
                 with self._lock:
@@ -284,7 +284,7 @@ class LocalTaskManager:
                     final_status = self.status
                     final_code = self.exit_code
                 if final_status == "completed":
-                    self.append_log("任务执行完毕 (退出码 0)。", "success")
+                    self.append_log("任务完成", "success")
                 self._persist_finish(final_status, final_code)
             except asyncio.CancelledError:
                 with self._lock:
@@ -324,7 +324,7 @@ class LocalTaskManager:
         if atask and not atask.done():
             atask.cancel()
         if not proc:
-            self.append_log("任务已由用户手动停止。", "warn")
+            self.append_log("任务已停止", "warn")
         self._persist_finish("stopped", 130)
         return True
 

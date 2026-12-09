@@ -27,7 +27,7 @@ from .db import (
     load_ai_filter_index,
     upsert_ai_filter_record,
 )
-from .files_service import scan_folder_media_index, strip_ext_lower
+from .files_service import invalidate_local_thumb_index_cache, scan_folder_media_index, strip_ext_lower
 from .tasks import task_manager
 from .translate_service import (
     GrokTimeoutError,
@@ -44,7 +44,7 @@ except Exception:
     ImageOps = None  # type: ignore
 
 AI_VISION_TIMEOUT_SEC = 45.0
-MAX_THUMB_EDGE = 680
+MAX_THUMB_EDGE = 512
 MAX_THUMB_BYTES = 12 * 1024 * 1024
 MAX_ORIG_BYTES = 45 * 1024 * 1024
 
@@ -472,7 +472,7 @@ def analyze_image_with_ai_sync(
             "role": "user",
             "content": [
                 {"type": "text", "text": user_prompt},
-                {"type": "image_url", "image_url": {"url": data_uri, "detail": "auto"}},
+                {"type": "image_url", "image_url": {"url": data_uri, "detail": "low"}},
             ],
         },
     ]
@@ -595,12 +595,14 @@ def analyze_image_with_ai_sync(
             }
         except Exception as exc:
             last_exc = exc
+            if _is_timeout_exception(exc):
+                raise GrokTimeoutError("AI 识图请求超时（超过45秒未响应），已中止重试避免重复计费") from exc
             if idx + 1 < len(routes):
-                # Network/timeout/transport retry across direct <-> proxy
-                if _is_timeout_exception(exc) or isinstance(exc, (urllib.error.URLError, OSError, socket.error)):
+                # Fast network/proxy transport fallback across direct <-> proxy (never retry after read timeout)
+                if isinstance(exc, (urllib.error.URLError, OSError, socket.error)):
                     continue
                 low_e = str(exc).lower()
-                if any(k in low_e for k in ("connection", "ssl", "eof", "proxy", "timed out", "timeout", "reset")):
+                if any(k in low_e for k in ("connection", "ssl", "eof", "proxy", "reset")) and "timeout" not in low_e and "timed out" not in low_e:
                     continue
             raise
 
@@ -1209,11 +1211,7 @@ def start_x_ai_filtered_task(
             }
             task_manager.set_ai_filter(state)
             task_manager.append_log(
-                f"[AI 视觉筛选] 当前预设: 「{active_preset_name}」｜独立目录: {preset_folder_name}/｜识图模型: {active_model} ({effective_vision_effort})｜每批并发: {batch_size} 张｜目标: {max_images} 张｜异常策略: {'跳过不下载' if error_policy == 'skip' else '无法判断时仍下载'}",
-                "info",
-            )
-            task_manager.append_log(
-                f"正在抓取未处理的新图（独立去重模式：仅校验所选 AI 预设通过/淘汰库及 {preset_folder_name}/ 目录内已有图片）...",
+                f"[AI 筛选] {active_preset_name} ({preset_folder_name}/) | {active_model} ({effective_vision_effort}) | 并发 {batch_size} | 目标 {max_images} | 异常:{'跳过' if error_policy == 'skip' else '下载'}",
                 "info",
             )
 
@@ -1231,7 +1229,7 @@ def start_x_ai_filtered_task(
 
             raw_items = parse_gallery_dl_json_output(raw_stdout)
             if rc != 0 and not raw_items:
-                task_manager.append_log(f"gallery-dl 元数据解析结束 (退出码 {rc})，未获取到可处理的新图条目。", "warn")
+                task_manager.append_log(f"未获取到可处理的新图条目 (退出码 {rc})", "warn")
 
             folder_mode = str(payload.get("folder_mode") or "flat")
             caption_mode = str(payload.get("caption_mode") or "txt")
@@ -1319,12 +1317,12 @@ def start_x_ai_filtered_task(
 
             extra_stats = []
             if videos_filtered > 0:
-                extra_stats.append(f"视频/GIF 过滤 {videos_filtered} 条")
+                extra_stats.append(f"过滤视频 {videos_filtered}")
             if dedup_skipped > 0:
-                extra_stats.append(f"预设去重跳过 {dedup_skipped} 条")
-            suffix_note = f"（{'，'.join(extra_stats)}）" if extra_stats else "（已自动过滤视频/GIF 及所选预设历史记录）"
+                extra_stats.append(f"去重跳过 {dedup_skipped}")
+            suffix_note = f" · {' / '.join(extra_stats)}" if extra_stats else ""
             task_manager.append_log(
-                f"[AI 视觉筛选] 候选 {len(candidates)} 张（目标新增下载 {max_images} 张，分 {total_batches} 批）{suffix_note}。",
+                f"[AI 筛选] 候选 {len(candidates)} 张 · 分 {total_batches} 批（目标 {max_images} 张{suffix_note}）",
                 "info",
             )
 
@@ -1411,7 +1409,7 @@ def start_x_ai_filtered_task(
                 state["batch_index"] = b_idx + 1
                 task_manager.set_ai_filter(state)
                 task_manager.append_log(
-                    f"[AI 第 {b_idx + 1}/{total_batches} 批] 正在并发拉取缩略图并识别 {len(batch)} 张图片（已新增下载 {downloaded_count}/{max_images}）...",
+                    f"[AI 批次 {b_idx + 1}/{total_batches}] 并发 {len(batch)} 张（已保存 {downloaded_count}/{max_images}）",
                     "info",
                 )
 
@@ -1489,7 +1487,7 @@ def start_x_ai_filtered_task(
                             should_download = True
                             src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
                             task_manager.append_log(
-                                f"[AI 异常兜底下载] {cand['filename']} ({err_msg}){src_suffix}",
+                                f"[AI 兜底保存] {cand['filename']} ({err_msg}){src_suffix}",
                                 "warn",
                                 "errors",
                             )
@@ -1546,9 +1544,10 @@ def start_x_ai_filtered_task(
                             if target_path.exists() and not no_skip and skip_by_name:
                                 state["skipped"] += 1
                                 src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
-                                task_manager.append_log(f"# [预设目录已存在跳过] {preset_folder_name}/{target_path.name}{src_suffix}", "skip", "skipped")
+                                task_manager.append_log(f"# [已存在跳过] {preset_folder_name}/{target_path.name}{src_suffix}", "skip", "skipped")
                             else:
                                 await asyncio.to_thread(_write_atomic_bytes, target_path, hd_bytes)
+                                invalidate_local_thumb_index_cache()
                                 await asyncio.to_thread(_apply_meta_mtime, target_path, cand["meta"], sync_mtime)
                                 if cand["tweet_id"] and cand["tweet_id"] not in written_sidecar_tids:
                                     await asyncio.to_thread(
@@ -1619,14 +1618,14 @@ def start_x_ai_filtered_task(
                                 else:
                                     src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
                                     task_manager.append_log(
-                                        f"[AI 兜底已保存] {rel}{src_suffix}",
+                                        f"[AI 兜底保存] {rel}{src_suffix}",
                                         "success",
                                         "downloaded",
                                     )
                         except Exception as dl_exc:
                             state["errors"] += 1
                             task_manager.append_log(
-                                f"[错误] 原图下载失败 ({cand['filename']}): {dl_exc}",
+                                f"[错误] 原图失败 ({cand['filename']}): {dl_exc}",
                                 "error",
                                 "errors",
                             )
@@ -1635,7 +1634,7 @@ def start_x_ai_filtered_task(
             state["phase"] = "done"
             task_manager.set_ai_filter(state)
             task_manager.append_log(
-                f"[AI 视觉筛选完成] 预设「{active_preset_name}」已识别 {state['processed']} 张｜新增下载 {downloaded_count}/{max_images} 张（保存至 {preset_folder_name}/）｜AI 跳过 {state['skipped']} 张｜异常 {state['errors']} 条。",
+                f"[AI 完成] {active_preset_name}: 已审 {state['processed']} | 保存 {downloaded_count}/{max_images} -> {preset_folder_name}/ | 跳过 {state['skipped']} | 异常 {state['errors']}",
                 "info",
             )
         finally:
@@ -1741,6 +1740,7 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
                 include_twitter_subdir=False,
             )
             await asyncio.to_thread(_write_atomic_bytes, target_path, hd_bytes)
+            invalidate_local_thumb_index_cache()
             source_url = str(item.get("source_url") or (f"https://x.com/{author}/status/{tid}" if tid else "")).strip()
 
             append_history_entry(target_path.name, f"x:{pair_key}", source_url)

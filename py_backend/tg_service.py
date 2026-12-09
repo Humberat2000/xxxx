@@ -687,8 +687,12 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
         global_hist = load_history_index()
         root_folder_media = scan_folder_media_index(resolved_dir) if skip_by_name else {"count": 0}
         if use_archive or skip_by_name:
-            extra_m = f"与保存目录已有媒体（{root_folder_media['count']} 个）" if skip_by_name else ""
-            task_manager.append_log(f"已加载全局去重记录（{global_hist['total']} 条）{extra_m}，命中将自动跳过。", "info")
+            parts_d = []
+            if use_archive:
+                parts_d.append(f"历史 {global_hist['total']}")
+            if skip_by_name:
+                parts_d.append(f"目录 {root_folder_media['count']}")
+            task_manager.append_log(f"已载入去重: {' / '.join(parts_d)}", "info")
 
         if media_type == "photos":
             tl_filter = tl_types.InputMessagesFilterPhotos()
@@ -853,7 +857,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             by_chat_retry: Dict[str, List[int]] = {}
             for rt_cid, rt_mid in retry_targets:
                 by_chat_retry.setdefault(rt_cid, []).append(rt_mid)
-            task_manager.append_log(f"正在精确拉取 {len(retry_targets)} 条待重试消息...")
+            task_manager.append_log(f"拉取 {len(retry_targets)} 条重试消息...")
             for cid, mids in by_chat_retry.items():
                 if stop_ev.is_set():
                     break
@@ -868,7 +872,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
         elif source_mode == "dialog" and dialog_scope == "all_chats":
             if tags:
                 queries = tg_search_queries or (tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)])
-                task_manager.append_log(f"正在通过 Telegram「我的聊天」全局检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
+                task_manager.append_log(f"TG 全局检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）")
                 global_anchors: List[Tuple[Any, str, int, str, str, str]] = []
                 for q in queries:
                     if stop_ev.is_set():
@@ -942,7 +946,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                             except Exception:
                                 pass
             else:
-                task_manager.append_log(f"未填写标签：开始遍历已加群组与频道（共 {len(target_dialog_ids)} 个对话，{limit_desc}）...")
+                task_manager.append_log(f"遍历 {len(target_dialog_ids)} 个群组/频道（{limit_desc}）")
                 for idx_d, did in enumerate(target_dialog_ids):
                     if stop_ev.is_set() or (message_limit > 0 and len(collected) >= message_limit):
                         break
@@ -952,7 +956,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
                     await scan_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem)
         elif source_mode == "dialog" and dialog_scope in ("folder", "multi"):
-            task_manager.append_log(f"正在检索{target_label}内的 {len(target_dialog_ids)} 个群组/频道（{limit_desc}）...")
+            task_manager.append_log(f"检索 {target_label}（{len(target_dialog_ids)} 个对话 · {limit_desc}）")
             for idx_d, did in enumerate(target_dialog_ids):
                 if stop_ev.is_set() or (message_limit > 0 and len(collected) >= message_limit):
                     break
@@ -963,9 +967,9 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
                     await scan_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem)
                 except Exception as exc:
-                    task_manager.append_log(f"[警告] 读取群组「{dlg['title'] if dlg else did}」失败: {exc}", "warn")
+                    task_manager.append_log(f"[警告] 读取「{dlg['title'] if dlg else did}」失败: {exc}", "warn")
         else:
-            task_manager.append_log(f"正在定位目标对话: {target_label} ...")
+            task_manager.append_log(f"目标对话: {target_label}")
             ent = tg_mgr.entity_map.get(str(target_query)) if source_mode == "dialog" else None
             if ent is None:
                 ent = await client.get_entity(target_query)
@@ -973,21 +977,21 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             ctitle = str(getattr(ent, "title", None) or getattr(ent, "username", None) or target_label)
             cuser = str(getattr(ent, "username", None) or "")
             if explicit_message_ids:
-                task_manager.append_log(f"正在精确拉取 {len(explicit_message_ids)} 条指定消息...")
+                task_manager.append_log(f"拉取 {len(explicit_message_ids)} 条指定消息...")
                 await fetch_exact_messages(ent, cid, ctitle, cuser, explicit_message_ids, include_album=False)
             elif source_mode == "link" and link_msg_id is not None:
-                task_manager.append_log(f"检测到单条消息链接，正在精准获取消息 #{link_msg_id}{'（仅单条）' if link_single_only else '（含同组相册）'}...")
+                task_manager.append_log(f"拉取消息 #{link_msg_id}{'（单条）' if link_single_only else '（含相册）'}")
                 await fetch_exact_messages(ent, cid, ctitle, cuser, [link_msg_id], include_album=not link_single_only)
             else:
                 if tags:
-                    task_manager.append_log(f"正在通过 Telegram「看此聊天」服务端检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）...")
+                    task_manager.append_log(f"TG 服务端检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}）")
                 else:
-                    task_manager.append_log(f"开始拉取群组「{ctitle}」最新媒体消息（{limit_desc}）...")
+                    task_manager.append_log(f"拉取「{ctitle}」媒体（{limit_desc}）")
                 await scan_entity(ent, cid, ctitle, cuser, iter_limit)
 
         sorted_items = sorted(collected.values(), key=lambda it: (int(getattr(it["msg"], "date", None).timestamp() if getattr(it["msg"], "date", None) else 0), int(it["msg"].id)), reverse=True)
         if not stop_ev.is_set() and tags and link_msg_id is None and not retry_targets:
-            task_manager.append_log(f"服务端直搜完成，共命中 {len(sorted_items)} 条候选媒体消息。", "info")
+            task_manager.append_log(f"命中 {len(sorted_items)} 条候选消息", "info")
 
         archive_cache: Dict[Path, Tuple[Path, set]] = {}
         stems_cache: Dict[Path, set] = {}
@@ -1045,7 +1049,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             check_global_hist = use_archive
 
             if check_global_hist and (akey in global_hist["tg_keys"] or akey in arch_keys):
-                task_manager.append_log(f"# 消息 #{mid} 命中全局去重记录，跳过 {murl}", "skip", "skipped")
+                task_manager.append_log(f"# [去重跳过] #{mid}{f' | {murl}' if murl else ''}", "skip", "skipped")
                 continue
 
             sender_label = str(getattr(msg, "sender_id", None) or cuser or ctitle)
@@ -1056,17 +1060,17 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             fstem = fstem_orig.lower()
 
             if check_global_hist and fstem in global_hist["tg_stems"]:
-                task_manager.append_log(f"# {fname} 命中全局去重记录，跳过 {murl}", "skip", "skipped")
+                task_manager.append_log(f"# [去重跳过] {fname}{f' | {murl}' if murl else ''}", "skip", "skipped")
                 continue
 
             if skip_by_name and fstem in existing_stems:
-                task_manager.append_log(f"# {fname} 在当前保存目录已存在，跳过 {murl}", "skip", "skipped")
+                task_manager.append_log(f"# [已存在跳过] {fname}{f' | {murl}' if murl else ''}", "skip", "skipped")
                 continue
 
             disp_out = f"{display_dir}/telegram/{config.sanitize_filename_part(ctitle)}/{fname}" if folder_mode == "chat" else f"{display_dir}/{fname}"
             if simulate:
                 klabel = "照片" if kind == "photo" else "视频"
-                task_manager.append_log(f"# [命中{klabel}] [{ctitle}] {murl or f'#{mid}'} -> {disp_out}", "simulate", "downloaded")
+                task_manager.append_log(f"# [模拟:{klabel}] [{ctitle}] {disp_out}{f' | {murl}' if murl else ''}", "simulate", "downloaded")
                 continue
 
             dest = (target_save_dir / fname).resolve()
@@ -1090,7 +1094,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                         mb_done = received / (1024 * 1024)
                         mb_tot = total_sz / (1024 * 1024)
                         task_manager.append_log(
-                            f"正在流式下载 #{mid} {fname}: {milestone}% ({mb_done:.1f} / {mb_tot:.1f} MB)",
+                            f"下载中 #{mid} {milestone}% ({mb_done:.1f}/{mb_tot:.1f}MB)",
                             "info",
                         )
 
@@ -1172,13 +1176,13 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     append_history_entry(fname, f"tg:{akey}", murl)
 
                 saved_count += 1
-                task_manager.append_log(f"{disp_out}{f' (来源: {murl})' if murl else ''}", "success", "downloaded")
+                task_manager.append_log(f"{disp_out}{f' | {murl}' if murl else ''}", "success", "downloaded")
             except RuntimeError as rt_err:
                 if str(rt_err) == "__USER_ABORT__":
                     break
-                task_manager.append_log(f"[错误] 下载消息 #{mid} 失败{f' ({murl})' if murl else ''} [chat:{cid}]: {rt_err}", "error", "errors")
+                task_manager.append_log(f"[错误] 消息 #{mid} 失败 [chat:{cid}]: {rt_err}{f' | {murl}' if murl else ''}", "error", "errors")
             except Exception as dl_err:
-                task_manager.append_log(f"[错误] 下载消息 #{mid} 失败{f' ({murl})' if murl else ''} [chat:{cid}]: {dl_err}", "error", "errors")
+                task_manager.append_log(f"[错误] 消息 #{mid} 失败 [chat:{cid}]: {dl_err}{f' | {murl}' if murl else ''}", "error", "errors")
             finally:
                 if part_dest.exists():
                     try:
@@ -1188,7 +1192,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
 
         if not stop_ev.is_set():
             task_manager.append_log(
-                f"任务结束，共处理 {len(sorted_items)} 条媒体消息，成功保存 {saved_count} 个文件到 {resolved_dir}。",
+                f"TG 完成: 处理 {len(sorted_items)} 条 · 保存 {saved_count} 个",
                 "info",
             )
 

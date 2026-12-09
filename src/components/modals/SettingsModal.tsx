@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Settings,
   ShieldAlert,
   Trash2,
   Upload,
@@ -795,16 +796,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     >
       <div className="ui-pop w-full max-w-3xl h-[min(680px,88vh)] flex flex-col rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden">
         {/* Clean Header + Underline Tab Bar */}
-        <div className="px-6 pt-5 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] shrink-0">
-          <div className="flex items-center justify-between gap-4 pb-4">
-            <h3 className="text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-              Token 与代理设置
+        <div className="px-6 pt-4 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] shrink-0">
+          <div className="flex items-center justify-between gap-4 pb-3.5">
+            <h3 className="text-sm sm:text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center shrink-0">
+                <Settings className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
+              </span>
+              <span>设置与模型</span>
             </h3>
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-              aria-label="关闭设置"
+              className="ui-btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+              aria-label="关闭"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1487,7 +1491,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="button"
               disabled={testing}
               onClick={handleTestProxy}
-              className="ui-btn-tactile px-4 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer disabled:opacity-50 transition-colors"
+              className="ui-btn-tactile h-9 px-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer disabled:opacity-50 transition-colors"
             >
               {testing ? '检测中...' : '测试连通性'}
             </button>
@@ -1496,7 +1500,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="ui-btn-tactile px-4 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer transition-colors"
+                className="ui-btn-tactile h-9 px-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer transition-colors"
               >
                 {activeTab === 'backup' ? '关闭' : '取消'}
               </button>
@@ -1505,7 +1509,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   id="btn-save-settings"
                   type="submit"
                   disabled={saving}
-                  className="ui-btn-tactile px-5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50 shadow-xs transition-colors"
+                  className="ui-btn-tactile h-9 px-5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50 shadow-xs transition-colors"
                 >
                   {saving ? '保存中...' : '保存'}
                 </button>

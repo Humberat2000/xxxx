@@ -795,6 +795,49 @@ async function tryInPageXSearch(tabId, query, searchTab, targetUrl, autoTriggere
   return res;
 }
 
+async function tryInPageXNavigate(tabId, targetUrl, autoTriggered) {
+  if (!isAllowedTargetUrl(targetUrl)) {
+    return { ok: false, fallbackNeeded: true, reason: 'invalid_url' };
+  }
+  var payload = {
+    type: 'X_INPAGE_NAVIGATE',
+    url: targetUrl,
+    autoTriggered: Boolean(autoTriggered),
+  };
+
+  var res = await sendMessageToTab(tabId, payload);
+  if (res && res.__runtimeError) {
+    var msgLower = String(res.__runtimeError).toLowerCase();
+    if (
+      (msgLower.indexOf('receiving end') !== -1 || msgLower.indexOf('could not establish') !== -1) &&
+      chrome.scripting &&
+      typeof chrome.scripting.executeScript === 'function'
+    ) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tabId },
+          files: ['content_x_search.js'],
+        });
+        await new Promise(function (r) {
+          setTimeout(r, 80);
+        });
+        res = await sendMessageToTab(tabId, payload);
+      } catch (injectErr) {
+        return { ok: false, fallbackNeeded: true, reason: 'inject_failed' };
+      }
+    }
+  }
+
+  if (!res || res.__runtimeError) {
+    return {
+      ok: false,
+      fallbackNeeded: true,
+      reason: (res && res.__runtimeError) || 'no_response',
+    };
+  }
+  return res;
+}
+
 async function performQueuedXUpdate(tabId, targetUrl, query, searchTab, sameWindow, inSplitView, autoTriggered) {
   var updateProps =
     inSplitView || (sameWindow && autoTriggered) ? { url: targetUrl } : { url: targetUrl, active: true };
@@ -838,12 +881,42 @@ async function executeXSyncOnExistingTab(tab, targetUrl, query, searchTab, sameW
     }
   }
 
+  if (isXUrl(currentRawUrl) && isXUrl(targetUrl)) {
+    var inPageNav = await tryInPageXNavigate(tab.id, targetUrl, autoTriggered);
+    if (inPageNav && inPageNav.ok) {
+      xNavState.tabId = tab.id;
+      xNavState.lastUrl = normalizeCompareUrl(targetUrl);
+      xNavState.lastQueryKey = '';
+      xNavState.lastNavAt = Date.now();
+      if (!inSplitView && !(sameWindow && autoTriggered)) {
+        try {
+          await chrome.tabs.update(tab.id, { active: true });
+        } catch (e) {}
+      }
+      return {
+        ok: true,
+        url: targetUrl,
+        method: 'inpage_navigate',
+        reused: true,
+        sameWindow: Boolean(sameWindow),
+        inSplitView: Boolean(inSplitView),
+      };
+    }
+    if (inPageNav && inPageNav.blocked) {
+      return {
+        ok: false,
+        blocked: true,
+        error: '右侧 X 需要登录或完成验证，已暂停跳转（未刷新页面）',
+      };
+    }
+  }
+
   await performQueuedXUpdate(tab.id, targetUrl, cleanQuery, searchTab, sameWindow, inSplitView, autoTriggered);
   return {
     ok: true,
     url: targetUrl,
     method: 'url_update',
-    fallbackUsed: Boolean(isXUrl(currentRawUrl) && cleanQuery),
+    fallbackUsed: Boolean(isXUrl(currentRawUrl) && (cleanQuery || isXUrl(targetUrl))),
     reused: true,
     sameWindow: Boolean(sameWindow),
     inSplitView: Boolean(inSplitView),
@@ -1130,7 +1203,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
           }
 
           var curUrl = found.tab.pendingUrl || found.tab.url || '';
-          if (isXUrl(curUrl) && searchQuery) {
+          if (isXUrl(curUrl) && isXUrl(targetUrl) && (searchQuery || targetUrl !== 'https://x.com')) {
             await executeXSyncOnExistingTab(found.tab, targetUrl, searchQuery, searchTab, true, paired, false);
           } else {
             var shouldUpdateUrl =

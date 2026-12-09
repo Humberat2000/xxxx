@@ -4,11 +4,11 @@ import {
   Database,
   FileText,
   Folder,
+  FolderCog,
   FolderOpen,
   FolderSearch,
   Image as ImageIcon,
   ShieldAlert,
-  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
@@ -104,7 +104,7 @@ export const SaveOptionsBar: React.FC<SaveOptionsBarProps> = ({
           type="button"
           onClick={onManageHistory}
           className="inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white whitespace-nowrap cursor-pointer transition-colors"
-          title="台账管理"
+          title="去重台账"
         >
           <Database className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           <span className="tabular-nums">
@@ -141,7 +141,7 @@ export const SaveOptionsBar: React.FC<SaveOptionsBarProps> = ({
           onClick={onOpenDrawer}
           className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <FolderCog className="w-3.5 h-3.5" />
           <span>存储与高级</span>
         </button>
       </div>
@@ -204,7 +204,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
         <div className="px-6 py-4 border-b border-zinc-200/80 dark:border-zinc-800/80 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center shrink-0">
-              <Folder className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
+              <FolderCog className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
             </div>
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm sm:text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 truncate">
@@ -220,7 +220,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
             type="button"
             onClick={onClose}
             aria-label="关闭"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors shrink-0"
+            className="ui-btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -294,7 +294,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <FolderSearch className="w-3.5 h-3.5" />
-                      <span>选择</span>
+                      <span>选取目录</span>
                     </button>
                     <button
                       id="btn-open-folder"
@@ -303,7 +303,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
-                      <span>打开</span>
+                      <span>打开目录</span>
                     </button>
                     <button
                       id="btn-view-downloads"
@@ -496,7 +496,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       onClick={onManageHistory}
                       className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <span>台账管理</span>
+                      <span>去重台账</span>
                     </button>
                   </div>
                 </div>
@@ -803,7 +803,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="ui-btn-tactile h-8 px-4 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer shrink-0 shadow-xs"
+            className="ui-btn-tactile h-9 px-4 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer shrink-0 shadow-xs"
           >
             完成
           </button>

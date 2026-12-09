@@ -1105,5 +1105,97 @@ def lookup_ai_record_media_urls(
     }
 
 
+def get_ai_filter_record_by_id(record_id: int) -> Optional[Dict[str, Any]]:
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        row = conn.execute(
+            """
+            SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+            FROM ai_filter_records
+            WHERE id = ?
+            """,
+            (int(record_id),),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def reject_passed_ai_filter_record(record_id: int, reason: str = "") -> Dict[str, Any]:
+    init_db()
+    with _db_lock:
+        conn = _get_conn()
+        row = conn.execute(
+            """
+            SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, filename
+            FROM ai_filter_records
+            WHERE id = ?
+            """,
+            (int(record_id),),
+        ).fetchone()
+        if row is None:
+            raise ValueError("未找到对应 AI 记录")
+
+        verdict = str(row["verdict"] or "").strip().lower()
+        pid = _normalize_record_preset_id(row["preset_id"])
+        pk = str(row["x_pair_key"] or "").strip()
+        tid = str(row["x_tweet_id"] or "").strip()
+        fname = str(row["filename"] or "").strip()
+
+        if verdict == "rejected":
+            tot_row = conn.execute("SELECT COUNT(*) AS cnt FROM history_records").fetchone()
+            return {
+                "moved": 0,
+                "alreadyRejected": True,
+                "historyRemoved": 0,
+                "historyTotal": int(tot_row["cnt"]) if tot_row else 0,
+                "counts": get_ai_filter_counts(),
+            }
+
+        # Clean matching entries from global history_records ledger
+        hist_removed = 0
+        if pk:
+            cur_h = conn.execute(
+                "DELETE FROM history_records WHERE x_pair_key = ? OR platform_id = ?",
+                (pk, f"x:{pk}"),
+            )
+            hist_removed += int(cur_h.rowcount or 0)
+        if fname:
+            cur_f = conn.execute(
+                "DELETE FROM history_records WHERE filename = ? AND platform = 'x'",
+                (fname,),
+            )
+            hist_removed += int(cur_f.rowcount or 0)
+        if tid and not pk:
+            cur_t = conn.execute(
+                "DELETE FROM history_records WHERE x_tweet_id = ? AND x_pair_key = ''",
+                (tid,),
+            )
+            hist_removed += int(cur_t.rowcount or 0)
+
+        # Move passed record to rejected (removing any duplicate rejected row for same preset+pair)
+        conn.execute(
+            "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ? AND id != ?",
+            (pid, pk, int(record_id)),
+        )
+        new_reason = str(reason or "").strip()[:300] or "人工移入淘汰"
+        conn.execute(
+            "UPDATE ai_filter_records SET verdict = 'rejected', reason = ?, created_at = ? WHERE id = ?",
+            (new_reason, now_timestamp(), int(record_id)),
+        )
+        conn.commit()
+        if hist_removed > 0:
+            _sync_history_txt_from_db(conn)
+        tot_row = conn.execute("SELECT COUNT(*) AS cnt FROM history_records").fetchone()
+        history_total = int(tot_row["cnt"]) if tot_row else 0
+
+    return {
+        "moved": 1,
+        "alreadyRejected": False,
+        "historyRemoved": hist_removed,
+        "historyTotal": history_total,
+        "counts": get_ai_filter_counts(),
+    }
+
+
 
 

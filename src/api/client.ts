@@ -256,6 +256,25 @@ export const consoleApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  rejectAiFilterRecord: (payload: {
+    id: number;
+    output_dir?: string;
+    preset_folder?: string;
+    reason?: string;
+  }) =>
+    apiJson<{
+      ok: boolean;
+      moved: number;
+      alreadyRejected?: boolean;
+      deletedFile?: boolean;
+      historyRemoved?: number;
+      historyTotal: number;
+      counts: AiFilterCounts;
+    }>('/api/ai-filter/records/reject', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   rescueAiFilterItems: (payload: {
     items: Array<{
       preset_id?: string;

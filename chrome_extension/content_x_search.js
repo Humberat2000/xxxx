@@ -403,9 +403,69 @@
     };
   }
 
+  async function handleInpageNavigate(msg) {
+    var runId = ++activeRunId;
+    var rawUrl = String((msg && msg.url) || '').trim();
+    if (!rawUrl) {
+      return { ok: false, fallbackNeeded: true, reason: 'empty_url' };
+    }
+
+    if (isBlockedOrLoginPage()) {
+      return { ok: false, fallbackNeeded: false, blocked: true, reason: 'blocked_or_login' };
+    }
+
+    if (!hasAppShell()) {
+      return { ok: false, fallbackNeeded: true, reason: 'no_app_shell' };
+    }
+
+    var parsed;
+    try {
+      parsed = new URL(rawUrl, window.location.origin);
+    } catch (e) {
+      return { ok: false, fallbackNeeded: true, reason: 'invalid_url' };
+    }
+
+    var host = (parsed.hostname || '').toLowerCase();
+    var isXHost = host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com');
+    if (!isXHost) {
+      return { ok: false, fallbackNeeded: true, reason: 'non_x_url' };
+    }
+
+    var nextRelative = (parsed.pathname || '/') + (parsed.search || '') + (parsed.hash || '');
+    var curRelative = (window.location.pathname || '/') + (window.location.search || '') + (window.location.hash || '');
+    if (nextRelative === curRelative) {
+      return { ok: true, method: 'inpage_navigate', alreadyMatched: true };
+    }
+
+    try {
+      dismissTypeaheadPopup(findSearchInput());
+      window.history.pushState({}, '', nextRelative);
+      window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
+    } catch (e) {
+      return {
+        ok: false,
+        fallbackNeeded: true,
+        reason: e && e.message ? e.message : 'pushstate_failed',
+      };
+    }
+
+    await sleep(120);
+    if (runId !== activeRunId) {
+      return { ok: true, method: 'inpage_navigate', superseded: true };
+    }
+
+    if (isBlockedOrLoginPage()) {
+      return { ok: false, fallbackNeeded: false, blocked: true, reason: 'blocked_or_login' };
+    }
+
+    return { ok: true, method: 'inpage_navigate' };
+  }
+
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
-    if (!msg || msg.type !== 'X_INPAGE_SEARCH') return false;
-    handleInpageSearch(msg)
+    if (!msg) return false;
+    if (msg.type !== 'X_INPAGE_SEARCH' && msg.type !== 'X_INPAGE_NAVIGATE') return false;
+    var handler = msg.type === 'X_INPAGE_NAVIGATE' ? handleInpageNavigate : handleInpageSearch;
+    handler(msg)
       .then(function (res) {
         sendResponse(res);
       })

@@ -5,7 +5,9 @@ import {
   ClipboardCopy,
   Eraser,
   ExternalLink,
+  Eye,
   Filter,
+  FolderCog,
   Languages,
   Link2,
   RotateCcw,
@@ -70,6 +72,7 @@ interface XWorkspaceProps {
       | { type: 'revertToken'; termIdx: number; lang: TranslateLangCode }
       | { type: 'toggleSynonym'; termIdx: number; lang: TranslateLangCode; synonym: string }
       | { type: 'toggleTerm'; termIdx: number }
+      | { type: 'retry' }
       | { type: 'close' },
   ) => void;
   lexiconWords: string[];
@@ -116,6 +119,13 @@ interface XWorkspaceProps {
   onChangeModelParams: (patch: Partial<AiModelParams>) => void;
   onCommitModelParams: (patch: Partial<AiModelParams>) => void;
   onResetModelParams: () => void;
+  aiFilterEnabled?: boolean;
+  aiActivePresetName?: string;
+  outputDir?: string;
+  folderMode?: 'flat' | 'author';
+  useArchive?: boolean;
+  onOpenAiVision?: () => void;
+  onOpenSaveDrawer?: () => void;
 }
 
 export const XWorkspace: React.FC<XWorkspaceProps> = ({
@@ -168,6 +178,13 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   onChangeModelParams,
   onCommitModelParams,
   onResetModelParams,
+  aiFilterEnabled = false,
+  aiActivePresetName = '',
+  outputDir = './downloads',
+  folderMode = 'author',
+  useArchive = true,
+  onOpenAiVision,
+  onOpenSaveDrawer,
 }) => {
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
   const [showLinksFilter, setShowLinksFilter] = useState(false);
@@ -222,7 +239,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
           )}
           <ModelParamsPopoverButton
             idPrefix="x"
-            scopeLabel="模型"
+            scopeLabel="翻译模型"
             model={activeModel}
             value={modelParams}
             onChange={onChangeModelParams}
@@ -387,6 +404,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 onTranslatorAction('search', { type: 'toggleSynonym', termIdx, lang, synonym })
               }
               onToggleTermEnabled={(termIdx) => onTranslatorAction('search', { type: 'toggleTerm', termIdx })}
+              onRetry={() => onTranslatorAction('search', { type: 'retry' })}
               onClose={() => onTranslatorAction('search', { type: 'close' })}
             />
           </div>
@@ -433,7 +451,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
 
             <div>
               <span className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                推文筛选
+                推文语言
               </span>
               <div id="search-lang-opt" className="grid grid-cols-4 gap-1">
                 {LANG_FILTER_OPTIONS.map((opt) => {
@@ -548,7 +566,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 }`}
               >
                 <Filter className="w-3.5 h-3.5" />
-                <span>筛选</span>
+                <span>高级筛选</span>
               </button>
               <button
                 id="btn-reset-search-filters"
@@ -757,14 +775,27 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
           </div>
 
           {!linksForm.batchMode ? (
-            <input
-              id="input-single-url"
-              type="url"
-              value={linksForm.singleUrl}
-              onChange={(e) => onUpdateLinksForm({ singleUrl: e.target.value })}
-              placeholder="粘贴 X 链接"
-              className="w-full h-10 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                id="input-single-url"
+                type="url"
+                value={linksForm.singleUrl}
+                onChange={(e) => onUpdateLinksForm({ singleUrl: e.target.value })}
+                placeholder="粘贴 X 链接"
+                className="flex-1 h-10 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+              />
+              {linksForm.singleUrl && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateLinksForm({ singleUrl: '' })}
+                  title="清空链接"
+                  aria-label="清空链接"
+                  className="ui-btn-tactile inline-flex items-center justify-center h-10 w-10 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
+                >
+                  <Eraser className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           ) : (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -804,13 +835,25 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 placeholder="每行一条 X 链接"
                 className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
               />
+              {linksForm.batchUrls.trim().length > 0 && extractedBatchUrls.length === 0 && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/25 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                  <span>未识别到有效的 x.com / twitter.com 链接，请检查输入格式。</span>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateLinksForm({ batchUrls: '' })}
+                    className="ui-btn-tactile shrink-0 px-2 py-0.5 rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-zinc-900 text-amber-800 dark:text-amber-200 cursor-pointer"
+                  >
+                    清空
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
           <CollapsibleBody open={showLinksFilter}>
             <div className="border-t border-zinc-100 dark:border-zinc-800/80 pt-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200">过滤条件</span>
+                <span className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200">链接过滤条件</span>
                 <button
                   id="btn-reset-links-filters"
                   type="button"
@@ -937,6 +980,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   onTranslatorAction('links', { type: 'toggleSynonym', termIdx, lang, synonym })
                 }
                 onToggleTermEnabled={(termIdx) => onTranslatorAction('links', { type: 'toggleTerm', termIdx })}
+                onRetry={() => onTranslatorAction('links', { type: 'retry' })}
                 onClose={() => onTranslatorAction('links', { type: 'close' })}
               />
 
@@ -961,7 +1005,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 </div>
 
                 <div>
-                  <span className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">推文筛选</span>
+                  <span className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">推文语言</span>
                   <div className="flex flex-wrap gap-1.5">
                     {LANG_FILTER_OPTIONS.map((opt) => {
                       const active = linksForm.langs.includes(opt.value);
@@ -1027,6 +1071,50 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               </div>
             </div>
           </CollapsibleBody>
+        </div>
+      )}
+
+      {/* Cross-module Workflow Context Bar */}
+      {(onOpenAiVision || onOpenSaveDrawer) && (
+        <div
+          id="x-workflow-context-bar"
+          className="border-t border-zinc-100 dark:border-zinc-800/80 pt-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          {onOpenAiVision && (
+            <button
+              id="btn-x-jump-ai-vision"
+              type="button"
+              onClick={onOpenAiVision}
+              className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D0D10] hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-700 dark:text-zinc-200 cursor-pointer transition-colors"
+            >
+              <Eye
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  aiFilterEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-400 dark:text-zinc-500'
+                }`}
+              />
+              <span>
+                AI 识图：
+                <strong className={aiFilterEnabled ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-zinc-500 dark:text-zinc-400 font-medium'}>
+                  {aiFilterEnabled ? (aiActivePresetName ? `已开启 · ${aiActivePresetName}` : '已开启') : '未开启'}
+                </strong>
+              </span>
+            </button>
+          )}
+
+          {onOpenSaveDrawer && (
+            <button
+              id="btn-x-jump-save-drawer"
+              type="button"
+              onClick={onOpenSaveDrawer}
+              className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D0D10] hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors min-w-0"
+              title="配置保存目录、分目录规则与全局去重"
+            >
+              <FolderCog className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+              <span className="truncate max-w-[260px] sm:max-w-[340px]">
+                存储：<span className="font-mono">{outputDir || './downloads'}</span> · {folderMode === 'flat' ? '同目录' : '按作者'} · 去重{useArchive ? '开' : '关'}
+              </span>
+            </button>
+          )}
         </div>
       )}
     </section>

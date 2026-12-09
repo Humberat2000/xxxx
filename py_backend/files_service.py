@@ -235,14 +235,18 @@ _IMAGE_THUMB_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".jfif",
 _THUMB_INDEX_CACHE: Dict[str, Tuple[float, Dict[str, Dict[str, Path]]]] = {}
 
 
-def _get_cached_image_index(root: Path) -> Dict[str, Dict[str, Path]]:
+def invalidate_local_thumb_index_cache() -> None:
+    _THUMB_INDEX_CACHE.clear()
+
+
+def _get_cached_image_index(root: Path, force_refresh: bool = False) -> Tuple[Dict[str, Dict[str, Path]], float]:
     import time
 
     key = str(root)
     now = time.monotonic()
     cached = _THUMB_INDEX_CACHE.get(key)
-    if cached and (now - cached[0]) < 10.0:
-        return cached[1]
+    if not force_refresh and cached and (now - cached[0]) < 10.0:
+        return cached[1], cached[0]
     by_name: Dict[str, Path] = {}
     by_stem: Dict[str, Path] = {}
     by_pair: Dict[str, Path] = {}
@@ -269,7 +273,38 @@ def _get_cached_image_index(root: Path) -> Dict[str, Dict[str, Path]]:
             pass
     idx = {"by_name": by_name, "by_stem": by_stem, "by_pair": by_pair, "by_tid": by_tid}
     _THUMB_INDEX_CACHE[key] = (now, idx)
-    return idx
+    return idx, now
+
+
+def _lookup_in_image_index(
+    idx: Dict[str, Dict[str, Path]],
+    clean_fname: str,
+    x_pair_key: str,
+    x_tweet_id: str,
+    allow_tid_fallback: bool = True,
+) -> Path | None:
+    if clean_fname:
+        hit = idx["by_name"].get(clean_fname.lower())
+        if hit and hit.is_file():
+            return hit
+        stem = strip_ext_lower(clean_fname)
+        if stem:
+            hit = idx["by_stem"].get(stem)
+            if hit and hit.is_file():
+                return hit
+
+    pk = str(x_pair_key or "").strip()
+    if pk:
+        hit = idx["by_pair"].get(pk)
+        if hit and hit.is_file():
+            return hit
+
+    tid = str(x_tweet_id or "").strip()
+    if allow_tid_fallback and tid:
+        hit = idx["by_pair"].get(f"{tid}_1") or idx["by_tid"].get(tid)
+        if hit and hit.is_file():
+            return hit
+    return None
 
 
 def find_local_thumbnail_file(
@@ -280,6 +315,8 @@ def find_local_thumbnail_file(
     x_pair_key: str = "",
     x_tweet_id: str = "",
 ) -> Path | None:
+    import time
+
     try:
         root = resolve_downloads_browse_root(custom_dir)
     except Exception:
@@ -309,30 +346,74 @@ def find_local_thumbnail_file(
             except Exception:
                 continue
 
-    idx = _get_cached_image_index(root)
-    if clean_fname:
-        hit = idx["by_name"].get(clean_fname.lower())
-        if hit and hit.is_file():
-            return hit
-        stem = strip_ext_lower(clean_fname)
-        if stem:
-            hit = idx["by_stem"].get(stem)
-            if hit and hit.is_file():
-                return hit
+    idx, built_ts = _get_cached_image_index(root)
+    hit = _lookup_in_image_index(idx, clean_fname, x_pair_key, x_tweet_id, allow_tid_fallback=True)
+    if hit is not None:
+        return hit
 
-    pk = str(x_pair_key or "").strip()
-    if pk:
-        hit = idx["by_pair"].get(pk)
-        if hit and hit.is_file():
-            return hit
-
-    tid = str(x_tweet_id or "").strip()
-    if tid:
-        hit = idx["by_pair"].get(f"{tid}_1") or idx["by_tid"].get(tid)
-        if hit and hit.is_file():
-            return hit
+    if (time.monotonic() - built_ts) > 1.5:
+        idx_fresh, _ = _get_cached_image_index(root, force_refresh=True)
+        hit_fresh = _lookup_in_image_index(idx_fresh, clean_fname, x_pair_key, x_tweet_id, allow_tid_fallback=True)
+        if hit_fresh is not None:
+            return hit_fresh
 
     return None
+
+
+def delete_local_media_for_ai_record(
+    custom_dir: str = "",
+    filename: str = "",
+    author: str = "",
+    preset_folder: str = "",
+    x_pair_key: str = "",
+    x_tweet_id: str = "",
+) -> bool:
+    try:
+        root = resolve_downloads_browse_root(custom_dir)
+    except Exception:
+        return False
+    if not root.exists():
+        return False
+
+    clean_fname = Path(str(filename or "").strip()).name if str(filename or "").strip() else ""
+    clean_author = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(author or "").strip()).strip()
+    clean_preset = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(preset_folder or "").strip()).strip()
+
+    if clean_fname:
+        rel_candidates: List[Path] = []
+        if clean_preset:
+            rel_candidates.append(root / clean_preset / clean_fname)
+            if clean_author:
+                rel_candidates.append(root / clean_preset / clean_author / clean_fname)
+        rel_candidates.append(root / clean_fname)
+        if clean_author:
+            rel_candidates.append(root / "twitter" / clean_author / clean_fname)
+            rel_candidates.append(root / clean_author / clean_fname)
+        for cand in rel_candidates:
+            try:
+                resolved = cand.resolve()
+                resolved.relative_to(root)
+                if resolved.is_file() and not resolved.is_symlink() and resolved.suffix.lower() in _IMAGE_THUMB_EXTS:
+                    resolved.unlink()
+                    invalidate_local_thumb_index_cache()
+                    return True
+            except Exception:
+                continue
+
+    idx, _ = _get_cached_image_index(root, force_refresh=True)
+    allow_tid = not bool(x_pair_key and "_" in str(x_pair_key))
+    hit = _lookup_in_image_index(idx, clean_fname, x_pair_key, x_tweet_id, allow_tid_fallback=allow_tid)
+    if hit is not None:
+        try:
+            resolved = hit.resolve()
+            resolved.relative_to(root)
+            if resolved.is_file() and not resolved.is_symlink():
+                resolved.unlink()
+                invalidate_local_thumb_index_cache()
+                return True
+        except Exception:
+            pass
+    return False
 
 
 async def pick_folder_native() -> Dict[str, Any]:

@@ -4,13 +4,13 @@ import {
   Database,
   Eye,
   Folder,
+  FolderCog,
   FolderOpen,
   Image as ImageIcon,
   LogOut,
   RefreshCw,
   Send,
   Settings,
-  SlidersHorizontal,
   Target,
 } from 'lucide-react';
 import type {
@@ -153,7 +153,7 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
         {/* Workspace Navigation */}
         <div className="flex items-center gap-1 lg:flex-col lg:items-stretch lg:space-y-1 shrink-0">
           <div className="hidden lg:block px-1 pb-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
-            工作区
+            主流程
           </div>
 
           <button
@@ -221,7 +221,7 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
         {/* Storage & Ledger Shortcuts */}
         <div className="flex flex-wrap items-center gap-1 lg:flex-col lg:items-stretch lg:pt-3 lg:border-t lg:border-zinc-100 dark:lg:border-zinc-800/80 lg:space-y-1 shrink-0">
           <div className="hidden lg:block px-1 pb-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
-            存储
+            数据与存储
           </div>
 
           <button
@@ -244,7 +244,7 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
           >
             <span className="inline-flex items-center gap-1.5 lg:gap-2 min-w-0">
               <Database className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
-              <span className="truncate">台账</span>
+              <span className="truncate">去重台账</span>
             </span>
             <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
               {historyCount}
@@ -258,7 +258,7 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
             className="ui-btn-tactile px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-50 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50 flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             <span className="inline-flex items-center gap-1.5 lg:gap-2 min-w-0">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+              <FolderCog className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
               <span className="truncate">存储与高级</span>
             </span>
           </button>
@@ -273,7 +273,7 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
             <button
               type="button"
               onClick={onPickFolder}
-              title={`点击更换目录：${saveOpts.outputDir || './downloads'}`}
+              title={`选取目录：${saveOpts.outputDir || './downloads'}`}
               className="inline-flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 min-w-0 cursor-pointer transition-colors"
             >
               <Folder className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
@@ -285,8 +285,8 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
               id="btn-open-folder-bar"
               type="button"
               onClick={onOpenFolder}
-              title="打开保存目录"
-              aria-label="打开保存目录"
+              title="打开目录"
+              aria-label="打开目录"
               className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0 transition-colors"
             >
               <FolderOpen className="w-3.5 h-3.5" />
@@ -396,7 +396,7 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
           className="ui-btn-tactile w-auto lg:w-full h-7 lg:h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
         >
           <Settings className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
-          <span>接口与代理</span>
+          <span>设置与模型</span>
         </button>
       </div>
     </aside>

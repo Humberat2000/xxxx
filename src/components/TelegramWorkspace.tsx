@@ -6,10 +6,13 @@ import {
   ChevronRight,
   Eraser,
   Folder,
+  FolderCog,
   Globe,
   Languages,
   Link2,
   MessageSquare,
+  RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
 } from 'lucide-react';
@@ -38,6 +41,7 @@ import { ModelCascadingPicker } from './VisionModelCascadingPicker';
 interface TelegramWorkspaceProps {
   tgStatus: TgStatus;
   dialogs: TgDialogItem[];
+  dialogsLoading?: boolean;
   folders: TgDialogFolder[];
   form: TgFormState;
   onUpdateForm: (patch: Partial<TgFormState>) => void;
@@ -59,6 +63,7 @@ interface TelegramWorkspaceProps {
       | { type: 'revertToken'; termIdx: number; lang: TranslateLangCode }
       | { type: 'toggleSynonym'; termIdx: number; lang: TranslateLangCode; synonym: string }
       | { type: 'toggleTerm'; termIdx: number }
+      | { type: 'retry' }
       | { type: 'close' },
   ) => void;
   lexiconWords: string[];
@@ -82,6 +87,7 @@ interface TelegramWorkspaceProps {
   onDeleteLexiconCategory: (name: string) => Promise<BuiltinLexiconMutationResult>;
   onReorderLexiconCategories: (categories: string[]) => Promise<BuiltinLexiconMutationResult>;
   onOpenTgLogin: () => void;
+  onRefreshDialogs?: () => void;
   activeModel: string;
   modelParams: AiModelParams;
   modelCatalog?: AiVisionModelCatalogItem[];
@@ -91,11 +97,16 @@ interface TelegramWorkspaceProps {
   onChangeModelParams: (patch: Partial<AiModelParams>) => void;
   onCommitModelParams: (patch: Partial<AiModelParams>) => void;
   onResetModelParams: () => void;
+  outputDir?: string;
+  folderMode?: 'flat' | 'author';
+  useArchive?: boolean;
+  onOpenSaveDrawer?: () => void;
 }
 
 export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   tgStatus,
   dialogs,
+  dialogsLoading = false,
   folders,
   form,
   onUpdateForm,
@@ -119,6 +130,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   onDeleteLexiconCategory,
   onReorderLexiconCategories,
   onOpenTgLogin,
+  onRefreshDialogs,
   activeModel,
   modelParams,
   modelCatalog = [],
@@ -128,6 +140,10 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   onChangeModelParams,
   onCommitModelParams,
   onResetModelParams,
+  outputDir = './downloads',
+  folderMode = 'author',
+  useArchive = true,
+  onOpenSaveDrawer,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
 
@@ -231,7 +247,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
           )}
           <ModelParamsPopoverButton
             idPrefix="tg"
-            scopeLabel="模型"
+            scopeLabel="翻译模型"
             model={activeModel}
             value={modelParams}
             onChange={onChangeModelParams}
@@ -353,6 +369,19 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                     <CheckSquare className="w-3.5 h-3.5" />
                     <span className="tabular-nums">{isMultiMode ? `多选 (${form.selectedDialogIds.length})` : '多选'}</span>
                   </button>
+
+                  {onRefreshDialogs && (
+                    <button
+                      type="button"
+                      disabled={dialogsLoading}
+                      onClick={onRefreshDialogs}
+                      title="刷新 Telegram 对话列表"
+                      className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${dialogsLoading ? 'animate-spin' : ''}`} />
+                      <span>刷新</span>
+                    </button>
+                  )}
 
                   {folders.length > 0 && (
                     <div className="inline-flex items-center gap-1.5">
@@ -595,6 +624,34 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                       </button>
                     );
                   })}
+                  {dialogs.length === 0 ? (
+                    <div className="px-4 py-6 text-center space-y-2 text-xs text-zinc-500 dark:text-zinc-400">
+                      <p>{dialogsLoading ? '正在同步 Telegram 对话列表...' : '暂未读取到已加入的群组或频道'}</p>
+                      {onRefreshDialogs && (
+                        <button
+                          type="button"
+                          disabled={dialogsLoading}
+                          onClick={onRefreshDialogs}
+                          className="ui-btn-tactile inline-flex items-center gap-1.5 h-7 px-3 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 cursor-pointer transition-colors"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${dialogsLoading ? 'animate-spin' : ''}`} />
+                          <span>{dialogsLoading ? '刷新中...' : '刷新对话列表'}</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : filteredDialogs.length === 0 ? (
+                    <div className="px-4 py-6 text-center space-y-2 text-xs text-zinc-500 dark:text-zinc-400">
+                      <p>当前搜索或类型筛选下没有匹配的群组/频道</p>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateForm({ dialogSearch: '', typeFilter: 'all' })}
+                        className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-3 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>重置对话筛选</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             )}
@@ -741,6 +798,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 onTranslatorAction({ type: 'toggleSynonym', termIdx, lang, synonym })
               }
               onToggleTermEnabled={(termIdx) => onTranslatorAction({ type: 'toggleTerm', termIdx })}
+              onRetry={() => onTranslatorAction({ type: 'retry' })}
               onClose={() => onTranslatorAction({ type: 'close' })}
             />
           </div>
@@ -862,6 +920,20 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               <span className="font-mono text-xs text-zinc-600 dark:text-zinc-300 truncate max-w-full">
                 过滤：{form.tagsInput.trim()}
               </span>
+            )}
+            {onOpenSaveDrawer && (
+              <button
+                id="btn-tg-jump-save-drawer"
+                type="button"
+                onClick={onOpenSaveDrawer}
+                className="ui-btn-tactile inline-flex items-center gap-1.5 h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D0D10] hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors"
+                title="配置保存目录、分目录规则与全局去重"
+              >
+                <FolderCog className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+                <span className="truncate max-w-[240px]">
+                  <span className="font-mono">{outputDir || './downloads'}</span> · {folderMode === 'flat' ? '同目录' : '按对话'} · 去重{useArchive ? '开' : '关'}
+                </span>
+              </button>
             )}
           </div>
         </div>

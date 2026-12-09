@@ -1380,6 +1380,120 @@ export function lookupAiRecordMediaUrls(opts: {
   };
 }
 
+export function getAiFilterRecordById(recordId: number): AiFilterRecordRow | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+       FROM ai_filter_records
+       WHERE id = ?`,
+    )
+    .get(recordId) as AiFilterRecordRow | undefined;
+  return row || null;
+}
+
+export function rejectPassedAiFilterRecord(
+  recordId: number,
+  reason = '',
+): {
+  moved: number;
+  alreadyRejected: boolean;
+  historyRemoved: number;
+  historyTotal: number;
+  counts: AiFilterCountsSummary;
+} {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, preset_id, verdict, x_pair_key, x_tweet_id, filename
+       FROM ai_filter_records
+       WHERE id = ?`,
+    )
+    .get(recordId) as
+    | {
+        id: number;
+        preset_id: string;
+        verdict: string;
+        x_pair_key: string;
+        x_tweet_id: string;
+        filename: string;
+      }
+    | undefined;
+
+  if (!row) {
+    throw new Error('未找到对应 AI 记录');
+  }
+
+  const verdict = String(row.verdict || '').trim().toLowerCase();
+  const pid = normalizeRecordPresetId(row.preset_id);
+  const pk = String(row.x_pair_key || '').trim();
+  const tid = String(row.x_tweet_id || '').trim();
+  const fname = String(row.filename || '').trim();
+
+  if (verdict === 'rejected') {
+    const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+    return {
+      moved: 0,
+      alreadyRejected: true,
+      historyRemoved: 0,
+      historyTotal: Number(cntRow?.cnt || 0),
+      counts: getAiFilterCounts(),
+    };
+  }
+
+  let histRemoved = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (pk) {
+      const r1 = db
+        .prepare('DELETE FROM history_records WHERE x_pair_key = ? OR platform_id = ?')
+        .run(pk, `x:${pk}`);
+      histRemoved += Number(r1.changes || 0);
+    }
+    if (fname) {
+      const r2 = db
+        .prepare("DELETE FROM history_records WHERE filename = ? AND platform = 'x'")
+        .run(fname);
+      histRemoved += Number(r2.changes || 0);
+    }
+    if (tid && !pk) {
+      const r3 = db
+        .prepare("DELETE FROM history_records WHERE x_tweet_id = ? AND x_pair_key = ''")
+        .run(tid);
+      histRemoved += Number(r3.changes || 0);
+    }
+
+    db.prepare(
+      "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ? AND id != ?",
+    ).run(pid, pk, recordId);
+
+    const newReason = String(reason || '').trim().slice(0, 300) || '人工移入淘汰';
+    db.prepare(
+      "UPDATE ai_filter_records SET verdict = 'rejected', reason = ?, created_at = ? WHERE id = ?",
+    ).run(newReason, formatNowTimestamp(), recordId);
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+
+  if (histRemoved > 0) {
+    syncHistoryTxtFromDb(db);
+  }
+  const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+  return {
+    moved: 1,
+    alreadyRejected: false,
+    historyRemoved: histRemoved,
+    historyTotal: Number(cntRow?.cnt || 0),
+    counts: getAiFilterCounts(),
+  };
+}
+
 
 
 

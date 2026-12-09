@@ -229,7 +229,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                       }}
                       className="text-[11px] text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors"
                     >
-                      清除
+                      重置
                     </button>
                   )}
                   <span className="text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100 min-w-[2.4rem] text-right">
@@ -295,7 +295,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                       }}
                       className="text-[11px] text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors"
                     >
-                      清除
+                      重置
                     </button>
                   )}
                   <span className="text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100 min-w-[2.4rem] text-right">
@@ -359,7 +359,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                       }}
                       className="text-[11px] text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors"
                     >
-                      清除
+                      重置
                     </button>
                   )}
                   <span className="text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100 min-w-[2.4rem] text-right">
@@ -427,7 +427,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                       onClick={() => commitMaxTokens('')}
                       className="text-[11px] text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
                     >
-                      清除
+                      重置
                     </button>
                   )}
                 </div>
@@ -471,7 +471,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                     onClick={() => commitSeed('')}
                     className="text-[11px] text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer shrink-0 whitespace-nowrap"
                   >
-                    清除
+                    重置
                   </button>
                 )}
               </div>
@@ -654,8 +654,8 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
                   <button
                     type="button"
                     onClick={() => setOpen(false)}
-                    aria-label="关闭模型参数面板"
-                    className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                    aria-label="关闭"
+                    className="ui-btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -678,7 +678,7 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
-                  className="ui-btn-tactile h-8 px-4 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer shrink-0 shadow-xs"
+                  className="ui-btn-tactile h-9 px-4 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer shrink-0 shadow-xs"
                 >
                   完成
                 </button>

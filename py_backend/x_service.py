@@ -589,10 +589,10 @@ def start_x_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not no_skip and (use_archive or skip_by_name):
         parts_dedup: List[str] = []
         if use_archive:
-            parts_dedup.append(f"全局去重记录（{hist['total']} 条）")
+            parts_dedup.append(f"历史 {hist['total']}")
         if skip_by_name:
-            parts_dedup.append(f"保存目录已有媒体（{folder_idx['count']} 个）")
-        pre_logs.append(f"已加载{'与'.join(parts_dedup)}，命中将自动跳过。")
+            parts_dedup.append(f"目录 {folder_idx['count']}")
+        pre_logs.append(f"已载入去重: {' / '.join(parts_dedup)}")
 
     task_type = "simulate" if payload.get("simulate") else "download"
     is_sim = bool(payload.get("simulate"))

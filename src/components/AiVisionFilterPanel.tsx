@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, FolderOpen, Pencil, Plus, RotateCcw, Save, X } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowLeft, ChevronDown, FlaskConical, FolderOpen, KeyRound, Pencil, Play, Plus, RotateCcw, Save, X } from 'lucide-react';
 import {
   calculatePromptDiffRatio,
   DEFAULT_AI_FILTER_PROMPT,
@@ -41,6 +41,7 @@ interface AiVisionFilterPanelProps {
   onCommitVisionModelParams?: (patch: Partial<AiModelParams>) => void;
   onResetVisionModelParams?: () => void;
   onOpenModelSettings?: () => void;
+  healthLoaded?: boolean;
   aiRejectedCount?: number;
   aiPassedCount?: number;
   aiFilterCounts?: AiFilterCounts;
@@ -53,6 +54,11 @@ interface AiVisionFilterPanelProps {
     presetName?: string;
   }) => Promise<void> | void;
   onOpenAiFilterHistory?: (tab: 'rejected' | 'passed', presetId?: string) => void;
+  targetSummaryText?: string;
+  isTaskRunning?: boolean;
+  onBackToTarget?: () => void;
+  onRunSimulate?: () => void;
+  onStartDownload?: () => void;
 }
 
 function joinPreviewSubdir(baseDir: string, folderName: string): string {
@@ -75,6 +81,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   onCommitVisionModelParams,
   onResetVisionModelParams,
   onOpenModelSettings,
+  healthLoaded = true,
   aiRejectedCount = 0,
   aiPassedCount = 0,
   aiFilterCounts,
@@ -82,6 +89,11 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   onChangePromptCommitMode,
   onEnsurePresetFolder,
   onOpenAiFilterHistory,
+  targetSummaryText = '',
+  isTaskRunning = false,
+  onBackToTarget,
+  onRunSimulate,
+  onStartDownload,
 }) => {
   const [batchSizeDraft, setBatchSizeDraft] = useState(() => String(saveOpts.aiFilterBatchSize));
   const [maxImagesDraft, setMaxImagesDraft] = useState(() => String(saveOpts.aiFilterMaxImages));
@@ -96,6 +108,15 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   const [newVariantNameDraft, setNewVariantNameDraft] = useState('');
   const [crossPresetOpen, setCrossPresetOpen] = useState(false);
   const [presetStatusHint, setPresetStatusHint] = useState('');
+  const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    const el = promptTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextH = Math.min(260, Math.max(88, el.scrollHeight));
+    el.style.height = `${nextH}px`;
+  }, [saveOpts.aiFilterPrompt, saveOpts.aiFilterEnabled]);
 
   useEffect(() => {
     if (!editingBatchSize) {
@@ -511,6 +532,40 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
 
       {/* Studio Configuration Body */}
       <div className="space-y-5 text-xs">
+        {healthLoaded && !visionModelCatalog.some((it) => it.bound && it.available) && (
+          <div className="rounded-lg border border-amber-200/90 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-amber-900 dark:text-amber-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>尚未检测到已绑定 API Key 的可用识图模型，开启筛选前需先完成模型绑定。</span>
+            </div>
+            {onOpenModelSettings && (
+              <button
+                type="button"
+                onClick={onOpenModelSettings}
+                className="ui-btn-tactile inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-medium cursor-pointer shrink-0 shadow-xs transition-colors"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>去配置 API 与模型</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {saveOpts.aiFilterEnabled && !currentPromptTrimmed && (
+          <div className="rounded-lg border border-amber-200/90 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-amber-900 dark:text-amber-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>AI 识图已开启，但筛选提示词为空，任务启动前需先填写保留条件。</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => promptTextareaRef.current?.focus()}
+              className="ui-btn-tactile h-7 px-2.5 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-zinc-900 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 font-medium cursor-pointer shrink-0 transition-colors"
+            >
+              立即填写提示词
+            </button>
+          </div>
+        )}
 
         {/* Numeric + Policy Controls Strip */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -688,8 +743,16 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
               );
             })}
             {presets.length === 0 && (
-              <div className="inline-flex items-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-500">
-                <span>暂无预设</span>
+              <div className="inline-flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span>暂无筛选预设</span>
+                <button
+                  type="button"
+                  onClick={openAddPreset}
+                  className="ui-btn-tactile inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 hover:border-zinc-400 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>新建预设</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleRestoreDefaultPresets}
@@ -840,15 +903,16 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
           </CollapsibleBody>
 
           <textarea
+            ref={promptTextareaRef}
             id="opt-ai-filter-prompt"
-            rows={5}
+            rows={3}
             value={saveOpts.aiFilterPrompt}
             onChange={(e) => {
               setPresetStatusHint('');
               onUpdateSaveOpts({ aiFilterPrompt: e.target.value });
             }}
             placeholder={DEFAULT_AI_FILTER_PROMPT || '输入筛选条件，例如：画面主体、风格、构图要求与需排除的内容...'}
-            className="ui-scroll w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 leading-relaxed focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
+            className="ui-scroll w-full min-h-[88px] max-h-[260px] resize-none overflow-y-auto px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 leading-relaxed focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
           />
 
           {/* Prompt Edit 45% Diff Assessment + Manual Override */}
@@ -1109,6 +1173,63 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
             </CollapsibleBody>
           )}
         </div>
+        {/* Workflow Handoff Bar */}
+        {(onBackToTarget || onRunSimulate || onStartDownload) && (
+          <div
+            id="ai-workflow-handoff-bar"
+            className="pt-3.5 border-t border-zinc-100 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+          >
+            <div className="min-w-0 flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
+              <span>当前抓取目标：</span>
+              <span
+                className="font-medium text-zinc-800 dark:text-zinc-200 truncate max-w-[260px] sm:max-w-[360px]"
+                title={targetSummaryText || '未配置目标'}
+              >
+                {targetSummaryText || '未配置目标'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onBackToTarget && (
+                <button
+                  id="btn-ai-back-to-target"
+                  type="button"
+                  onClick={onBackToTarget}
+                  className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-medium cursor-pointer whitespace-nowrap"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>返回 X 检索</span>
+                </button>
+              )}
+
+              {onRunSimulate && (
+                <button
+                  id="btn-ai-handoff-simulate"
+                  type="button"
+                  disabled={isTaskRunning}
+                  onClick={onRunSimulate}
+                  className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                >
+                  <FlaskConical className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>试跑</span>
+                </button>
+              )}
+
+              {onStartDownload && (
+                <button
+                  id="btn-ai-handoff-download"
+                  type="button"
+                  disabled={isTaskRunning}
+                  onClick={onStartDownload}
+                  className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap shadow-xs"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>开始下载</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

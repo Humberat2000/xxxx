@@ -152,6 +152,7 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="关闭"
             className="ui-btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
