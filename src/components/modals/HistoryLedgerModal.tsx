@@ -58,20 +58,41 @@ const LedgerThumbnail: React.FC<{
   onClick?: () => void;
 }> = ({ src, alt, isVideo = false, onClick }) => {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(src ? 'loading' : 'error');
+  const [retryCount, setRetryCount] = useState(0);
+  const [manualAttempt, setManualAttempt] = useState(0);
   const imgRef = useRef<HTMLImageElement>(null);
 
   useLayoutEffect(() => {
+    setRetryCount(0);
+    setManualAttempt(0);
     if (isVideo || !src) {
       setStatus(src ? 'loading' : 'error');
       return;
     }
-    const el = imgRef.current;
-    if (el && el.complete) {
-      setStatus(el.naturalWidth > 0 ? 'loaded' : 'error');
-    } else {
-      setStatus('loading');
-    }
+    setStatus('loading');
   }, [src, isVideo]);
+
+  const attemptToken = retryCount + manualAttempt;
+  const effectiveSrc = src && attemptToken > 0
+    ? `${src}${src.includes('?') ? '&' : '?'}_rt=${attemptToken}`
+    : src;
+
+  useLayoutEffect(() => {
+    if (isVideo || !effectiveSrc) return;
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setStatus('loaded');
+    }
+  }, [effectiveSrc, isVideo]);
+
+  useEffect(() => {
+    if (isVideo || !src || status !== 'error' || retryCount >= 2) return;
+    const timer = window.setTimeout(() => {
+      setStatus('loading');
+      setRetryCount((c) => c + 1);
+    }, (retryCount + 1) * 900);
+    return () => window.clearTimeout(timer);
+  }, [isVideo, src, status, retryCount]);
 
   if (isVideo) {
     return (
@@ -84,7 +105,7 @@ const LedgerThumbnail: React.FC<{
     );
   }
 
-  if (!src || status === 'error') {
+  if (!src) {
     return (
       <div
         title="无缩略图"
@@ -92,6 +113,22 @@ const LedgerThumbnail: React.FC<{
       >
         <ImageIcon className="w-4 h-4" />
       </div>
+    );
+  }
+
+  if (status === 'error' && retryCount >= 2) {
+    return (
+      <button
+        type="button"
+        title="缩略图加载失败，点击重试"
+        onClick={() => {
+          setStatus('loading');
+          setManualAttempt((n) => n + 1);
+        }}
+        className="w-12 h-12 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 hover:border-zinc-400 dark:hover:border-zinc-600 flex items-center justify-center shrink-0 text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer transition-colors"
+      >
+        <RefreshCw className="w-3.5 h-3.5" />
+      </button>
     );
   }
 
@@ -106,13 +143,15 @@ const LedgerThumbnail: React.FC<{
         interactive ? 'cursor-zoom-in hover:border-zinc-400 dark:hover:border-zinc-600' : 'cursor-default'
       }`}
     >
-      {status === 'loading' && (
+      {status !== 'loaded' && (
         <div className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
       )}
       <img
         ref={imgRef}
-        src={src}
+        src={effectiveSrc}
         alt={alt}
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onLoad={() => setStatus('loaded')}
         onError={() => setStatus('error')}
@@ -849,7 +888,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                 VIDEO_EXT_RE.test(rec.orig_url || '') ||
                 VIDEO_EXT_RE.test(rec.media_url || '') ||
                 (rec.media_url || '').toLowerCase().includes('video.twimg.com');
-              const presetFolder = rec.preset_id ? presetFolderMap.get(rec.preset_id) || '' : '';
+              const presetFolder = (rec.preset_id ? presetFolderMap.get(rec.preset_id) : '') || rec.preset_name || '';
               const thumbSrc = isVideo
                 ? ''
                 : getMediaThumbnailUrl({

@@ -3500,58 +3500,11 @@ export function App() {
     }
   }
 
-  const activeAiPreset = (saveOpts.aiFilterPromptPresets || []).find(
-    (p) => p.id === saveOpts.aiFilterActivePresetId,
-  );
-  const activeAiPresetName = activeAiPreset?.name || '';
-  const aiFilterSummary = saveOpts.aiFilterEnabled
-    ? activeAiPresetName
-      ? `AI 识图 · ${activeAiPresetName}`
-      : 'AI 识图已开'
-    : 'AI 识图未开';
-
-  const activeTargetSummary = (() => {
-    if (activePlatform === 'x') {
-      if (xMode === 'search') {
-        const q = buildSearchQueryParts(searchForm).trim();
-        if (q) return q;
-        if (searchForm.author.trim()) return `@${searchForm.author.trim().replace(/^@/, '')}`;
-        return '未填写搜索条件';
-      }
-      if (linksForm.batchMode) {
-        const cnt = extractLinksFromText(linksForm.batchUrls).filter((i) => i.platform === 'x').length;
-        return cnt > 0 ? `批量 X 链接 (${cnt} 条)` : '未填入批量 X 链接';
-      }
-      return linksForm.singleUrl.trim() || '未填写 X 链接';
-    }
-    if (tgForm.sourceMode === 'link') {
-      return tgForm.chatLink.trim() || '未填写 Telegram 链接';
-    }
-    if (tgForm.dialogScope === 'all_chats') {
-      return getAllChatsScopeLabel(tgForm.typeFilter);
-    }
-    if (tgForm.dialogScope === 'folder') {
-      return `文件夹：${tgForm.selectedDialogTitle || tgForm.selectedFolderId}`;
-    }
-    if (tgForm.dialogScope === 'multi') {
-      return tgForm.selectedDialogIds.length > 0
-        ? `已多选 ${tgForm.selectedDialogIds.length} 个对话`
-        : '未勾选群组';
-    }
-    return tgForm.selectedDialogTitle || tgForm.selectedDialogId || '未选择群组';
-  })();
-
   return (
     <div className="min-h-screen md:h-screen md:overflow-hidden flex flex-col bg-[#F4F4F5] dark:bg-[#09090B] transition-colors">
       <Header
         activePlatform={activePlatform}
-        workspaceTab={effectiveWorkspaceTab}
-        xMode={xMode}
-        tgSourceMode={tgForm.sourceMode}
         tgStatus={tgStatus}
-        taskStatus={taskStatus}
-        queueCount={taskQueue.length}
-        aiFilterEnabled={saveOpts.aiFilterEnabled}
         onLaunchXBrowser={() => handleLaunchXBrowser(xBrowserMode || 'dual_tabs')}
         onOpenTgLogin={() => setTgAuthOpen(true)}
         darkMode={darkMode}
@@ -3760,16 +3713,6 @@ export function App() {
                 onChangeModelParams={handleChangeModelParams}
                 onCommitModelParams={handleCommitModelParams}
                 onResetModelParams={handleResetModelParams}
-                aiFilterEnabled={saveOpts.aiFilterEnabled}
-                aiActivePresetName={activeAiPresetName}
-                outputDir={saveOpts.outputDir}
-                folderMode={saveOpts.folderMode}
-                useArchive={saveOpts.useArchive}
-                onOpenAiVision={() => {
-                  setActivePlatform('x');
-                  setWorkspaceTab('ai');
-                }}
-                onOpenSaveDrawer={() => setSaveDrawerOpen(true)}
               />
             ) : (
               <TelegramWorkspace
@@ -3817,10 +3760,6 @@ export function App() {
                 onChangeModelParams={handleChangeModelParams}
                 onCommitModelParams={handleCommitModelParams}
                 onResetModelParams={handleResetModelParams}
-                outputDir={saveOpts.outputDir}
-                folderMode={saveOpts.folderMode}
-                useArchive={saveOpts.useArchive}
-                onOpenSaveDrawer={() => setSaveDrawerOpen(true)}
                   />
                 )}
               </div>
@@ -3856,11 +3795,7 @@ export function App() {
                       setHistoryModalPresetId(presetId || 'all');
                       setHistoryModalOpen(true);
                     }}
-                    targetSummaryText={activeTargetSummary}
-                    isTaskRunning={taskStatus.status === 'running'}
-                    onBackToTarget={() => setWorkspaceTab('target')}
-                    onRunSimulate={() => executeTask(true)}
-                    onStartDownload={() => executeTask(false)}
+                    isActive={effectiveWorkspaceTab === 'ai'}
                   />
                 </div>
               )}
@@ -3914,8 +3849,6 @@ export function App() {
             setHistoryModalPresetId('all');
             setHistoryModalOpen(true);
           }}
-          targetSummary={activeTargetSummary}
-          aiFilterSummary={aiFilterSummary}
         />
         </div>
       </div>
@@ -3981,6 +3914,10 @@ export function App() {
         outputDir={saveOpts.outputDir}
         onClose={() => setDownloadsModalOpen(false)}
         onOpenUrl={handleOpenSourceUrl}
+        onLedgerSynced={({ historyTotal, counts }) => {
+          if (typeof historyTotal === 'number') setHistoryCount(historyTotal);
+          if (counts) setAiFilterCounts(counts);
+        }}
       />
       <HistoryLedgerModal
         open={historyModalOpen}

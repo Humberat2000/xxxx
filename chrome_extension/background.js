@@ -909,6 +909,12 @@ async function executeXSyncOnExistingTab(tab, targetUrl, query, searchTab, sameW
         error: '右侧 X 需要登录或完成验证，已暂停跳转（未刷新页面）',
       };
     }
+    if (autoTriggered) {
+      return {
+        ok: false,
+        error: '右侧 X 页面尚未就绪，已跳过整页刷新以免触发风控',
+      };
+    }
   }
 
   await performQueuedXUpdate(tab.id, targetUrl, cleanQuery, searchTab, sameWindow, inSplitView, autoTriggered);

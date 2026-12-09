@@ -692,7 +692,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                 parts_d.append(f"历史 {global_hist['total']}")
             if skip_by_name:
                 parts_d.append(f"目录 {root_folder_media['count']}")
-            task_manager.append_log(f"已载入去重: {' / '.join(parts_d)}", "info")
+            task_manager.append_log(f"去重: {' / '.join(parts_d)}", "info")
 
         if media_type == "photos":
             tl_filter = tl_types.InputMessagesFilterPhotos()
@@ -1192,7 +1192,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
 
         if not stop_ev.is_set():
             task_manager.append_log(
-                f"TG 完成: 处理 {len(sorted_items)} 条 · 保存 {saved_count} 个",
+                f"TG 完成: 候选 {len(sorted_items)} · 保存 {saved_count}",
                 "info",
             )
 

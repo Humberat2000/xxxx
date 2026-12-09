@@ -205,7 +205,8 @@ def prepare_thumb_data_uri(raw_bytes: bytes, content_type: str = "", max_edge: i
                 img = ImageOps.exif_transpose(img_raw) if ImageOps is not None else img_raw
                 w, h = img.size
                 needs_resize = max(w, h) > max_edge
-                if needs_resize or img.mode not in ("RGB", "L"):
+                needs_compress = mime != "image/jpeg" or len(raw_bytes) > 120 * 1024 or img.mode not in ("RGB", "L")
+                if needs_resize or needs_compress:
                     if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
                         rgba = img.convert("RGBA")
                         bg = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -216,7 +217,7 @@ def prepare_thumb_data_uri(raw_bytes: bytes, content_type: str = "", max_edge: i
                     if needs_resize:
                         rgb.thumbnail((max_edge, max_edge))
                     out_buf = BytesIO()
-                    rgb.save(out_buf, format="JPEG", quality=88, optimize=True)
+                    rgb.save(out_buf, format="JPEG", quality=85, optimize=True)
                     encoded = base64.b64encode(out_buf.getvalue()).decode("ascii")
                     return f"data:image/jpeg;base64,{encoded}", "image/jpeg"
         except Exception:
@@ -559,7 +560,7 @@ def analyze_image_with_ai_sync(
     def _call_with_400_fallback(route_proxy: str) -> Tuple[int, str]:
         curr_payload = dict(payload)
         code, body = _http_post_json_sync(endpoint, headers, curr_payload, route_proxy, AI_VISION_TIMEOUT_SEC)
-        for _ in range(3):
+        for _ in range(2):
             if code not in (400, 422):
                 break
             compat = config.build_next_compatible_payload(curr_payload, code, body)
@@ -568,10 +569,25 @@ def analyze_image_with_ai_sync(
             curr_payload, _ = compat
             code, body = _http_post_json_sync(endpoint, headers, curr_payload, route_proxy, AI_VISION_TIMEOUT_SEC)
         if code in (400, 422):
-            bare_payload = _strip_vision_payload_for_400(payload, strip_detail=False)
-            code, body = _http_post_json_sync(endpoint, headers, bare_payload, route_proxy, AI_VISION_TIMEOUT_SEC)
-            if code in (400, 422):
-                bare_no_detail = _strip_vision_payload_for_400(payload, strip_detail=True)
+            has_extra_opts = any(
+                k in curr_payload
+                for k in (
+                    "temperature",
+                    "top_p",
+                    "reasoning_effort",
+                    "response_format",
+                    "seed",
+                    "presence_penalty",
+                    "frequency_penalty",
+                    "max_tokens",
+                    "max_completion_tokens",
+                )
+            )
+            if has_extra_opts:
+                bare_payload = _strip_vision_payload_for_400(curr_payload, strip_detail=False)
+                code, body = _http_post_json_sync(endpoint, headers, bare_payload, route_proxy, AI_VISION_TIMEOUT_SEC)
+            if code in (400, 422) and "detail" in (body or "").lower():
+                bare_no_detail = _strip_vision_payload_for_400(curr_payload, strip_detail=True)
                 code, body = _http_post_json_sync(endpoint, headers, bare_no_detail, route_proxy, AI_VISION_TIMEOUT_SEC)
         return code, body
 
@@ -1211,7 +1227,7 @@ def start_x_ai_filtered_task(
             }
             task_manager.set_ai_filter(state)
             task_manager.append_log(
-                f"[AI 筛选] {active_preset_name} ({preset_folder_name}/) | {active_model} ({effective_vision_effort}) | 并发 {batch_size} | 目标 {max_images} | 异常:{'跳过' if error_policy == 'skip' else '下载'}",
+                f"[AI 筛选] {active_preset_name} · {active_model} ({effective_vision_effort}) · 并发 {batch_size} · 目标 {max_images}",
                 "info",
             )
 
@@ -1322,7 +1338,7 @@ def start_x_ai_filtered_task(
                 extra_stats.append(f"去重跳过 {dedup_skipped}")
             suffix_note = f" · {' / '.join(extra_stats)}" if extra_stats else ""
             task_manager.append_log(
-                f"[AI 筛选] 候选 {len(candidates)} 张 · 分 {total_batches} 批（目标 {max_images} 张{suffix_note}）",
+                f"[AI 筛选] 候选 {len(candidates)} 张 · {total_batches} 批{suffix_note}",
                 "info",
             )
 
@@ -1409,7 +1425,7 @@ def start_x_ai_filtered_task(
                 state["batch_index"] = b_idx + 1
                 task_manager.set_ai_filter(state)
                 task_manager.append_log(
-                    f"[AI 批次 {b_idx + 1}/{total_batches}] 并发 {len(batch)} 张（已保存 {downloaded_count}/{max_images}）",
+                    f"[AI 批次 {b_idx + 1}/{total_batches}] {len(batch)} 张（已保存 {downloaded_count}/{max_images}）",
                     "info",
                 )
 
@@ -1634,7 +1650,7 @@ def start_x_ai_filtered_task(
             state["phase"] = "done"
             task_manager.set_ai_filter(state)
             task_manager.append_log(
-                f"[AI 完成] {active_preset_name}: 已审 {state['processed']} | 保存 {downloaded_count}/{max_images} -> {preset_folder_name}/ | 跳过 {state['skipped']} | 异常 {state['errors']}",
+                f"[AI 完成] 保存 {downloaded_count}/{max_images} · 跳过 {state['skipped']} · 异常 {state['errors']}",
                 "info",
             )
         finally:

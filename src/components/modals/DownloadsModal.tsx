@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { consoleApi, formatApiError } from '../../api/client';
-import type { DownloadedFileItem } from '../../types/console';
+import type { AiFilterCounts, DownloadedFileItem } from '../../types/console';
 import { extractTweetIdFromText, formatBytes, openExternalSafe } from '../../utils/xQuery';
 import { SelectField } from '../SelectField';
 
@@ -24,6 +24,7 @@ interface DownloadsModalProps {
   outputDir: string;
   onClose: () => void;
   onOpenUrl?: (url: string) => void;
+  onLedgerSynced?: (info: { historyTotal?: number; counts?: AiFilterCounts }) => void;
 }
 
 type KindFilter = 'all' | 'image' | 'video' | 'text' | 'json' | 'other';
@@ -45,7 +46,7 @@ function getAllFolderAncestors(relPath: string): string[] {
   return out;
 }
 
-export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir, onClose, onOpenUrl }) => {
+export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir, onClose, onOpenUrl, onLedgerSynced }) => {
   const openTargetUrl = onOpenUrl || openExternalSafe;
   const [files, setFiles] = useState<DownloadedFileItem[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
@@ -316,9 +317,12 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
       return;
     }
     try {
-      await consoleApi.deleteDownloadFile(relPath, outputDir);
+      const res = await consoleApi.deleteDownloadFile(relPath, outputDir);
       setArmedDeletePath('');
-      setNotice('已删除选中文件。');
+      setNotice('已删除选中文件，并同步更新去重与 AI 记录。');
+      if (onLedgerSynced && (typeof res.historyTotal === 'number' || res.counts)) {
+        onLedgerSynced({ historyTotal: res.historyTotal, counts: res.counts });
+      }
       await refreshList();
     } catch (err) {
       setError(formatApiError(err, '删除文件失败'));
@@ -338,10 +342,13 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
       const res = await consoleApi.batchDeleteDownloads(checkedPaths, outputDir);
       setArmedBatchDelete(false);
       setCheckedPaths([]);
+      if (onLedgerSynced && (typeof res.historyTotal === 'number' || res.counts)) {
+        onLedgerSynced({ historyTotal: res.historyTotal, counts: res.counts });
+      }
       if (res.failed && res.failed.length > 0) {
         setError(`已删除 ${res.deletedCount} 个文件，另有 ${res.failed.length} 个删除失败。`);
       } else {
-        setNotice(`已批量删除 ${res.deletedCount} 个文件。`);
+        setNotice(`已批量删除 ${res.deletedCount} 个文件，并同步更新去重与 AI 记录。`);
       }
       await refreshList();
     } catch (err) {

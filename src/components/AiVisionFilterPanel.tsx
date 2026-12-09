@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, ChevronDown, FlaskConical, FolderOpen, KeyRound, Pencil, Play, Plus, RotateCcw, Save, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, FolderOpen, KeyRound, Pencil, Plus, RotateCcw, Save, X } from 'lucide-react';
 import {
   calculatePromptDiffRatio,
   DEFAULT_AI_FILTER_PROMPT,
@@ -54,11 +54,17 @@ interface AiVisionFilterPanelProps {
     presetName?: string;
   }) => Promise<void> | void;
   onOpenAiFilterHistory?: (tab: 'rejected' | 'passed', presetId?: string) => void;
-  targetSummaryText?: string;
-  isTaskRunning?: boolean;
-  onBackToTarget?: () => void;
-  onRunSimulate?: () => void;
-  onStartDownload?: () => void;
+  isActive?: boolean;
+}
+
+function syncTextareaHeight(el: HTMLTextAreaElement | null, minH: number, maxH: number): void {
+  if (!el || el.offsetParent === null) return;
+  el.style.height = 'auto';
+  const rawH = el.scrollHeight;
+  if (rawH <= 0) return;
+  const nextH = Math.min(maxH, Math.max(minH, rawH));
+  el.style.height = `${nextH}px`;
+  el.style.overflowY = rawH > maxH ? 'auto' : 'hidden';
 }
 
 function joinPreviewSubdir(baseDir: string, folderName: string): string {
@@ -89,11 +95,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   onChangePromptCommitMode,
   onEnsurePresetFolder,
   onOpenAiFilterHistory,
-  targetSummaryText = '',
-  isTaskRunning = false,
-  onBackToTarget,
-  onRunSimulate,
-  onStartDownload,
+  isActive = true,
 }) => {
   const [batchSizeDraft, setBatchSizeDraft] = useState(() => String(saveOpts.aiFilterBatchSize));
   const [maxImagesDraft, setMaxImagesDraft] = useState(() => String(saveOpts.aiFilterMaxImages));
@@ -109,14 +111,30 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   const [crossPresetOpen, setCrossPresetOpen] = useState(false);
   const [presetStatusHint, setPresetStatusHint] = useState('');
   const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const presetPromptRef = useRef<HTMLTextAreaElement>(null);
 
   useLayoutEffect(() => {
-    const el = promptTextareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const nextH = Math.min(260, Math.max(88, el.scrollHeight));
-    el.style.height = `${nextH}px`;
-  }, [saveOpts.aiFilterPrompt, saveOpts.aiFilterEnabled]);
+    if (!isActive) return;
+    syncTextareaHeight(promptTextareaRef.current, 88, 260);
+  }, [saveOpts.aiFilterPrompt, saveOpts.aiFilterEnabled, isActive, addingPreset]);
+
+  useLayoutEffect(() => {
+    if (!isActive || !addingPreset) return;
+    syncTextareaHeight(presetPromptRef.current, 64, 200);
+  }, [presetPromptDraft, addingPreset, isActive]);
+
+  useEffect(() => {
+    if (!isActive || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      syncTextareaHeight(promptTextareaRef.current, 88, 260);
+      if (addingPreset) {
+        syncTextareaHeight(presetPromptRef.current, 64, 200);
+      }
+    });
+    if (promptTextareaRef.current) ro.observe(promptTextareaRef.current);
+    if (presetPromptRef.current) ro.observe(presetPromptRef.current);
+    return () => ro.disconnect();
+  }, [isActive, addingPreset]);
 
   useEffect(() => {
     if (!editingBatchSize) {
@@ -886,15 +904,15 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                 </div>
               </div>
               <textarea
+                ref={presetPromptRef}
                 id="input-ai-preset-prompt"
-                rows={2}
                 value={presetPromptDraft}
                 onChange={(e) => {
                   setPresetPromptDraft(e.target.value);
                   if (presetError) setPresetError('');
                 }}
                 placeholder="输入要保存为新预设的筛选提示词..."
-                className="ui-scroll w-full px-2.5 py-2 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 leading-relaxed focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                className="ui-scroll w-full min-h-[64px] max-h-[200px] resize-none px-2.5 py-2 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 leading-relaxed focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
               />
               {presetError && (
                 <p className="text-[11px] text-rose-600 dark:text-rose-400">{presetError}</p>
@@ -905,14 +923,13 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
           <textarea
             ref={promptTextareaRef}
             id="opt-ai-filter-prompt"
-            rows={3}
             value={saveOpts.aiFilterPrompt}
             onChange={(e) => {
               setPresetStatusHint('');
               onUpdateSaveOpts({ aiFilterPrompt: e.target.value });
             }}
             placeholder={DEFAULT_AI_FILTER_PROMPT || '输入筛选条件，例如：画面主体、风格、构图要求与需排除的内容...'}
-            className="ui-scroll w-full min-h-[88px] max-h-[260px] resize-none overflow-y-auto px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 leading-relaxed focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
+            className="ui-scroll w-full min-h-[88px] max-h-[260px] resize-none px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 leading-relaxed focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
           />
 
           {/* Prompt Edit 45% Diff Assessment + Manual Override */}
@@ -1173,63 +1190,6 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
             </CollapsibleBody>
           )}
         </div>
-        {/* Workflow Handoff Bar */}
-        {(onBackToTarget || onRunSimulate || onStartDownload) && (
-          <div
-            id="ai-workflow-handoff-bar"
-            className="pt-3.5 border-t border-zinc-100 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-2.5 text-xs"
-          >
-            <div className="min-w-0 flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
-              <span>当前抓取目标：</span>
-              <span
-                className="font-medium text-zinc-800 dark:text-zinc-200 truncate max-w-[260px] sm:max-w-[360px]"
-                title={targetSummaryText || '未配置目标'}
-              >
-                {targetSummaryText || '未配置目标'}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {onBackToTarget && (
-                <button
-                  id="btn-ai-back-to-target"
-                  type="button"
-                  onClick={onBackToTarget}
-                  className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-medium cursor-pointer whitespace-nowrap"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>返回 X 检索</span>
-                </button>
-              )}
-
-              {onRunSimulate && (
-                <button
-                  id="btn-ai-handoff-simulate"
-                  type="button"
-                  disabled={isTaskRunning}
-                  onClick={onRunSimulate}
-                  className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap"
-                >
-                  <FlaskConical className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                  <span>试跑</span>
-                </button>
-              )}
-
-              {onStartDownload && (
-                <button
-                  id="btn-ai-handoff-download"
-                  type="button"
-                  disabled={isTaskRunning}
-                  onClick={onStartDownload}
-                  className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap shadow-xs"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>开始下载</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
       </div>
     </section>
   );

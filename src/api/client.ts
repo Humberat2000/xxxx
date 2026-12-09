@@ -571,7 +571,14 @@ export const consoleApi = {
       body: JSON.stringify({ path: relPath, dir }),
     }),
   deleteDownloadFile: (relPath: string, dir: string) =>
-    apiJson<{ ok: boolean; deleted: string; message?: string }>('/api/downloads/delete', {
+    apiJson<{
+      ok: boolean;
+      deleted: string;
+      message?: string;
+      historyTotal?: number;
+      aiMovedToRejected?: number;
+      counts?: AiFilterCounts;
+    }>('/api/downloads/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: relPath, dir }),
@@ -582,6 +589,9 @@ export const consoleApi = {
       deleted: string[];
       failed: Array<{ path: string; reason: string }>;
       deletedCount: number;
+      historyTotal?: number;
+      aiMovedToRejected?: number;
+      counts?: AiFilterCounts;
     }>('/api/downloads/batch-delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

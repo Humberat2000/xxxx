@@ -57,7 +57,7 @@
   function hasAppShell() {
     return Boolean(
       document.querySelector(
-        'a[data-testid="AppTabBar_Home_Link"], a[data-testid="AppTabBar_Explore_Link"], input[data-testid="SearchBox_Search_Input"]'
+        'a[data-testid="AppTabBar_Home_Link"], a[data-testid="AppTabBar_Explore_Link"], input[data-testid="SearchBox_Search_Input"], [data-testid="primaryColumn"], header[role="banner"], nav[role="navigation"], #react-root a[href="/home"]'
       )
     );
   }
@@ -75,18 +75,20 @@
       return true;
     }
 
-    if (!hasAppShell()) {
-      var bodyText = '';
-      try {
-        bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 800);
-      } catch (e) {}
-      if (
-        /rate limit|something went wrong|try again|log in to x|sign in to x|verify you are human|确认你是真人|账户已被锁定|超出限制|请稍后再试/i.test(
-          bodyText
-        )
-      ) {
-        return true;
-      }
+    var bodyText = '';
+    try {
+      bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 800);
+    } catch (e) {}
+    if (
+      /rate limit|something went wrong|try again|verify you are human|确认你是真人|账户已被锁定|超出限制|请稍后再试/i.test(
+        bodyText
+      )
+    ) {
+      return true;
+    }
+
+    if (!hasAppShell() && /log in to x|sign in to x/i.test(bodyText)) {
+      return true;
     }
 
     return false;
@@ -414,7 +416,7 @@
       return { ok: false, fallbackNeeded: false, blocked: true, reason: 'blocked_or_login' };
     }
 
-    if (!hasAppShell()) {
+    if (!hasAppShell() && !document.getElementById('react-root')) {
       return { ok: false, fallbackNeeded: true, reason: 'no_app_shell' };
     }
 
@@ -439,8 +441,25 @@
 
     try {
       dismissTypeaheadPopup(findSearchInput());
-      window.history.pushState({}, '', nextRelative);
-      window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
+      var matchedAnchor = null;
+      var anchors = document.querySelectorAll('#react-root a[href]');
+      for (var i = 0; i < anchors.length; i++) {
+        var hrefVal = anchors[i].getAttribute('href') || '';
+        if (!hrefVal) continue;
+        try {
+          var aParsed = new URL(hrefVal, window.location.origin);
+          if ((aParsed.pathname || '/') + (aParsed.search || '') === (parsed.pathname || '/') + (parsed.search || '')) {
+            matchedAnchor = anchors[i];
+            break;
+          }
+        } catch (err) {}
+      }
+      if (matchedAnchor && isElementVisible(matchedAnchor)) {
+        matchedAnchor.click();
+      } else {
+        window.history.pushState(window.history.state || {}, '', nextRelative);
+        window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
+      }
     } catch (e) {
       return {
         ok: false,
@@ -449,7 +468,7 @@
       };
     }
 
-    await sleep(120);
+    await sleep(140);
     if (runId !== activeRunId) {
       return { ok: true, method: 'inpage_navigate', superseded: true };
     }

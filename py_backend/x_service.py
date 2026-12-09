@@ -592,7 +592,7 @@ def start_x_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             parts_dedup.append(f"历史 {hist['total']}")
         if skip_by_name:
             parts_dedup.append(f"目录 {folder_idx['count']}")
-        pre_logs.append(f"已载入去重: {' / '.join(parts_dedup)}")
+        pre_logs.append(f"去重: {' / '.join(parts_dedup)}")
 
     task_type = "simulate" if payload.get("simulate") else "download"
     is_sim = bool(payload.get("simulate"))

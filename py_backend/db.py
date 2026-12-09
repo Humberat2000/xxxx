@@ -1197,5 +1197,91 @@ def reject_passed_ai_filter_record(record_id: int, reason: str = "") -> Dict[str
     }
 
 
+def sync_deleted_files_with_ledgers(rel_paths: List[str]) -> Dict[str, Any]:
+    init_db()
+    clean_paths = [str(p or "").strip() for p in (rel_paths or []) if str(p or "").strip()]
+    if not clean_paths:
+        with _db_lock:
+            conn = _get_conn()
+            tot_row = conn.execute("SELECT COUNT(*) AS cnt FROM history_records").fetchone()
+            history_total = int(tot_row["cnt"]) if tot_row else 0
+        return {
+            "historyRemoved": 0,
+            "historyTotal": history_total,
+            "aiMovedToRejected": 0,
+            "counts": get_ai_filter_counts(),
+        }
 
+    history_removed = 0
+    ai_moved_to_rejected = 0
+    now_ts = now_timestamp()
 
+    with _db_lock:
+        conn = _get_conn()
+        for rel_path in clean_paths:
+            norm = rel_path.replace("\\", "/")
+            base = norm.rsplit("/", 1)[-1].strip()
+            pair_m = re.search(r"(\d{15,20}_\d{1,3})", base) or re.search(r"(\d{15,20}_\d{1,3})", norm)
+            pair_key = pair_m.group(1) if pair_m else ""
+            tid_m = None if pair_key else re.match(r"^(\d{15,20})", base)
+            tweet_id = pair_key.split("_", 1)[0] if pair_key else (tid_m.group(1) if tid_m else "")
+
+            if pair_key:
+                cur = conn.execute(
+                    "DELETE FROM history_records WHERE x_pair_key = ? OR platform_id = ?",
+                    (pair_key, f"x:{pair_key}"),
+                )
+                history_removed += int(cur.rowcount or 0)
+            if base:
+                cur = conn.execute("DELETE FROM history_records WHERE filename = ?", (base,))
+                history_removed += int(cur.rowcount or 0)
+            if tweet_id and not pair_key:
+                cur = conn.execute(
+                    "DELETE FROM history_records WHERE x_tweet_id = ? AND x_pair_key = ''",
+                    (tweet_id,),
+                )
+                history_removed += int(cur.rowcount or 0)
+
+            matched_ai: Dict[int, Any] = {}
+            if pair_key:
+                for r in conn.execute(
+                    "SELECT id, preset_id, x_pair_key FROM ai_filter_records WHERE verdict = 'passed' AND x_pair_key = ?",
+                    (pair_key,),
+                ).fetchall():
+                    matched_ai[int(r["id"])] = r
+            if base:
+                for r in conn.execute(
+                    "SELECT id, preset_id, x_pair_key FROM ai_filter_records WHERE verdict = 'passed' AND filename = ?",
+                    (base,),
+                ).fetchall():
+                    matched_ai[int(r["id"])] = r
+            if tweet_id and not pair_key:
+                for r in conn.execute(
+                    "SELECT id, preset_id, x_pair_key FROM ai_filter_records WHERE verdict = 'passed' AND x_tweet_id = ? AND x_pair_key = ''",
+                    (tweet_id,),
+                ).fetchall():
+                    matched_ai[int(r["id"])] = r
+
+            for row_id, r in matched_ai.items():
+                conn.execute(
+                    "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ? AND id != ?",
+                    (r["preset_id"], r["x_pair_key"], row_id),
+                )
+                cur_u = conn.execute(
+                    "UPDATE ai_filter_records SET verdict = 'rejected', reason = '图库已删除', created_at = ? WHERE id = ?",
+                    (now_ts, row_id),
+                )
+                ai_moved_to_rejected += int(cur_u.rowcount or 0)
+
+        conn.commit()
+        if history_removed > 0:
+            _sync_history_txt_from_db(conn)
+        tot_row = conn.execute("SELECT COUNT(*) AS cnt FROM history_records").fetchone()
+        history_total = int(tot_row["cnt"]) if tot_row else 0
+
+    return {
+        "historyRemoved": history_removed,
+        "historyTotal": history_total,
+        "aiMovedToRejected": ai_moved_to_rejected,
+        "counts": get_ai_filter_counts(),
+    }

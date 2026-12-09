@@ -72,8 +72,6 @@ interface ExecutionMonitorStepProps {
   onOpenAiHistory?: (tab: 'rejected' | 'passed', presetId?: string) => void;
   onOpenOutputFolder?: () => void;
   onOpenLedger?: () => void;
-  targetSummary?: string;
-  aiFilterSummary?: string;
 }
 
 const LOG_LEVEL_CLASS: Record<string, string> = {
@@ -114,7 +112,7 @@ function resolveLogLineDisplay(
   const raw = entry.text || '';
   const isCmdOrSummary =
     entry.level === 'cmd' ||
-    /^\s*(?:执行命令[:：]|\[(?:AI 视觉筛选|AI 视觉筛选完成|AI 筛选|AI 完成|沙箱演练)\]|\[AI (?:第 \d+\/\d+ 批|批次 \d+\/\d+)\]|(?:正在解析目标|目标)[:：]|(?:提取配置|已载入去重)[:：]|预设「.+」去重[:：]|gallery-dl\b)/i.test(
+    /^\s*(?:执行命令[:：]|开始任务[:：]|\[(?:AI 视觉筛选|AI 视觉筛选完成|AI 筛选|AI 完成|沙箱演练)\]|\[AI (?:第 \d+\/\d+ 批|批次 \d+\/\d+)\]|(?:正在解析目标|目标)[:：]|(?:提取配置|已载入去重|去重)[:：]|预设「.+」去重[:：]|gallery-dl\b)/i.test(
       raw,
     );
 
@@ -148,22 +146,40 @@ function resolveLogLineDisplay(
 
 const HoverThumbPreviewImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(src ? 'loading' : 'error');
+  const [retryCount, setRetryCount] = useState(0);
   const imgRef = useRef<HTMLImageElement>(null);
 
   useLayoutEffect(() => {
+    setRetryCount(0);
     if (!src) {
       setStatus('error');
       return;
     }
-    const el = imgRef.current;
-    if (el && el.complete) {
-      setStatus(el.naturalWidth > 0 ? 'loaded' : 'error');
-    } else {
-      setStatus('loading');
-    }
+    setStatus('loading');
   }, [src]);
 
-  if (!src || status === 'error') {
+  const effectiveSrc = src && retryCount > 0
+    ? `${src}${src.includes('?') ? '&' : '?'}_rt=${retryCount}`
+    : src;
+
+  useLayoutEffect(() => {
+    if (!effectiveSrc) return;
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setStatus('loaded');
+    }
+  }, [effectiveSrc]);
+
+  useEffect(() => {
+    if (!src || status !== 'error' || retryCount >= 2) return;
+    const timer = window.setTimeout(() => {
+      setStatus('loading');
+      setRetryCount((c) => c + 1);
+    }, (retryCount + 1) * 900);
+    return () => window.clearTimeout(timer);
+  }, [src, status, retryCount]);
+
+  if (!src || (status === 'error' && retryCount >= 2)) {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-zinc-400 dark:text-zinc-500">
         <ImageIcon className="w-5 h-5" />
@@ -174,12 +190,12 @@ const HoverThumbPreviewImage: React.FC<{ src: string; alt: string }> = ({ src, a
 
   return (
     <div className="relative w-full h-full flex items-center justify-center">
-      {status === 'loading' && (
+      {status !== 'loaded' && (
         <div className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
       )}
       <img
         ref={imgRef}
-        src={src}
+        src={effectiveSrc}
         alt={alt}
         referrerPolicy="no-referrer"
         onLoad={() => setStatus('loaded')}
@@ -225,8 +241,6 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
   onOpenAiHistory,
   onOpenOutputFolder,
   onOpenLedger,
-  targetSummary = '',
-  aiFilterSummary = '',
 }) => {
   const logContainerRef = useRef<HTMLDivElement>(null);
   const verdictListRef = useRef<HTMLDivElement>(null);
@@ -298,21 +312,6 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
     >
       {/* Pinned Top Execution Actions */}
       <div className="px-3.5 lg:px-4 py-2.5 lg:py-3 border-b border-zinc-100 dark:border-zinc-800/80 space-y-2 shrink-0">
-        {targetSummary && (
-          <div
-            id="monitor-target-summary"
-            className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400"
-          >
-            <span className="truncate min-w-0" title={targetSummary}>
-              目标：<strong className="font-medium text-zinc-800 dark:text-zinc-200">{targetSummary}</strong>
-            </span>
-            {activePlatform === 'x' && aiFilterSummary && (
-              <span className="shrink-0 font-medium text-zinc-600 dark:text-zinc-300">
-                {aiFilterSummary}
-              </span>
-            )}
-          </div>
-        )}
         <div className="flex flex-wrap items-center gap-2">
           <button
             id="btn-primary-action"

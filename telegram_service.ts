@@ -1097,12 +1097,12 @@ function runSandboxTgTask(
   }> = [
     {
       delayMs: 120,
-      text: '[沙箱预览模式] 当前未登录 Telegram 账号，正在演练群组筛选与归档规则（不连接真实会话）。',
+      text: '[沙箱预览] 未登录 Telegram，演练筛选与归档规则。',
       level: 'info',
     },
     {
       delayMs: 280,
-      text: `筛选规则: 目标=${targetLabel} | 标签=${tagText} | 媒体=${mediaLabel} | 目录=${folderMode === 'chat' ? '按群组建目录' : '平铺'} | 文案=${captionMode}`,
+      text: `规则: ${targetLabel} · ${mediaLabel} · ${tagText}`,
       level: 'info',
     },
   ];
@@ -1968,8 +1968,8 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
       if (!signal.aborted) {
         log(
           savedCount > 0
-            ? `任务结束，共处理 ${scannedCount} 条媒体消息，成功保存 ${savedCount} 个文件（可在第 2 步点「查看已下文件」下载到本地）。`
-            : `任务结束，共检查 ${scannedCount} 条媒体消息。`,
+            ? `TG 完成: 候选 ${scannedCount} · 保存 ${savedCount}`
+            : `TG 完成: 检查 ${scannedCount} 条消息`,
           'info',
         );
       }

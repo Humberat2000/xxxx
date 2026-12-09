@@ -33,6 +33,7 @@ from py_backend.db import (
     reject_passed_ai_filter_record,
     rename_ai_filter_preset_records,
     replace_custom_lexicon_entries,
+    sync_deleted_files_with_ledgers,
     upsert_custom_lexicon_entry,
 )
 from py_backend.ai_vision_service import (
@@ -902,7 +903,15 @@ async def api_downloads_delete(req: Request):
     try:
         target.unlink()
         invalidate_local_thumb_index_cache()
-        return {"ok": True, "deleted": rel_path, "message": "已删除文件"}
+        sync_res = sync_deleted_files_with_ledgers([rel_path])
+        return {
+            "ok": True,
+            "deleted": rel_path,
+            "message": "已删除文件",
+            "historyTotal": sync_res["historyTotal"],
+            "aiMovedToRejected": sync_res["aiMovedToRejected"],
+            "counts": sync_res["counts"],
+        }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"删除文件失败: {exc}")
 
@@ -917,6 +926,10 @@ async def api_downloads_batch_delete(req: Request):
     res = batch_delete_downloaded_files([str(p or "") for p in raw_paths], custom_dir)
     if res.get("deletedCount", 0) > 0:
         invalidate_local_thumb_index_cache()
+        sync_res = sync_deleted_files_with_ledgers(res.get("deleted") or [])
+        res["historyTotal"] = sync_res["historyTotal"]
+        res["aiMovedToRejected"] = sync_res["aiMovedToRejected"]
+        res["counts"] = sync_res["counts"]
     return res
 
 
@@ -1283,7 +1296,11 @@ async def api_media_thumbnail(
                 candidate_urls.append(cand_u)
 
     if not candidate_urls:
-        raise HTTPException(status_code=404, detail="未找到可用缩略图")
+        raise HTTPException(
+            status_code=404,
+            detail="未找到可用缩略图",
+            headers={"Cache-Control": "no-store, max-age=0"},
+        )
 
     now = time.monotonic()
     for cand_u in candidate_urls:
@@ -1356,7 +1373,11 @@ async def api_media_thumbnail(
         except Exception:
             continue
 
-    raise HTTPException(status_code=404, detail="未找到可用缩略图")
+    raise HTTPException(
+        status_code=404,
+        detail="未找到可用缩略图",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
 
 
 @app.get("/api/tg/status")

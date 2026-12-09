@@ -30,6 +30,7 @@ import {
   renameAiFilterPresetRecords,
   replaceCustomLexiconEntries,
   scanFolderMediaIndex,
+  syncDeletedFilesWithLedgers,
   upsertAiFilterRecord,
   upsertCustomLexiconEntry,
 } from './history_ledger.ts';
@@ -1758,7 +1759,7 @@ function buildSimulatedSteps(
 
     steps.push({
       delayMs: 360,
-      text: `[AI 筛选] 预设「${activePresetName}」｜${presetFolderName}/｜${visionModel} (${visionEffortEffective})｜候选 ${candidates.length} 张（目标 ${maxNewImages} 张，跳过 ${dedupSkipped}）`,
+      text: `[AI 筛选] ${activePresetName} · ${visionModel} (${visionEffortEffective}) · 并发 ${batchSize} · 候选 ${candidates.length}（目标 ${maxNewImages}）`,
       level: 'info',
       onTrigger: (mgr) => {
         mgr.setAiFilter({
@@ -1955,12 +1956,6 @@ function buildSimulatedSteps(
     return steps;
   }
 
-  steps.push({
-    delayMs: 380,
-    text: `提取配置: ${payload.folder_mode === 'author' ? '按作者分目录' : '平铺目录'} · 文案: ${payload.caption_mode || 'txt'}`,
-    level: 'info',
-  });
-
   const { videosOnly } = resolveEffectiveMediaMode(payload);
   const ext = videosOnly ? 'mp4' : 'png';
   const tpl = payload.filename_template?.trim() || '{tweet_id}_{num}.{extension}';
@@ -2054,12 +2049,6 @@ function buildSimulatedSteps(
         });
       }
     }
-  });
-
-  steps.push({
-    delayMs: 1100 + Math.min(urls.length, 3) * 650,
-    text: '配置已就绪',
-    level: 'info',
   });
 
   return steps;
@@ -4522,7 +4511,7 @@ async function createServer() {
         }
       }
       preLogs.push(
-        `预设「${presetCtx.activePresetName}」去重: 通过 ${aiIdx.passedPairs.size + aiIdx.passedIds.size} / 淘汰 ${aiIdx.rejectedPairs.size + aiIdx.rejectedIds.size} / 目录 ${folderIdx.count} · 已忽略全局`,
+        `去重: 预设「${presetCtx.activePresetName}」通过 ${aiIdx.passedPairs.size + aiIdx.passedIds.size} / 淘汰 ${aiIdx.rejectedPairs.size + aiIdx.rejectedIds.size} / 目录 ${folderIdx.count}`,
       );
     } else {
       const hist = useArchive && !payload.no_skip ? loadHistoryIndex() : null;
@@ -4543,7 +4532,7 @@ async function createServer() {
         if (hist) notes.push(`历史 ${hist.total}`);
         if (skipByName) notes.push(`目录 ${folderIdx.count}`);
         if (notes.length > 0) {
-          preLogs.push(`已载入去重: ${notes.join(' / ')}`);
+          preLogs.push(`去重: ${notes.join(' / ')}`);
         }
       }
     }
@@ -4860,7 +4849,15 @@ async function createServer() {
       }
       fs.unlinkSync(fullPath);
       invalidateLocalThumbIndexCache();
-      res.json({ ok: true, deleted: relPath, message: '已删除文件' });
+      const syncRes = syncDeletedFilesWithLedgers([relPath]);
+      res.json({
+        ok: true,
+        deleted: relPath,
+        message: '已删除文件',
+        historyTotal: syncRes.historyTotal,
+        aiMovedToRejected: syncRes.aiMovedToRejected,
+        counts: syncRes.counts,
+      });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
     }
@@ -4890,12 +4887,23 @@ async function createServer() {
         failed.push({ path: relPath, reason: err instanceof Error ? err.message : String(err) });
       }
     }
-    if (deleted.length > 0) invalidateLocalThumbIndexCache();
+    let syncRes: ReturnType<typeof syncDeletedFilesWithLedgers> | null = null;
+    if (deleted.length > 0) {
+      invalidateLocalThumbIndexCache();
+      syncRes = syncDeletedFilesWithLedgers(deleted);
+    }
     res.json({
       ok: true,
       deleted,
       failed,
       deletedCount: deleted.length,
+      ...(syncRes
+        ? {
+            historyTotal: syncRes.historyTotal,
+            aiMovedToRejected: syncRes.aiMovedToRejected,
+            counts: syncRes.counts,
+          }
+        : {}),
     });
   });
 
@@ -5950,6 +5958,7 @@ async function createServer() {
     }
 
     if (candidateUrls.length === 0) {
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
       res.status(404).json({ detail: '未找到可用缩略图' });
       return;
     }
@@ -5984,6 +5993,7 @@ async function createServer() {
       }
     }
 
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.status(404).json({ detail: '未找到可用缩略图' });
   });
 

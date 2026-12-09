@@ -167,7 +167,10 @@ class LocalTaskManager:
         if self.is_running():
             raise HTTPException(status_code=409, detail="已有任务正在运行，请先停止当前任务。")
         self.reset(task_type, "x", display_cmd, target_summary, output_dir)
-        self.append_log(f"执行命令: {display_cmd}", "cmd")
+        cmd_label = f"开始任务: {target_summary}" if target_summary else (
+            "开始任务: 更新内核" if task_type == "update" else f"开始任务: {task_type}"
+        )
+        self.append_log(cmd_label, "cmd")
         for pmsg in pre_logs or []:
             if pmsg:
                 self.append_log(pmsg, "info")
@@ -268,7 +271,8 @@ class LocalTaskManager:
         if self.is_running():
             raise HTTPException(status_code=409, detail="已有任务正在运行，请先停止当前任务。")
         self.reset(task_type, platform, header_cmd, target_summary, output_dir)
-        self.append_log(header_cmd, "cmd")
+        cmd_label = f"开始任务: {target_summary}" if target_summary else f"开始任务: {task_type}"
+        self.append_log(cmd_label, "cmd")
         stop_ev = self.stop_event
 
         async def runner():

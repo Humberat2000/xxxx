@@ -5,9 +5,7 @@ import {
   ClipboardCopy,
   Eraser,
   ExternalLink,
-  Eye,
   Filter,
-  FolderCog,
   Languages,
   Link2,
   RotateCcw,
@@ -119,13 +117,6 @@ interface XWorkspaceProps {
   onChangeModelParams: (patch: Partial<AiModelParams>) => void;
   onCommitModelParams: (patch: Partial<AiModelParams>) => void;
   onResetModelParams: () => void;
-  aiFilterEnabled?: boolean;
-  aiActivePresetName?: string;
-  outputDir?: string;
-  folderMode?: 'flat' | 'author';
-  useArchive?: boolean;
-  onOpenAiVision?: () => void;
-  onOpenSaveDrawer?: () => void;
 }
 
 export const XWorkspace: React.FC<XWorkspaceProps> = ({
@@ -178,13 +169,6 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   onChangeModelParams,
   onCommitModelParams,
   onResetModelParams,
-  aiFilterEnabled = false,
-  aiActivePresetName = '',
-  outputDir = './downloads',
-  folderMode = 'author',
-  useArchive = true,
-  onOpenAiVision,
-  onOpenSaveDrawer,
 }) => {
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
   const [showLinksFilter, setShowLinksFilter] = useState(false);
@@ -1071,50 +1055,6 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               </div>
             </div>
           </CollapsibleBody>
-        </div>
-      )}
-
-      {/* Cross-module Workflow Context Bar */}
-      {(onOpenAiVision || onOpenSaveDrawer) && (
-        <div
-          id="x-workflow-context-bar"
-          className="border-t border-zinc-100 dark:border-zinc-800/80 pt-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-        >
-          {onOpenAiVision && (
-            <button
-              id="btn-x-jump-ai-vision"
-              type="button"
-              onClick={onOpenAiVision}
-              className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D0D10] hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-700 dark:text-zinc-200 cursor-pointer transition-colors"
-            >
-              <Eye
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  aiFilterEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-400 dark:text-zinc-500'
-                }`}
-              />
-              <span>
-                AI 识图：
-                <strong className={aiFilterEnabled ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-zinc-500 dark:text-zinc-400 font-medium'}>
-                  {aiFilterEnabled ? (aiActivePresetName ? `已开启 · ${aiActivePresetName}` : '已开启') : '未开启'}
-                </strong>
-              </span>
-            </button>
-          )}
-
-          {onOpenSaveDrawer && (
-            <button
-              id="btn-x-jump-save-drawer"
-              type="button"
-              onClick={onOpenSaveDrawer}
-              className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D0D10] hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors min-w-0"
-              title="配置保存目录、分目录规则与全局去重"
-            >
-              <FolderCog className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
-              <span className="truncate max-w-[260px] sm:max-w-[340px]">
-                存储：<span className="font-mono">{outputDir || './downloads'}</span> · {folderMode === 'flat' ? '同目录' : '按作者'} · 去重{useArchive ? '开' : '关'}
-              </span>
-            </button>
-          )}
         </div>
       )}
     </section>

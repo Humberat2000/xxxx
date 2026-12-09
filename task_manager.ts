@@ -230,9 +230,12 @@ export class TaskManager {
     }
     this.reset(taskType, 'x', displayCmd, targetSummary, outputDir);
     this.activeCleanup = onCleanup;
-    if (displayCmd) {
-      this.appendLog(`执行命令: ${displayCmd}`, 'cmd');
-    }
+    const cmdLabel = targetSummary
+      ? `开始任务: ${targetSummary}`
+      : taskType === 'update'
+        ? '开始任务: 更新内核'
+        : `开始任务: ${taskType}`;
+    this.appendLog(cmdLabel, 'cmd');
     for (const msg of preLogs) {
       if (msg) this.appendLog(msg, 'info');
     }
@@ -320,9 +323,8 @@ export class TaskManager {
       throw new Error('当前已有任务正在运行，请先停止或等待其完成');
     }
     this.reset(taskType, platform, headerLog, targetSummary, outputDir);
-    if (headerLog) {
-      this.appendLog(headerLog, 'cmd');
-    }
+    const cmdLabel = targetSummary ? `开始任务: ${targetSummary}` : (headerLog || `开始任务: ${taskType}`);
+    this.appendLog(cmdLabel, 'cmd');
     const controller = this.abortController!;
 
     void (async () => {
@@ -378,7 +380,8 @@ export class TaskManager {
       throw new Error('当前已有任务正在运行，请先停止或等待其完成');
     }
     this.reset(taskType, platform, displayCmd, targetSummary, outputDir);
-    this.appendLog(`执行命令: ${displayCmd}`, 'cmd');
+    const cmdLabel = targetSummary ? `开始任务: ${targetSummary}` : `开始任务: ${taskType}`;
+    this.appendLog(cmdLabel, 'cmd');
 
     steps.forEach((step, idx) => {
       const isLast = idx === steps.length - 1;

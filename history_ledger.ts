@@ -1494,7 +1494,122 @@ export function rejectPassedAiFilterRecord(
   };
 }
 
+export function syncDeletedFilesWithLedgers(relPaths: string[]): {
+  historyRemoved: number;
+  historyTotal: number;
+  aiMovedToRejected: number;
+  counts: AiFilterCountsSummary;
+} {
+  const db = getDb();
+  const cleanPaths = (Array.isArray(relPaths) ? relPaths : [])
+    .map((p) => String(p || '').trim())
+    .filter(Boolean);
 
+  if (cleanPaths.length === 0) {
+    const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+    return {
+      historyRemoved: 0,
+      historyTotal: Number(cntRow?.cnt || 0),
+      aiMovedToRejected: 0,
+      counts: getAiFilterCounts(),
+    };
+  }
 
+  let historyRemoved = 0;
+  let aiMovedToRejected = 0;
+  const nowTs = formatNowTimestamp();
 
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const relPath of cleanPaths) {
+      const base = path.posix.basename(relPath.replace(/\\/g, '/')).trim();
+      const pairMatch = base.match(/(\d{15,20}_\d{1,3})/) || relPath.match(/(\d{15,20}_\d{1,3})/);
+      const pairKey = pairMatch ? pairMatch[1] : '';
+      const tidMatch = pairKey ? null : base.match(/^(\d{15,20})/);
+      const tweetId = pairKey ? pairKey.split('_')[0] : tidMatch ? tidMatch[1] : '';
 
+      if (pairKey) {
+        const r1 = db
+          .prepare('DELETE FROM history_records WHERE x_pair_key = ? OR platform_id = ?')
+          .run(pairKey, `x:${pairKey}`);
+        historyRemoved += Number(r1.changes || 0);
+      }
+      if (base) {
+        const r2 = db.prepare('DELETE FROM history_records WHERE filename = ?').run(base);
+        historyRemoved += Number(r2.changes || 0);
+      }
+      if (tweetId && !pairKey) {
+        const r3 = db
+          .prepare("DELETE FROM history_records WHERE x_tweet_id = ? AND x_pair_key = ''")
+          .run(tweetId);
+        historyRemoved += Number(r3.changes || 0);
+      }
+
+      const matchedAiRows: Array<{ id: number; preset_id: string; x_pair_key: string }> = [];
+      const seenIds = new Set<number>();
+      const pushRows = (
+        rows: Array<{ id: number; preset_id: string; x_pair_key: string }>,
+      ) => {
+        for (const r of rows) {
+          if (!seenIds.has(r.id)) {
+            seenIds.add(r.id);
+            matchedAiRows.push(r);
+          }
+        }
+      };
+
+      if (pairKey) {
+        pushRows(
+          db
+            .prepare("SELECT id, preset_id, x_pair_key FROM ai_filter_records WHERE verdict = 'passed' AND x_pair_key = ?")
+            .all(pairKey) as Array<{ id: number; preset_id: string; x_pair_key: string }>,
+        );
+      }
+      if (base) {
+        pushRows(
+          db
+            .prepare("SELECT id, preset_id, x_pair_key FROM ai_filter_records WHERE verdict = 'passed' AND filename = ?")
+            .all(base) as Array<{ id: number; preset_id: string; x_pair_key: string }>,
+        );
+      }
+      if (tweetId && !pairKey) {
+        pushRows(
+          db
+            .prepare("SELECT id, preset_id, x_pair_key FROM ai_filter_records WHERE verdict = 'passed' AND x_tweet_id = ? AND x_pair_key = ''")
+            .all(tweetId) as Array<{ id: number; preset_id: string; x_pair_key: string }>,
+        );
+      }
+
+      for (const aiRow of matchedAiRows) {
+        db.prepare(
+          "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ? AND id != ?",
+        ).run(aiRow.preset_id, aiRow.x_pair_key, aiRow.id);
+        const upd = db
+          .prepare(
+            "UPDATE ai_filter_records SET verdict = 'rejected', reason = '图库已删除', created_at = ? WHERE id = ?",
+          )
+          .run(nowTs, aiRow.id);
+        aiMovedToRejected += Number(upd.changes || 0);
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+
+  if (historyRemoved > 0) {
+    syncHistoryTxtFromDb(db);
+  }
+  const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+  return {
+    historyRemoved,
+    historyTotal: Number(cntRow?.cnt || 0),
+    aiMovedToRejected,
+    counts: getAiFilterCounts(),
+  };
+}

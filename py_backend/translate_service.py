@@ -863,7 +863,7 @@ def _translate_batch_with_grok_sync(
             status_code, resp_text = _http_post_json_sync(
                 endpoint, headers, active_payload, pxy, timeout_sec=GROK_API_TIMEOUT_SEC
             )
-            for _ in range(6):
+            for _ in range(3):
                 compat = _build_next_compatible_payload(active_payload, status_code, resp_text)
                 if compat is None:
                     break

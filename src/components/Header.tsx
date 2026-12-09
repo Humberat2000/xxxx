@@ -1,18 +1,12 @@
 import React from 'react';
 import { Columns2, DownloadCloud, Moon, ShieldCheck, Sun } from 'lucide-react';
-import type { Platform, TaskStatusResponse, TgFormState, TgStatus, XMode } from '../types/console';
+import type { Platform, TgStatus } from '../types/console';
 
 export type WorkspaceTab = 'target' | 'ai';
 
 interface HeaderProps {
   activePlatform: Platform;
-  workspaceTab: WorkspaceTab;
-  xMode: XMode;
-  tgSourceMode: TgFormState['sourceMode'];
   tgStatus: TgStatus;
-  taskStatus: TaskStatusResponse;
-  queueCount: number;
-  aiFilterEnabled: boolean;
   onLaunchXBrowser: () => void;
   onOpenTgLogin: () => void;
   darkMode: boolean;
@@ -21,80 +15,27 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   activePlatform,
-  workspaceTab,
-  xMode,
-  tgSourceMode,
   tgStatus,
-  taskStatus,
-  queueCount,
-  aiFilterEnabled,
   onLaunchXBrowser,
   onOpenTgLogin,
   darkMode,
   onToggleTheme,
 }) => {
-  const platformLabel = activePlatform === 'x' ? 'X' : 'Telegram';
-  const subViewLabel =
-    activePlatform === 'x'
-      ? workspaceTab === 'ai'
-        ? 'AI 识图'
-        : xMode === 'search'
-          ? '条件搜索'
-          : '链接抓取'
-      : tgSourceMode === 'dialog'
-        ? '群组列表'
-        : '链接抓取';
-  const isRunning = taskStatus.status === 'running';
-
   return (
     <header className="sticky top-0 z-30 shrink-0 border-b border-zinc-200/80 dark:border-zinc-800/90 bg-white/92 dark:bg-[#111113]/92 backdrop-blur-md transition-colors">
       <div className="px-4 sm:px-5 h-12 flex items-center justify-between gap-4">
-        {/* Zone 1: Clean Single-Line Studio Wordmark + Location Breadcrumb */}
-        <div className="flex items-center gap-2 min-w-0">
+        {/* Zone 1: Clean Single-Line Studio Wordmark */}
+        <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-7 h-7 rounded-md bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center shrink-0 shadow-xs">
             <DownloadCloud className="w-3.5 h-3.5" />
           </div>
-          <h1 className="text-[13px] sm:text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 whitespace-nowrap shrink-0">
+          <h1 className="text-[13px] sm:text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 whitespace-nowrap truncate">
             X &amp; Telegram 媒体工作台
           </h1>
-          <nav
-            id="header-location-breadcrumb"
-            aria-label="当前位置"
-            className="hidden sm:inline-flex items-center gap-1.5 text-xs text-zinc-400 dark:text-zinc-500 min-w-0 truncate"
-          >
-            <span className="text-zinc-300 dark:text-zinc-700">/</span>
-            <span className="text-zinc-600 dark:text-zinc-300 font-medium whitespace-nowrap">{platformLabel}</span>
-            <span className="text-zinc-300 dark:text-zinc-700">/</span>
-            <span className="text-zinc-900 dark:text-zinc-100 font-medium whitespace-nowrap truncate">{subViewLabel}</span>
-            {activePlatform === 'x' && aiFilterEnabled && workspaceTab !== 'ai' && (
-              <span className="ml-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                · AI 识图已开
-              </span>
-            )}
-          </nav>
         </div>
 
-        {/* Zone 2: Global Run State + Primary Utility Action + Theme Switch */}
+        {/* Zone 2: Primary Utility Action + Theme Switch */}
         <div className="flex items-center gap-2 shrink-0">
-          {(isRunning || queueCount > 0) && (
-            <div
-              id="header-task-indicator"
-              className={`hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-medium whitespace-nowrap tabular-nums ${
-                isRunning
-                  ? 'border-blue-200 dark:border-blue-800/80 bg-blue-50/80 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
-                  : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
-              }`}
-            >
-              {isRunning && <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />}
-              <span>
-                {isRunning
-                  ? queueCount > 0
-                    ? `运行中 · 队列 ${queueCount}`
-                    : '任务运行中'
-                  : `队列待跑 ${queueCount}`}
-              </span>
-            </div>
-          )}
 
           {activePlatform === 'x' ? (
             <button

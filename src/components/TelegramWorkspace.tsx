@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Eraser,
   Folder,
-  FolderCog,
   Globe,
   Languages,
   Link2,
@@ -97,10 +96,6 @@ interface TelegramWorkspaceProps {
   onChangeModelParams: (patch: Partial<AiModelParams>) => void;
   onCommitModelParams: (patch: Partial<AiModelParams>) => void;
   onResetModelParams: () => void;
-  outputDir?: string;
-  folderMode?: 'flat' | 'author';
-  useArchive?: boolean;
-  onOpenSaveDrawer?: () => void;
 }
 
 export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
@@ -140,10 +135,6 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   onChangeModelParams,
   onCommitModelParams,
   onResetModelParams,
-  outputDir = './downloads',
-  folderMode = 'author',
-  useArchive = true,
-  onOpenSaveDrawer,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
 
@@ -920,20 +911,6 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               <span className="font-mono text-xs text-zinc-600 dark:text-zinc-300 truncate max-w-full">
                 过滤：{form.tagsInput.trim()}
               </span>
-            )}
-            {onOpenSaveDrawer && (
-              <button
-                id="btn-tg-jump-save-drawer"
-                type="button"
-                onClick={onOpenSaveDrawer}
-                className="ui-btn-tactile inline-flex items-center gap-1.5 h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D0D10] hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors"
-                title="配置保存目录、分目录规则与全局去重"
-              >
-                <FolderCog className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
-                <span className="truncate max-w-[240px]">
-                  <span className="font-mono">{outputDir || './downloads'}</span> · {folderMode === 'flat' ? '同目录' : '按对话'} · 去重{useArchive ? '开' : '关'}
-                </span>
-              </button>
             )}
           </div>
         </div>
