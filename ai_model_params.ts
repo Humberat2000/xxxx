@@ -826,6 +826,13 @@ export function normalizeGrokReasoningEffort(
   return 'auto';
 }
 
+export function normalizeAiVisionReasoningEffort(
+  rawVal: unknown,
+  strict = false,
+): AiReasoningEffort {
+  return normalizeGrokReasoningEffort(rawVal, strict);
+}
+
 export function normalizeGrokMaxTokens(
   rawVal: unknown,
   strict = false,
@@ -923,6 +930,24 @@ export function normalizeAiModelParams(
   };
 }
 
+export function countVisibleModelParams(
+  modelName = '',
+  reasoningEffort: AiReasoningEffort = 'auto',
+  responseFormat: AiResponseFormatMode = 'json_object',
+): number {
+  const profile = getModelParamProfile(modelName, reasoningEffort, responseFormat);
+  let count = 0;
+  if (profile.reasoningEffort.visible) count += 1;
+  if (profile.temperature.visible) count += 1;
+  if (profile.topP.visible) count += 1;
+  if (profile.presencePenalty.visible) count += 1;
+  if (profile.frequencyPenalty.visible) count += 1;
+  if (profile.maxTokens.visible) count += 1;
+  if (profile.seed.visible) count += 1;
+  if (profile.responseFormat.visible) count += 1;
+  return count;
+}
+
 export function countCustomizedExtraModelParams(
   params: Partial<AiModelParams>,
   modelName = '',
@@ -948,6 +973,33 @@ export function countCustomizedExtraModelParams(
     ? profile.reasoningEffort.effective !== profile.reasoningEffort.defaultValue
     : profile.reasoningEffort.effective !== 'auto';
   if (profile.reasoningEffort.visible && isReasoningCustomized) count += 1;
+  if (profile.maxTokens.visible && typeof params.grok_max_tokens === 'number') count += 1;
+  if (profile.seed.visible && typeof params.grok_seed === 'number') count += 1;
+  if (profile.responseFormat.visible && profile.responseFormat.effective === 'auto') count += 1;
+  return count;
+}
+
+export function countCustomizedModalParams(
+  params: Partial<AiModelParams>,
+  modelName = '',
+): number {
+  const profile = getModelParamProfile(
+    modelName,
+    params.grok_reasoning_effort || 'auto',
+    params.grok_response_format || 'json_object',
+  );
+  let count = 0;
+  if (
+    profile.temperature.visible &&
+    typeof params.grok_temperature === 'number' &&
+    Number.isFinite(params.grok_temperature)
+  ) {
+    const safeTemp = Math.min(profile.temperature.max, Math.max(profile.temperature.min, params.grok_temperature));
+    if (Math.abs(safeTemp - DEFAULT_GROK_TEMPERATURE) > 1e-6) count += 1;
+  }
+  if (profile.topP.visible && typeof params.grok_top_p === 'number') count += 1;
+  if (profile.presencePenalty.visible && typeof params.grok_presence_penalty === 'number') count += 1;
+  if (profile.frequencyPenalty.visible && typeof params.grok_frequency_penalty === 'number') count += 1;
   if (profile.maxTokens.visible && typeof params.grok_max_tokens === 'number') count += 1;
   if (profile.seed.visible && typeof params.grok_seed === 'number') count += 1;
   if (profile.responseFormat.visible && profile.responseFormat.effective === 'auto') count += 1;

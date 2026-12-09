@@ -83,19 +83,19 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
   };
 
   return (
-    <div className="mt-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F1116]/70 p-4 space-y-3.5">
+    <div className="ui-enter mt-3 rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] p-4 space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-baseline gap-2.5 flex-wrap">
-          <span className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">
+          <span className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
             多语言翻译
           </span>
           {translator.sourceSummary && (
-            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+            <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
               {translator.sourceSummary}
             </span>
           )}
           {translator.loading && (
-            <span className="text-xs text-blue-600 dark:text-blue-500 animate-pulse">
+            <span className="text-xs text-zinc-600 dark:text-zinc-300 animate-pulse">
               翻译中...
             </span>
           )}
@@ -106,7 +106,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
             type="button"
             disabled={!hasTerms}
             onClick={onSelectAllForeign}
-            className="h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#13161C] border border-slate-200 dark:border-slate-700 hover:border-blue-600/50 hover:text-blue-600 dark:hover:text-blue-500 disabled:opacity-45 disabled:cursor-not-allowed text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+            className="ui-btn-tactile h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:text-zinc-950 dark:hover:text-zinc-50 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
           >
             全选外语
           </button>
@@ -114,7 +114,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
             type="button"
             disabled={!canClearLangs}
             onClick={onClearLangs}
-            className="h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#13161C] border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+            className="ui-btn-tactile h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-600 dark:text-zinc-300 transition-colors cursor-pointer"
           >
             清空所选
           </button>
@@ -122,7 +122,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
             type="button"
             disabled={!canRestore}
             onClick={onRestoreOriginal}
-            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#13161C] border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+            className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
             <span>恢复原词</span>
@@ -130,7 +130,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="ui-btn-tactile p-1.5 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
             title="收起"
           >
             <X className="w-4 h-4" />
@@ -151,21 +151,21 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
       )}
 
       {!hasTerms && !translator.loading && !translator.error && (
-        <div className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+        <div className="py-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
           上方输入框暂无关键词或 #标签
         </div>
       )}
 
       {hasTerms && (
         <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          <div className="inline-flex items-center gap-0.5 bg-slate-200/70 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800">
+          <div className="inline-flex items-center gap-0.5 bg-zinc-100/90 dark:bg-[#09090B] p-0.5 rounded-lg border border-zinc-200/80 dark:border-zinc-800">
             <button
               type="button"
               onClick={() => onChangeScope('include_source')}
-              className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+              className={`ui-btn-tactile px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
                 translator.scopeMode === 'include_source'
-                  ? 'bg-white dark:bg-[#1B1F27] text-blue-600 dark:text-blue-500 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
               保留原词 + 选中外语
@@ -173,10 +173,10 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
             <button
               type="button"
               onClick={() => onChangeScope('foreign_only')}
-              className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+              className={`ui-btn-tactile px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
                 translator.scopeMode === 'foreign_only'
-                  ? 'bg-white dark:bg-[#1B1F27] text-blue-600 dark:text-blue-500 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
               只用选中外语
@@ -184,14 +184,14 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
           </div>
 
           {isMulti && (
-            <div className="inline-flex items-center gap-0.5 bg-slate-200/70 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800">
+            <div className="inline-flex items-center gap-0.5 bg-zinc-100/90 dark:bg-[#09090B] p-0.5 rounded-lg border border-zinc-200/80 dark:border-zinc-800">
               <button
                 type="button"
                 onClick={() => onChangeStrategy('per_lang_or')}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                className={`ui-btn-tactile px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
                   translator.multiStrategy === 'per_lang_or'
-                    ? 'bg-white dark:bg-[#1B1F27] text-blue-600 dark:text-blue-500 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                    ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
                 按语言分组
@@ -199,10 +199,10 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeStrategy('cross_and')}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                className={`ui-btn-tactile px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
                   translator.multiStrategy === 'cross_and'
-                    ? 'bg-white dark:bg-[#1B1F27] text-blue-600 dark:text-blue-500 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                    ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
                 跨语言混搭
@@ -214,7 +214,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
 
       {isMulti && translator.terms.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400 mr-1">词条：</span>
+          <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 mr-1">词条：</span>
           {translator.terms.map((tObj, ti) => {
             const enabled = isTermTranslateEnabled(translator, ti);
             const termDisplay = tObj.source_text || tObj.clean_query;
@@ -223,10 +223,10 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                 key={`${getTermSelectionKey(tObj, ti)}-${ti}`}
                 type="button"
                 onClick={() => onToggleTermEnabled(ti)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                className={`ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
                   enabled
-                    ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-                    : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                    ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
+                    : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:border-zinc-400 dark:hover:border-zinc-600'
                 }`}
               >
                 <span className="font-mono">{termDisplay}</span>
@@ -259,8 +259,8 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                 key={l.code}
                 className={`rounded-lg border p-3 transition-colors ${
                   isSelected
-                    ? 'bg-white dark:bg-[#13161C] border-blue-600/45 dark:border-blue-500/50'
-                    : 'bg-white/70 dark:bg-[#13161C]/50 border-slate-200 dark:border-slate-800 opacity-80'
+                    ? 'bg-white dark:bg-[#111113] border-zinc-900/40 dark:border-zinc-500/60'
+                    : 'bg-white/70 dark:bg-[#111113]/50 border-zinc-200/80 dark:border-zinc-800 opacity-80'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1 mb-1.5">
@@ -269,22 +269,22 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                     disabled={isSrc}
                     onClick={() => !isSrc && onToggleLang(l.code)}
                     className={`flex items-center gap-1.5 text-xs font-semibold ${
-                      isSrc ? 'cursor-default text-slate-700 dark:text-slate-200' : 'cursor-pointer text-slate-900 dark:text-slate-100'
+                      isSrc ? 'cursor-default text-zinc-700 dark:text-zinc-200' : 'cursor-pointer text-zinc-900 dark:text-zinc-100'
                     }`}
                   >
                     {!isSrc && (
                       <span
                         className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
                           isSelected
-                            ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-                            : 'border-slate-300 dark:border-slate-600'
+                            ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950'
+                            : 'border-zinc-300 dark:border-zinc-600'
                         }`}
                       >
                         {isSelected && <Check className="w-2.5 h-2.5" />}
                       </span>
                     )}
                     <span>{l.label}</span>
-                    {isSrc && <span className="font-normal text-slate-400">· 原词</span>}
+                    {isSrc && <span className="font-normal text-zinc-400 dark:text-zinc-500">· 原词</span>}
                     {isCustom && <span className="font-normal text-emerald-600 dark:text-emerald-400">· 个人</span>}
                   </button>
 
@@ -293,7 +293,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                       <button
                         type="button"
                         onClick={() => onRevertToken(0, l.code)}
-                        className="p-0.5 rounded text-slate-400 hover:text-blue-600 cursor-pointer"
+                        className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
                         title="恢复默认"
                       >
                         <RotateCcw className="w-3 h-3" />
@@ -302,7 +302,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                     <button
                       type="button"
                       onClick={() => startEdit(0, l.code)}
-                      className="p-0.5 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 cursor-pointer"
+                      className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
                       title="编辑译文"
                     >
                       <Pencil className="w-3 h-3" />
@@ -321,12 +321,12 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                         if (e.key === 'Escape') cancelEdit();
                       }}
                       autoFocus
-                      className="w-full min-w-0 h-7 px-2 rounded border border-blue-600 bg-white dark:bg-slate-900 text-xs font-mono focus:outline-none"
+                      className="w-full min-w-0 h-7 px-2 rounded border border-zinc-400 dark:border-zinc-500 bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 text-xs font-mono focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-300"
                     />
                     <button
                       type="button"
                       onClick={commitEdit}
-                      className="px-2 h-7 rounded bg-blue-600 dark:bg-blue-500 text-white text-xs cursor-pointer shrink-0"
+                      className="ui-btn-tactile px-2 h-7 rounded bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium cursor-pointer shrink-0"
                     >
                       确定
                     </button>
@@ -338,8 +338,8 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                       onClick={() => !isSrc && onToggleLang(l.code)}
                       className={`w-full text-left text-xs font-mono break-all ${
                         isSrc
-                          ? 'cursor-default text-slate-700 dark:text-slate-200'
-                          : 'cursor-pointer text-slate-900 dark:text-slate-100 font-medium'
+                          ? 'cursor-default text-zinc-700 dark:text-zinc-200'
+                          : 'cursor-pointer text-zinc-900 dark:text-zinc-100 font-medium'
                       }`}
                     >
                       {tok || (translator.loading ? '翻译中...' : '—')}
@@ -352,10 +352,10 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                             key={syn.token}
                             type="button"
                             onClick={() => onToggleSynonym(0, l.code, syn.raw)}
-                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                            className={`ui-btn-tactile inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
                               syn.active
-                                ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-                                : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-600/50'
+                                ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950'
+                                : 'bg-zinc-50 dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
                             }`}
                           >
                             {syn.active ? <Check className="w-2.5 h-2.5" /> : <Plus className="w-2.5 h-2.5" />}
@@ -387,12 +387,12 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                   type="button"
                   disabled={allSource}
                   onClick={() => !allSource && onToggleLang(l.code)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                  className={`ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
                     allSource
-                      ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 cursor-default'
+                      ? 'bg-zinc-100 dark:bg-zinc-800/80 border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 cursor-default'
                       : active
-                        ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white cursor-pointer'
-                        : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-600/50 cursor-pointer'
+                        ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs cursor-pointer'
+                        : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer'
                   }`}
                 >
                   {active && !allSource && <Check className="w-3 h-3" />}
@@ -407,10 +407,10 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
             })}
           </div>
 
-          <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13161C]">
+          <div className="overflow-x-auto rounded-lg border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113]">
             <table className="w-full text-xs">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-left text-xs text-slate-500 dark:text-slate-400">
+                <tr className="border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] text-left text-xs text-zinc-500 dark:text-zinc-400">
                   <th className="px-3 py-2 font-medium">原词条</th>
                   {TRANSLATE_LANGS.map((l) => (
                     <th key={l.code} className="px-3 py-2 font-medium">
@@ -419,12 +419,12 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
                 {translator.terms.map((tObj, ti) => {
                   const enabled = isTermTranslateEnabled(translator, ti);
                   return (
                     <tr key={ti} className={enabled ? '' : 'opacity-50'}>
-                      <td className="px-3 py-2.5 font-mono font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                      <td className="px-3 py-2.5 font-mono font-medium text-zinc-800 dark:text-zinc-200 whitespace-nowrap">
                         {tObj.source_text || tObj.clean_query}
                       </td>
                       {TRANSLATE_LANGS.map((l) => {
@@ -453,12 +453,12 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                                     if (e.key === 'Escape') cancelEdit();
                                   }}
                                   autoFocus
-                                  className="w-32 px-2 py-1 rounded border border-blue-600 bg-white dark:bg-slate-900 text-xs font-mono focus:outline-none"
+                                  className="w-32 px-2 py-1 rounded border border-zinc-400 dark:border-zinc-500 bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 text-xs font-mono focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-300"
                                 />
                                 <button
                                   type="button"
                                   onClick={commitEdit}
-                                  className="px-2 py-1 rounded bg-blue-600 dark:bg-blue-500 text-white text-xs cursor-pointer"
+                                  className="ui-btn-tactile px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium cursor-pointer"
                                 >
                                   确定
                                 </button>
@@ -472,10 +472,10 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                                     onClick={() => enabled && !isSrc && onToggleLang(l.code)}
                                     className={`text-left font-mono break-all ${
                                       !enabled
-                                        ? 'text-slate-400 cursor-default'
+                                        ? 'text-zinc-400 dark:text-zinc-500 cursor-default'
                                         : active
-                                          ? 'text-blue-600 dark:text-blue-500 font-semibold cursor-pointer'
-                                          : 'text-slate-500 dark:text-slate-400 cursor-pointer'
+                                          ? 'text-zinc-950 dark:text-zinc-50 font-semibold cursor-pointer'
+                                          : 'text-zinc-500 dark:text-zinc-400 cursor-pointer'
                                     }`}
                                   >
                                     {tok || (translator.loading ? '...' : '—')}
@@ -486,7 +486,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                                         <button
                                           type="button"
                                           onClick={() => onRevertToken(ti, l.code)}
-                                          className="p-0.5 text-slate-400 hover:text-blue-600 cursor-pointer"
+                                          className="p-0.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
                                           title="恢复默认"
                                         >
                                           <RotateCcw className="w-3 h-3" />
@@ -495,7 +495,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => startEdit(ti, l.code)}
-                                        className="p-0.5 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 cursor-pointer"
+                                        className="p-0.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
                                         title="编辑"
                                       >
                                         <Pencil className="w-3 h-3" />
@@ -511,10 +511,10 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                                         key={syn.token}
                                         type="button"
                                         onClick={() => onToggleSynonym(ti, l.code, syn.raw)}
-                                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                                        className={`ui-btn-tactile inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
                                           syn.active
-                                            ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-                                            : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                            ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950'
+                                            : 'bg-zinc-50 dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
                                         }`}
                                       >
                                         {syn.active ? <Check className="w-2.5 h-2.5" /> : <Plus className="w-2.5 h-2.5" />}
@@ -538,9 +538,9 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
       )}
 
       {formulaPreview && (
-        <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex items-baseline gap-2.5 text-xs">
-          <span className="text-blue-600 dark:text-blue-500 font-medium shrink-0">已合成</span>
-          <span className="font-mono text-slate-800 dark:text-slate-200 break-all">{formulaPreview}</span>
+        <div className="pt-2 border-t border-zinc-200/80 dark:border-zinc-800 flex items-baseline gap-2.5 text-xs">
+          <span className="text-zinc-500 dark:text-zinc-400 font-medium shrink-0">已合成</span>
+          <span className="font-mono text-zinc-800 dark:text-zinc-200 break-all">{formulaPreview}</span>
         </div>
       )}
     </div>

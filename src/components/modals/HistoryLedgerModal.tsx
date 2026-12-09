@@ -311,22 +311,24 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   return (
     <div
       id="history-modal"
-      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-xs"
+      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/55 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="ui-pop w-full max-w-4xl max-h-[85vh] rounded-xl border border-slate-200 dark:border-[#242936] bg-white dark:bg-[#13161C] shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-5 pt-4 border-b border-slate-200 dark:border-[#242936] shrink-0 space-y-3">
+      <div className="ui-pop w-full max-w-4xl max-h-[85vh] rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-5 pt-4 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] shrink-0 space-y-3">
           <div className="flex items-center justify-between gap-3">
-            <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <h3 className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center">
+                <Database className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
+              </span>
               <span>去重与 AI 识图台账管理</span>
             </h3>
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1B1F27] cursor-pointer transition-colors"
+              className="ui-btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -347,23 +349,26 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                   id={`tab-ledger-${tab.id}`}
                   type="button"
                   onClick={() => handleSwitchTab(tab.id)}
-                  className={`pb-2.5 font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`relative pb-2.5 font-medium transition-colors whitespace-nowrap cursor-pointer ${
                     active
-                      ? 'border-blue-600 dark:border-blue-500 text-blue-600 dark:text-blue-400'
-                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                      ? 'text-zinc-950 dark:text-zinc-50'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   {tab.label}
+                  {active && (
+                    <span className="absolute left-0 right-0 bottom-0 h-0.5 bg-zinc-900 dark:bg-zinc-100 rounded-t-full" />
+                  )}
                 </button>
               );
             })}
           </nav>
         </div>
 
-        <div className="px-5 py-3 border-b border-slate-200 dark:border-[#242936] bg-slate-50/75 dark:bg-[#0F1116] flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+        <div className="px-5 py-3 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/50 dark:bg-[#0D0D10]/70 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
           <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
             <div className="relative flex-1 min-w-[180px] max-w-xs">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 id="history-search-input"
                 type="text"
@@ -378,7 +383,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                     ? '筛选文件名、推文/消息 ID 或链接...'
                     : '筛选文件名、作者、推文 ID、预设名或理由...'
                 }
-                className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                className="w-full h-9 pl-8 pr-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
               />
             </div>
 
@@ -401,7 +406,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
             <button
               type="button"
               onClick={() => void reloadCurrentTab(activeTab, search, selectedPresetFilter)}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1B1F27] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>刷新</span>
@@ -413,7 +418,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               <button
                 type="button"
                 onClick={handleOpenFile}
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1B1F27] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>打开文本文件</span>
@@ -424,10 +429,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               type="button"
               disabled={activeCount === 0}
               onClick={handleClearAll}
-              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg font-medium disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              className={`ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg font-medium disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 armedClearAll
                   ? 'bg-rose-600 text-white'
-                  : 'border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-[#13161C] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                  : 'border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-[#111113] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
               }`}
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -457,12 +462,12 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
           </div>
         )}
 
-        <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-[#242936] text-xs">
+        <div className="ui-scroll flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/80 text-xs">
           {activeTab === 'history' ? (
             loading && entries.length === 0 ? (
-              <div className="py-12 text-center text-slate-400">正在加载去重台账...</div>
+              <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">正在加载去重台账...</div>
             ) : entries.length === 0 ? (
-              <div className="py-12 text-center text-slate-400">
+              <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">
                 {search ? '没有匹配的去重记录。' : '当前暂无任何去重记录。'}
               </div>
             ) : (
@@ -475,20 +480,20 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                 return (
                   <div
                     key={`${entry.id ?? entry.lineIndex}-${idx}`}
-                    className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-[#1B1F27]/70 transition-colors"
+                    className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 transition-colors"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono font-medium text-slate-800 dark:text-slate-100 truncate">
+                        <span className="font-mono font-medium text-zinc-800 dark:text-zinc-100 truncate">
                           {entry.filename || entry.platformId}
                         </span>
                         {entry.platformId && (
-                          <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                          <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
                             · {entry.platformId}
                           </span>
                         )}
                         {entry.timestamp && (
-                          <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
                             · {entry.timestamp}
                           </span>
                         )}
@@ -498,7 +503,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                           type="button"
                           onClick={() => openExternalSafe(jumpUrl)}
                           title={`跳转到源地址：${jumpUrl}`}
-                          className="font-mono text-[11px] text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:underline truncate block max-w-full text-left cursor-pointer"
+                          className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline truncate block max-w-full text-left cursor-pointer"
                         >
                           {jumpUrl}
                         </button>
@@ -511,7 +516,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                           type="button"
                           onClick={() => openExternalSafe(jumpUrl)}
                           title={`打开源地址：${jumpUrl}`}
-                          className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                          className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                           <span>源地址</span>
@@ -520,7 +525,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRemoveEntry(entry)}
-                        className="shrink-0 h-7 px-2.5 rounded-md text-xs border border-slate-200 dark:border-[#2A303E] text-slate-600 dark:text-slate-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors whitespace-nowrap"
+                        className="ui-btn-tactile shrink-0 h-7 px-2.5 rounded-md text-xs border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors whitespace-nowrap"
                       >
                         移除
                       </button>
@@ -530,9 +535,9 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               })
             )
           ) : loading && aiRecords.length === 0 ? (
-            <div className="py-12 text-center text-slate-400">正在加载 AI 识图记录...</div>
+            <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">正在加载 AI 识图记录...</div>
           ) : aiRecords.length === 0 ? (
-            <div className="py-12 text-center text-slate-400">
+            <div className="py-12 text-center text-zinc-400 dark:text-zinc-500">
               {search
                 ? '没有匹配的 AI 识图记录。'
                 : activeTab === 'rejected'
@@ -550,40 +555,40 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               return (
                 <div
                   key={rec.id}
-                  className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-[#1B1F27]/70 transition-colors"
+                  className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 transition-colors"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-                      <span className="font-mono font-medium text-slate-800 dark:text-slate-100 truncate">
+                      <span className="font-mono font-medium text-zinc-800 dark:text-zinc-100 truncate">
                         {rec.filename || rec.x_pair_key}
                       </span>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
                         · 预设「{rec.preset_name || '历史默认预设'}」
                       </span>
                       {rec.author && (
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                        <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
                           @{rec.author}
                         </span>
                       )}
                       {rec.model && (
-                        <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
+                        <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
                           · {rec.model}
                         </span>
                       )}
                       {rec.created_at && (
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                        <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
                           · {rec.created_at}
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
                       <span className="truncate max-w-xl">AI 原因：{rec.reason || '—'}</span>
                       {jumpUrl && (
                         <button
                           type="button"
                           onClick={() => openExternalSafe(jumpUrl)}
                           title={`跳转到源地址：${jumpUrl}`}
-                          className="font-mono text-slate-400 dark:text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:underline truncate max-w-xs cursor-pointer"
+                          className="font-mono text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline truncate max-w-xs cursor-pointer"
                         >
                           · {jumpUrl}
                         </button>
@@ -597,7 +602,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                         type="button"
                         onClick={() => openExternalSafe(jumpUrl)}
                         title={`打开原推文 (${jumpUrl})`}
-                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                        className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         <span>源地址</span>
@@ -608,7 +613,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                         type="button"
                         disabled={rescuingId === rec.id}
                         onClick={() => void handleRescueRecord(rec)}
-                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs border border-blue-600/40 dark:border-blue-500/50 text-blue-600 dark:text-blue-400 hover:bg-blue-600/10 dark:hover:bg-blue-500/15 disabled:opacity-50 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                        className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 disabled:opacity-50 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-xs"
                       >
                         <Download className="w-3 h-3" />
                         <span>{rescuingId === rec.id ? '下载中...' : '补下原图'}</span>
@@ -617,7 +622,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleRemoveAiRecord(rec)}
-                      className="h-7 px-2.5 rounded-md text-xs border border-slate-200 dark:border-[#2A303E] text-slate-600 dark:text-slate-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                      className="ui-btn-tactile h-7 px-2.5 rounded-md text-xs border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-rose-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                     >
                       移除
                     </button>

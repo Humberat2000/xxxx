@@ -171,6 +171,9 @@ async def api_health():
         "has_grok_api_key": bool(config.get_effective_grok_config().get("any_key_configured")),
         "grok_model": config.get_effective_grok_config().get("model", ""),
         "ai_vision_model": str(config.user_settings.get("ai_vision_model") or "").strip(),
+        "ai_vision_reasoning_effort": config.get_effective_grok_config().get("vision_reasoning_effort", "auto"),
+        "ai_vision_model_params": config.get_effective_grok_config().get("vision_model_params", config.DEFAULT_AI_MODEL_PARAMS),
+        "ai_vision_model_catalog": config.get_ai_model_catalog_status(),
         "grok_temperature": config.normalize_grok_temperature(config.user_settings.get("grok_temperature")),
         "grok_model_params": config.normalize_ai_model_params(config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False),
         "ai_filter_settings": config.normalize_ai_filter_settings(config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS),
@@ -318,6 +321,8 @@ async def api_get_settings():
         "grok_api_base": grok_cfg["api_base"],
         "grok_model": grok_cfg["model"],
         "ai_vision_model": str(config.user_settings.get("ai_vision_model") or "").strip(),
+        "ai_vision_reasoning_effort": grok_cfg.get("vision_reasoning_effort", "auto"),
+        "ai_vision_model_params": grok_cfg.get("vision_model_params", config.DEFAULT_AI_MODEL_PARAMS),
         "grok_use_proxy": bool(grok_cfg["use_proxy"]),
         "grok_temperature": config.normalize_grok_temperature(grok_cfg.get("temperature")),
         **model_params,
@@ -358,6 +363,28 @@ async def api_save_settings(req: Request):
         ai_vision_model = config.normalize_grok_model(
             str(body.get("ai_vision_model") if "ai_vision_model" in body else config.user_settings.get("ai_vision_model", ""))
         )
+        ai_vision_reasoning_effort = config.normalize_grok_reasoning_effort(
+            body.get("ai_vision_reasoning_effort")
+            if "ai_vision_reasoning_effort" in body
+            else config.user_settings.get("ai_vision_reasoning_effort"),
+            strict=("ai_vision_reasoning_effort" in body),
+        )
+        curr_vp_raw = config.user_settings.get("ai_vision_model_params")
+        current_vision_params = config.normalize_ai_model_params(
+            curr_vp_raw if isinstance(curr_vp_raw, dict) else {},
+            {**config.DEFAULT_AI_MODEL_PARAMS, "grok_reasoning_effort": config.normalize_grok_reasoning_effort(config.user_settings.get("ai_vision_reasoning_effort"))},
+            strict=False,
+        )
+        raw_vp = body.get("ai_vision_model_params") if isinstance(body, dict) else None
+        next_vision_params = config.normalize_ai_model_params(
+            raw_vp if isinstance(raw_vp, dict) else {},
+            {**current_vision_params, "grok_reasoning_effort": ai_vision_reasoning_effort},
+            strict=isinstance(raw_vp, dict),
+        )
+        if isinstance(raw_vp, dict) and "grok_reasoning_effort" in raw_vp:
+            ai_vision_reasoning_effort = next_vision_params["grok_reasoning_effort"]
+        else:
+            next_vision_params["grok_reasoning_effort"] = ai_vision_reasoning_effort
         grok_use_proxy = (
             bool(body.get("grok_use_proxy"))
             if "grok_use_proxy" in body
@@ -464,6 +491,8 @@ async def api_save_settings(req: Request):
         config.user_settings["grok_api_key"] = grok_api_key
         config.user_settings["grok_model"] = grok_model
         config.user_settings["ai_vision_model"] = ai_vision_model
+        config.user_settings["ai_vision_reasoning_effort"] = ai_vision_reasoning_effort
+        config.user_settings["ai_vision_model_params"] = next_vision_params
         config.user_settings["grok_use_proxy"] = grok_use_proxy
         config.user_settings.update(next_model_params)
         config.user_settings.update(next_ai_filter)
@@ -492,6 +521,8 @@ async def api_save_settings(req: Request):
             "grok_api_base": effective_cfg.get("api_base", grok_api_base),
             "grok_model": grok_model,
             "ai_vision_model": ai_vision_model,
+            "ai_vision_reasoning_effort": ai_vision_reasoning_effort,
+            "ai_vision_model_params": next_vision_params,
             "grok_use_proxy": grok_use_proxy,
             **next_model_params,
             **next_ai_filter,
@@ -534,19 +565,29 @@ async def api_save_temperature(req: Request):
 async def api_save_model_params(req: Request):
     body = await req.json()
     try:
+        src = body if isinstance(body, dict) else {}
         current_params = config.normalize_ai_model_params(
             config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False
         )
-        next_params = config.normalize_ai_model_params(
-            body if isinstance(body, dict) else {}, current_params, strict=True
-        )
+        next_params = config.normalize_ai_model_params(src, current_params, strict=True)
         config.user_settings.update(next_params)
+        if "grok_model" in src:
+            next_grok_model = config.normalize_grok_model(str(src.get("grok_model") or ""))
+            config.user_settings["grok_model"] = next_grok_model
+            groups = config.user_settings.get("ai_api_groups") or []
+            p_base, p_key = config._pick_primary_pair(groups, next_grok_model)
+            if p_base:
+                config.user_settings["grok_api_base"] = p_base
+            if p_key:
+                config.user_settings["grok_api_key"] = p_key
         config.save_user_settings(config.user_settings)
         clear_translate_cache()
         return {
             "ok": True,
+            "grok_model": str(config.user_settings.get("grok_model") or "").strip(),
             "grok_temperature": next_params["grok_temperature"],
             "model_params": next_params,
+            "ai_vision_model_catalog": config.get_ai_model_catalog_status(),
         }
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -568,6 +609,53 @@ async def api_save_ai_filter(req: Request):
             if isinstance(p, dict) and p.get("id") and p.get("name"):
                 rename_ai_filter_preset_records(str(p["id"]), str(p["name"]))
         return {"ok": True, "ai_filter_settings": next_cfg, "ai_filter_counts": get_ai_filter_counts()}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/settings/ai-vision")
+async def api_save_ai_vision(req: Request):
+    body = await req.json()
+    try:
+        src = body if isinstance(body, dict) else {}
+        ai_vision_model = (
+            config.normalize_grok_model(str(src.get("ai_vision_model") or ""))
+            if "ai_vision_model" in src
+            else str(config.user_settings.get("ai_vision_model") or "").strip()
+        )
+        curr_effort = config.normalize_grok_reasoning_effort(config.user_settings.get("ai_vision_reasoning_effort"))
+        curr_vp_raw = config.user_settings.get("ai_vision_model_params")
+        current_vision_params = config.normalize_ai_model_params(
+            curr_vp_raw if isinstance(curr_vp_raw, dict) else {},
+            {**config.DEFAULT_AI_MODEL_PARAMS, "grok_reasoning_effort": curr_effort},
+            strict=False,
+        )
+        raw_vp = src.get("ai_vision_model_params")
+        if isinstance(raw_vp, dict):
+            next_vision_params = config.normalize_ai_model_params(raw_vp, current_vision_params, strict=True)
+            if "ai_vision_reasoning_effort" in src and "grok_reasoning_effort" not in raw_vp:
+                ai_vision_reasoning_effort = config.normalize_grok_reasoning_effort(src.get("ai_vision_reasoning_effort"), strict=True)
+                next_vision_params["grok_reasoning_effort"] = ai_vision_reasoning_effort
+            else:
+                ai_vision_reasoning_effort = next_vision_params["grok_reasoning_effort"]
+        elif "ai_vision_reasoning_effort" in src:
+            ai_vision_reasoning_effort = config.normalize_grok_reasoning_effort(src.get("ai_vision_reasoning_effort"), strict=True)
+            next_vision_params = {**current_vision_params, "grok_reasoning_effort": ai_vision_reasoning_effort}
+        else:
+            ai_vision_reasoning_effort = current_vision_params["grok_reasoning_effort"]
+            next_vision_params = current_vision_params
+
+        config.user_settings["ai_vision_model"] = ai_vision_model
+        config.user_settings["ai_vision_reasoning_effort"] = ai_vision_reasoning_effort
+        config.user_settings["ai_vision_model_params"] = next_vision_params
+        config.save_user_settings(config.user_settings)
+        return {
+            "ok": True,
+            "ai_vision_model": ai_vision_model,
+            "ai_vision_reasoning_effort": ai_vision_reasoning_effort,
+            "ai_vision_model_params": next_vision_params,
+            "ai_vision_model_catalog": config.get_ai_model_catalog_status(),
+        }
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

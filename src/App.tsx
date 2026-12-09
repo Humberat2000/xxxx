@@ -10,6 +10,7 @@ import {
   type AiFilterPromptPreset,
   type AiFilterSettings,
   type AiModelParams,
+  type AiReasoningEffort,
 } from '../ai_model_params';
 import translationLexiconSeed from '../translation_lexicon.json';
 import { consoleApi, formatApiError } from './api/client';
@@ -18,7 +19,7 @@ import { ExecutionMonitorStep } from './components/ExecutionMonitorStep';
 import { Header, type WorkspaceTab } from './components/Header';
 import { DownloadsModal } from './components/modals/DownloadsModal';
 import { HistoryLedgerModal, type HistoryLedgerTab } from './components/modals/HistoryLedgerModal';
-import { SettingsModal } from './components/modals/SettingsModal';
+import { SettingsModal, type SettingsTab } from './components/modals/SettingsModal';
 import { TgAuthModal } from './components/modals/TgAuthModal';
 import { SaveOptionsDrawer } from './components/SaveOptionsStep';
 import { TelegramWorkspace } from './components/TelegramWorkspace';
@@ -152,6 +153,9 @@ const INITIAL_HEALTH: HealthData = {
   proxy_auto_synced: false,
   proxy_last_sync_at: '',
   has_token: false,
+  ai_vision_model: '',
+  ai_vision_reasoning_effort: 'auto',
+  ai_vision_model_params: DEFAULT_AI_MODEL_PARAMS,
   grok_temperature: 0.2,
 };
 
@@ -422,6 +426,12 @@ export function App() {
   const tempSaveTimerRef = useRef<number | null>(null);
   const tempPendingRef = useRef<boolean>(false);
 
+  const [aiVisionModelParams, setAiVisionModelParams] = useState<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
+  const aiVisionParamsRef = useRef<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
+  aiVisionParamsRef.current = aiVisionModelParams;
+  const aiVisionSaveTimerRef = useRef<number | null>(null);
+  const aiVisionPendingRef = useRef<boolean>(false);
+
   const [aiFilterCounts, setAiFilterCounts] = useState<AiFilterCounts>({ passed: 0, rejected: 0, byPreset: {} });
   const [aiPromptCommitMode, setAiPromptCommitMode] = useState<PromptEditCommitMode>('auto');
   const aiFilterSaveTimerRef = useRef<number | null>(null);
@@ -549,6 +559,9 @@ export function App() {
 
   // Modals & Drawers
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
+  const [mainModelSaving, setMainModelSaving] = useState(false);
+  const [visionModelSaving, setVisionModelSaving] = useState(false);
   const [tgAuthOpen, setTgAuthOpen] = useState(false);
   const [downloadsModalOpen, setDownloadsModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
@@ -691,6 +704,23 @@ export function App() {
           setModelParams(normalizeAiModelParams(data.grok_model_params, DEFAULT_AI_MODEL_PARAMS, false));
         } else if (typeof data.grok_temperature === 'number' && Number.isFinite(data.grok_temperature)) {
           setModelParams((prev) => ({ ...prev, grok_temperature: data.grok_temperature! }));
+        }
+      }
+      if (!aiVisionPendingRef.current) {
+        if (data.ai_vision_model_params && typeof data.ai_vision_model_params === 'object') {
+          const syncedVision = normalizeAiModelParams(data.ai_vision_model_params, DEFAULT_AI_MODEL_PARAMS, false);
+          aiVisionParamsRef.current = syncedVision;
+          setAiVisionModelParams(syncedVision);
+        } else if (data.ai_vision_reasoning_effort) {
+          setAiVisionModelParams((prev) => {
+            const next = normalizeAiModelParams(
+              { ...prev, grok_reasoning_effort: data.ai_vision_reasoning_effort },
+              prev,
+              false,
+            );
+            aiVisionParamsRef.current = next;
+            return next;
+          });
         }
       }
       if (typeof data.history_count === 'number') {
@@ -1002,11 +1032,203 @@ export function App() {
   );
 
   const handleResetModelParams = useCallback(() => {
-    const reset = { ...DEFAULT_AI_MODEL_PARAMS };
+    const reset: AiModelParams = {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_reasoning_effort: modelParamsRef.current.grok_reasoning_effort,
+    };
     modelParamsRef.current = reset;
     setModelParams(reset);
     void persistModelParams(reset);
   }, [persistModelParams]);
+
+  const handleSaveMainModelConfig = useCallback(
+    async (nextModel: string, nextEffort: AiReasoningEffort) => {
+      const cleanModel = nextModel.trim();
+      setMainModelSaving(true);
+      const nextParams = normalizeAiModelParams(
+        { ...modelParamsRef.current, grok_reasoning_effort: nextEffort },
+        modelParamsRef.current,
+        false,
+      );
+      modelParamsRef.current = nextParams;
+      setModelParams(nextParams);
+      setHealth((prev) => ({
+        ...prev,
+        grok_model: cleanModel,
+        grok_model_params: nextParams,
+      }));
+      try {
+        const res = await consoleApi.saveModelParams({
+          grok_model: cleanModel,
+          grok_reasoning_effort: nextEffort,
+        });
+        const syncedParams = res.model_params
+          ? normalizeAiModelParams(res.model_params, nextParams, false)
+          : nextParams;
+        modelParamsRef.current = syncedParams;
+        setModelParams(syncedParams);
+        const resolvedModel = typeof res.grok_model === 'string' ? res.grok_model : cleanModel;
+        setHealth((prev) => ({
+          ...prev,
+          grok_model: resolvedModel,
+          grok_model_params: syncedParams,
+          ...(Array.isArray(res.ai_vision_model_catalog)
+            ? { ai_vision_model_catalog: res.ai_vision_model_catalog }
+            : {}),
+        }));
+        const effLabel = resolvedModel
+          ? `${resolvedModel}${
+              syncedParams.grok_reasoning_effort && syncedParams.grok_reasoning_effort !== 'auto'
+                ? ` (${syncedParams.grok_reasoning_effort})`
+                : ''
+            }`
+          : '未选模型';
+        appendUiLog(`当前调用模型已切换为: ${effLabel}`, 'info');
+      } catch (err) {
+        appendUiLog(formatApiError(err, '切换当前调用模型失败'), 'warn');
+        refreshHealth();
+      } finally {
+        setMainModelSaving(false);
+      }
+    },
+    [appendUiLog, refreshHealth],
+  );
+
+  const persistAiVisionModelParams = useCallback(
+    async (nextParams: AiModelParams) => {
+      if (aiVisionSaveTimerRef.current !== null) {
+        window.clearTimeout(aiVisionSaveTimerRef.current);
+        aiVisionSaveTimerRef.current = null;
+      }
+      aiVisionPendingRef.current = true;
+      try {
+        const res = await consoleApi.saveAiVisionSettings({
+          ai_vision_model_params: nextParams,
+          ai_vision_reasoning_effort: nextParams.grok_reasoning_effort,
+        });
+        const synced = res.ai_vision_model_params
+          ? normalizeAiModelParams(res.ai_vision_model_params, nextParams, false)
+          : nextParams;
+        aiVisionParamsRef.current = synced;
+        setAiVisionModelParams(synced);
+        setHealth((prev) => ({
+          ...prev,
+          ai_vision_model_params: synced,
+          ai_vision_reasoning_effort: res.ai_vision_reasoning_effort ?? synced.grok_reasoning_effort,
+        }));
+      } catch (err) {
+        appendUiLog(formatApiError(err, '保存识图专用模型参数失败'), 'warn');
+      } finally {
+        aiVisionPendingRef.current = false;
+      }
+    },
+    [appendUiLog],
+  );
+
+  const handleChangeVisionModelParams = useCallback(
+    (patch: Partial<AiModelParams>) => {
+      const next = normalizeAiModelParams(
+        { ...aiVisionParamsRef.current, ...patch },
+        aiVisionParamsRef.current,
+        false,
+      );
+      aiVisionParamsRef.current = next;
+      setAiVisionModelParams(next);
+      if ('grok_reasoning_effort' in patch) {
+        setHealth((prev) => ({ ...prev, ai_vision_reasoning_effort: next.grok_reasoning_effort }));
+      }
+      aiVisionPendingRef.current = true;
+      if (aiVisionSaveTimerRef.current !== null) {
+        window.clearTimeout(aiVisionSaveTimerRef.current);
+      }
+      aiVisionSaveTimerRef.current = window.setTimeout(() => {
+        void persistAiVisionModelParams(aiVisionParamsRef.current);
+      }, 220);
+    },
+    [persistAiVisionModelParams],
+  );
+
+  const handleCommitVisionModelParams = useCallback(
+    (patch: Partial<AiModelParams>) => {
+      const next = normalizeAiModelParams(
+        { ...aiVisionParamsRef.current, ...patch },
+        aiVisionParamsRef.current,
+        false,
+      );
+      aiVisionParamsRef.current = next;
+      setAiVisionModelParams(next);
+      if ('grok_reasoning_effort' in patch) {
+        setHealth((prev) => ({ ...prev, ai_vision_reasoning_effort: next.grok_reasoning_effort }));
+      }
+      void persistAiVisionModelParams(next);
+    },
+    [persistAiVisionModelParams],
+  );
+
+  const handleResetVisionModelParams = useCallback(() => {
+    const reset: AiModelParams = {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_reasoning_effort: aiVisionParamsRef.current.grok_reasoning_effort,
+    };
+    aiVisionParamsRef.current = reset;
+    setAiVisionModelParams(reset);
+    setHealth((prev) => ({ ...prev, ai_vision_reasoning_effort: reset.grok_reasoning_effort }));
+    void persistAiVisionModelParams(reset);
+  }, [persistAiVisionModelParams]);
+
+  const handleSaveAiVisionConfig = useCallback(
+    async (nextModel: string, nextEffort: AiReasoningEffort) => {
+      const cleanModel = nextModel.trim();
+      setVisionModelSaving(true);
+      const nextVisionParams = normalizeAiModelParams(
+        { ...aiVisionParamsRef.current, grok_reasoning_effort: nextEffort },
+        aiVisionParamsRef.current,
+        false,
+      );
+      aiVisionParamsRef.current = nextVisionParams;
+      setAiVisionModelParams(nextVisionParams);
+      setHealth((prev) => ({
+        ...prev,
+        ai_vision_model: cleanModel,
+        ai_vision_reasoning_effort: nextEffort,
+        ai_vision_model_params: nextVisionParams,
+      }));
+      try {
+        const res = await consoleApi.saveAiVisionSettings({
+          ai_vision_model: cleanModel,
+          ai_vision_reasoning_effort: nextEffort,
+        });
+        const syncedParams = res.ai_vision_model_params
+          ? normalizeAiModelParams(res.ai_vision_model_params, nextVisionParams, false)
+          : nextVisionParams;
+        aiVisionParamsRef.current = syncedParams;
+        setAiVisionModelParams(syncedParams);
+        setHealth((prev) => ({
+          ...prev,
+          ai_vision_model: res.ai_vision_model ?? cleanModel,
+          ai_vision_reasoning_effort: res.ai_vision_reasoning_effort ?? syncedParams.grok_reasoning_effort,
+          ai_vision_model_params: syncedParams,
+          ...(Array.isArray(res.ai_vision_model_catalog)
+            ? { ai_vision_model_catalog: res.ai_vision_model_catalog }
+            : {}),
+        }));
+        const effLabel = res.ai_vision_model
+          ? `${res.ai_vision_model}${
+              res.ai_vision_reasoning_effort && res.ai_vision_reasoning_effort !== 'auto'
+                ? ` (${res.ai_vision_reasoning_effort})`
+                : ''
+            }`
+          : `复用主模型${healthRef.current.grok_model ? ` · ${healthRef.current.grok_model}` : ''}`;
+        appendUiLog(`AI 识图模型已切换为: ${effLabel}`, 'info');
+      } catch (err) {
+        appendUiLog(formatApiError(err, '保存识图专用模型失败'), 'warn');
+        refreshHealth();
+      } finally {
+        setVisionModelSaving(false);
+      }
+    },
+    [appendUiLog, refreshHealth],
+  );
 
   const dispatchTaskSpec = useCallback(
     async (spec: {
@@ -2741,6 +2963,8 @@ export function App() {
         ai_filter_skip_passed_preset_ids: resolvedPassedIds,
         ai_filter_max_images: saveOpts.aiFilterMaxImages,
         ai_vision_model: health.ai_vision_model || '',
+        ai_vision_reasoning_effort: aiVisionParamsRef.current.grok_reasoning_effort || health.ai_vision_reasoning_effort || 'auto',
+        ai_vision_model_params: aiVisionParamsRef.current,
       };
 
       const labelBase =
@@ -2982,35 +3206,18 @@ export function App() {
     activePlatform === 'telegram' && workspaceTab === 'ai' ? 'target' : workspaceTab;
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#F6F7F9] dark:bg-[#0B0D11]">
+    <div className="min-h-screen md:h-screen md:overflow-hidden flex flex-col bg-[#F4F4F5] dark:bg-[#09090B] transition-colors">
       <Header
         activePlatform={activePlatform}
-        workspaceTab={effectiveWorkspaceTab}
-        onSelectWorkspaceTab={(tab) => {
-          if (tab === 'ai') setActivePlatform('x');
-          setWorkspaceTab(tab);
-        }}
-        aiFilterEnabled={saveOpts.aiFilterEnabled}
         tgStatus={tgStatus}
         onLaunchXBrowser={() => handleLaunchXBrowser(xBrowserMode || 'dual_tabs')}
         onOpenTgLogin={() => setTgAuthOpen(true)}
-        onViewDownloads={() => {
-          setSaveDrawerOpen(false);
-          setDownloadsModalOpen(true);
-        }}
-        onOpenLedger={() => {
-          setSaveDrawerOpen(false);
-          setHistoryModalTab('history');
-          setHistoryModalPresetId('all');
-          setHistoryModalOpen(true);
-        }}
-        onOpenSettings={() => setSettingsModalOpen(true)}
         darkMode={darkMode}
         onToggleTheme={() => setDarkMode((d) => !d)}
       />
 
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        {/* Left Navigation & Storage Rail */}
+        {/* Left Navigation & Storage Rail (compact top bar on < lg) */}
         <WorkbenchSidebar
           activePlatform={activePlatform}
           onSwitchPlatform={(p) => {
@@ -3048,7 +3255,10 @@ export function App() {
             setHistoryModalPresetId('all');
             setHistoryModalOpen(true);
           }}
-          onOpenSettings={() => setSettingsModalOpen(true)}
+          onOpenSettings={() => {
+            setSettingsInitialTab('general');
+            setSettingsModalOpen(true);
+          }}
           onUpdateCore={handleUpdateCore}
           onOpenTgLogin={() => setTgAuthOpen(true)}
           onRefreshTgDialogs={() => refreshTgDialogs(true)}
@@ -3065,39 +3275,16 @@ export function App() {
           }}
         />
 
-        {/* Center Configuration Stage */}
-        <main className="flex-1 min-w-0 min-h-0 overflow-y-auto ui-scroll bg-white dark:bg-[#13161C]">
-          {/* Mobile Workspace Switcher (hidden on lg+) */}
-          {activePlatform === 'x' && (
-            <div className="lg:hidden px-4 pt-3 flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
-              <button
-                type="button"
-                onClick={() => setWorkspaceTab('target')}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
-                  effectiveWorkspaceTab === 'target'
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                }`}
+        {/* Workspace Stage + Right Monitor Dock */}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col md:flex-row">
+          <main className="flex-1 min-w-0 min-h-0 overflow-y-auto ui-scroll bg-white dark:bg-[#111113] transition-colors">
+            <div className="max-w-5xl mx-auto w-full">
+              <div
+                key={activePlatform}
+                className={effectiveWorkspaceTab === 'target' ? 'ui-view-switch block' : 'hidden'}
               >
-                目标与筛选
-              </button>
-              <button
-                type="button"
-                onClick={() => setWorkspaceTab('ai')}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
-                  effectiveWorkspaceTab === 'ai'
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                AI 视觉识图{saveOpts.aiFilterEnabled ? ' · 已开' : ''}
-              </button>
-            </div>
-          )}
-
-          <div className={effectiveWorkspaceTab === 'target' ? 'block' : 'hidden'}>
-            {activePlatform === 'x' ? (
-              <XWorkspace
+                {activePlatform === 'x' ? (
+                  <XWorkspace
                 mode={xMode}
                 onChangeMode={setXMode}
                 searchForm={searchForm}
@@ -3186,13 +3373,16 @@ export function App() {
                 onCloseLinksLexicon={() => handleCloseLexicon('links')}
                 activeModel={health.grok_model || ''}
                 modelParams={modelParams}
+                modelCatalog={health.ai_vision_model_catalog || []}
+                mainModelSaving={mainModelSaving}
+                onChangeMainModel={handleSaveMainModelConfig}
+                onOpenModelSettings={() => {
+                  setSettingsInitialTab('models');
+                  setSettingsModalOpen(true);
+                }}
                 onChangeModelParams={handleChangeModelParams}
                 onCommitModelParams={handleCommitModelParams}
                 onResetModelParams={handleResetModelParams}
-                aiFilterEnabled={saveOpts.aiFilterEnabled}
-                aiPresetName={activePresetObj?.name || '默认预设'}
-                onToggleAiFilter={() => handleUpdateSaveOpts({ aiFilterEnabled: !saveOpts.aiFilterEnabled })}
-                onOpenAiStudio={() => setWorkspaceTab('ai')}
               />
             ) : (
               <TelegramWorkspace
@@ -3228,35 +3418,55 @@ export function App() {
                 onOpenTgLogin={() => setTgAuthOpen(true)}
                 activeModel={health.grok_model || ''}
                 modelParams={modelParams}
+                modelCatalog={health.ai_vision_model_catalog || []}
+                mainModelSaving={mainModelSaving}
+                onChangeMainModel={handleSaveMainModelConfig}
+                onOpenModelSettings={() => {
+                  setSettingsInitialTab('models');
+                  setSettingsModalOpen(true);
+                }}
                 onChangeModelParams={handleChangeModelParams}
                 onCommitModelParams={handleCommitModelParams}
                 onResetModelParams={handleResetModelParams}
-              />
-            )}
-          </div>
+                  />
+                )}
+              </div>
 
-          {activePlatform === 'x' && (
-            <div className={effectiveWorkspaceTab === 'ai' ? 'block' : 'hidden'}>
-              <AiVisionFilterPanel
-                saveOpts={saveOpts}
-                onUpdateSaveOpts={handleUpdateSaveOpts}
-                activeModel={health.grok_model || ''}
-                aiVisionModel={health.ai_vision_model || ''}
-                aiRejectedCount={aiFilterCounts.rejected}
-                aiPassedCount={aiFilterCounts.passed}
-                aiFilterCounts={aiFilterCounts}
-                promptCommitMode={aiPromptCommitMode}
-                onChangePromptCommitMode={setAiPromptCommitMode}
-                onEnsurePresetFolder={handleEnsurePresetFolder}
-                onOpenAiFilterHistory={(tab, presetId) => {
-                  setHistoryModalTab(tab);
-                  setHistoryModalPresetId(presetId || 'all');
-                  setHistoryModalOpen(true);
-                }}
-              />
+              {activePlatform === 'x' && (
+                <div className={effectiveWorkspaceTab === 'ai' ? 'ui-view-switch block' : 'hidden'}>
+                  <AiVisionFilterPanel
+                    saveOpts={saveOpts}
+                    onUpdateSaveOpts={handleUpdateSaveOpts}
+                    activeModel={health.grok_model || ''}
+                    aiVisionModel={health.ai_vision_model || ''}
+                    aiVisionReasoningEffort={aiVisionModelParams.grok_reasoning_effort || health.ai_vision_reasoning_effort || 'auto'}
+                    aiVisionModelParams={aiVisionModelParams}
+                    visionModelCatalog={health.ai_vision_model_catalog || []}
+                    visionModelSaving={visionModelSaving}
+                    onChangeVisionConfig={handleSaveAiVisionConfig}
+                    onChangeVisionModelParams={handleChangeVisionModelParams}
+                    onCommitVisionModelParams={handleCommitVisionModelParams}
+                    onResetVisionModelParams={handleResetVisionModelParams}
+                    onOpenModelSettings={() => {
+                      setSettingsInitialTab('models');
+                      setSettingsModalOpen(true);
+                    }}
+                    aiRejectedCount={aiFilterCounts.rejected}
+                    aiPassedCount={aiFilterCounts.passed}
+                    aiFilterCounts={aiFilterCounts}
+                    promptCommitMode={aiPromptCommitMode}
+                    onChangePromptCommitMode={setAiPromptCommitMode}
+                    onEnsurePresetFolder={handleEnsurePresetFolder}
+                    onOpenAiFilterHistory={(tab, presetId) => {
+                      setHistoryModalTab(tab);
+                      setHistoryModalPresetId(presetId || 'all');
+                      setHistoryModalOpen(true);
+                    }}
+                  />
+                </div>
+              )}
             </div>
-          )}
-        </main>
+          </main>
 
         {/* Right Pinned Execution & Terminal Monitor Dock */}
         <ExecutionMonitorStep
@@ -3305,6 +3515,7 @@ export function App() {
           onRescueAiItems={handleRescueAiItems}
           rescuingKeys={rescuingKeys}
         />
+        </div>
       </div>
 
       {/* Modals & Drawers */}
@@ -3331,6 +3542,7 @@ export function App() {
       />
       <SettingsModal
         open={settingsModalOpen}
+        initialTab={settingsInitialTab}
         onClose={() => setSettingsModalOpen(false)}
         onSaved={() => {
           tempPendingRef.current = false;

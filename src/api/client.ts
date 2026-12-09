@@ -9,6 +9,7 @@ import type {
   AiModelParams,
   AiReasoningEffort,
   AiResponseFormatMode,
+  AiVisionModelCatalogItem,
   BackupExportBundle,
   BackupImportResult,
   BuiltinLexiconEntry,
@@ -119,6 +120,8 @@ export const consoleApi = {
     clear_grok_api_key?: boolean;
     grok_model?: string;
     ai_vision_model?: string;
+    ai_vision_reasoning_effort?: AiReasoningEffort;
+    ai_vision_model_params?: Partial<AiModelParams>;
     grok_use_proxy?: boolean;
     grok_temperature?: number;
     grok_top_p?: number | null;
@@ -142,6 +145,8 @@ export const consoleApi = {
       grok_api_base?: string;
       grok_model?: string;
       ai_vision_model?: string;
+      ai_vision_reasoning_effort?: AiReasoningEffort;
+      ai_vision_model_params?: AiModelParams;
       grok_use_proxy?: boolean;
       grok_temperature?: number;
       grok_top_p?: number | null;
@@ -170,11 +175,33 @@ export const consoleApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ grok_temperature: temperature }),
     }),
-  saveModelParams: (params: Partial<AiModelParams>) =>
-    apiJson<{ ok: boolean; grok_temperature: number; model_params: AiModelParams }>('/api/settings/model-params', {
+  saveModelParams: (params: Partial<AiModelParams> & { grok_model?: string }) =>
+    apiJson<{
+      ok: boolean;
+      grok_model?: string;
+      grok_temperature: number;
+      model_params: AiModelParams;
+      ai_vision_model_catalog?: AiVisionModelCatalogItem[];
+    }>('/api/settings/model-params', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
+    }),
+  saveAiVisionSettings: (payload: {
+    ai_vision_model?: string;
+    ai_vision_reasoning_effort?: AiReasoningEffort;
+    ai_vision_model_params?: Partial<AiModelParams>;
+  }) =>
+    apiJson<{
+      ok: boolean;
+      ai_vision_model: string;
+      ai_vision_reasoning_effort: AiReasoningEffort;
+      ai_vision_model_params?: AiModelParams;
+      ai_vision_model_catalog?: AiVisionModelCatalogItem[];
+    }>('/api/settings/ai-vision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     }),
   saveAiFilterSettings: (params: Partial<AiFilterSettings>) =>
     apiJson<{

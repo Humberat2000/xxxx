@@ -38,11 +38,13 @@ import {
   DEFAULT_AI_FILTER_SETTINGS,
   DEFAULT_AI_MODEL_PARAMS,
   DEFAULT_AI_MODELS,
+  getModelParamProfile,
   isRemovedMediaModel,
   LEGACY_ARCHIVE_PRESET_ID,
   LEGACY_ARCHIVE_PRESET_NAME,
   normalizeAiFilterSettings,
   normalizeAiModelParams,
+  normalizeAiVisionReasoningEffort,
   normalizeGrokTemperature,
   normalizePresetIdList,
   sanitizePresetFolderName,
@@ -139,6 +141,8 @@ interface UserSettings extends AiModelParams, AiFilterSettings {
   grok_api_key: string;
   grok_model: string;
   ai_vision_model: string;
+  ai_vision_reasoning_effort: AiReasoningEffort;
+  ai_vision_model_params: AiModelParams;
   grok_use_proxy: boolean;
   grok_system_prompt: string;
   ai_models: string[];
@@ -212,6 +216,8 @@ interface RunTaskPayload {
   ai_filter_skip_passed_preset_ids?: string[];
   ai_filter_max_images?: number;
   ai_vision_model?: string;
+  ai_vision_reasoning_effort?: AiReasoningEffort;
+  ai_vision_model_params?: AiModelParams;
 }
 
 const SETTINGS_FILE = path.resolve(__dirname, 'user_settings.json');
@@ -648,6 +654,8 @@ function loadLocalUserSettings(): UserSettings {
     grok_api_key: '',
     grok_model: '',
     ai_vision_model: '',
+    ai_vision_reasoning_effort: 'auto',
+    ai_vision_model_params: { ...DEFAULT_AI_MODEL_PARAMS },
     grok_use_proxy: false,
     ...DEFAULT_AI_MODEL_PARAMS,
     ...DEFAULT_AI_FILTER_SETTINGS,
@@ -678,6 +686,17 @@ function loadLocalUserSettings(): UserSettings {
       } catch {
         visionModel = '';
       }
+      const legacyVisionEffort = normalizeAiVisionReasoningEffort(parsed.ai_vision_reasoning_effort);
+      const rawVisionParams =
+        parsed.ai_vision_model_params && typeof parsed.ai_vision_model_params === 'object'
+          ? parsed.ai_vision_model_params
+          : undefined;
+      const visionModelParams = normalizeAiModelParams(
+        rawVisionParams || {},
+        { ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: legacyVisionEffort },
+        false,
+      );
+      const visionEffort = visionModelParams.grok_reasoning_effort;
       let systemPrompt = '';
       try {
         systemPrompt = normalizeGrokSystemPrompt(parsed.grok_system_prompt || '');
@@ -706,6 +725,8 @@ function loadLocalUserSettings(): UserSettings {
         grok_api_key: primary.apiKey || legacyKey,
         grok_model: model,
         ai_vision_model: visionModel,
+        ai_vision_reasoning_effort: visionEffort,
+        ai_vision_model_params: visionModelParams,
         grok_use_proxy: Boolean(parsed.grok_use_proxy),
         ...modelParams,
         ...aiFilterParams,
@@ -742,6 +763,15 @@ function saveLocalUserSettings(next: UserSettings): void {
     } catch {
       visionModel = '';
     }
+    const legacyVisionEffort = normalizeAiVisionReasoningEffort(next.ai_vision_reasoning_effort);
+    const visionModelParams = normalizeAiModelParams(
+      next.ai_vision_model_params && typeof next.ai_vision_model_params === 'object'
+        ? next.ai_vision_model_params
+        : {},
+      { ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: legacyVisionEffort },
+      false,
+    );
+    const visionEffort = visionModelParams.grok_reasoning_effort;
     let systemPrompt = '';
     try {
       systemPrompt = normalizeGrokSystemPrompt(next.grok_system_prompt);
@@ -774,6 +804,8 @@ function saveLocalUserSettings(next: UserSettings): void {
       grok_api_key: syncedKey,
       grok_model: model,
       ai_vision_model: visionModel,
+      ai_vision_reasoning_effort: visionEffort,
+      ai_vision_model_params: visionModelParams,
       grok_use_proxy: Boolean(next.grok_use_proxy),
       ...modelParams,
       ...aiFilterParams,
@@ -843,6 +875,16 @@ function getEffectiveGrokConfig(targetModel = '') {
 
   const systemPrompt = String(userSettings.grok_system_prompt || '').trim() || DEFAULT_GROK_SYSTEM_PROMPT;
   const modelParams = normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false);
+  const visionModelParams = normalizeAiModelParams(
+    userSettings.ai_vision_model_params && typeof userSettings.ai_vision_model_params === 'object'
+      ? userSettings.ai_vision_model_params
+      : {},
+    {
+      ...DEFAULT_AI_MODEL_PARAMS,
+      grok_reasoning_effort: normalizeAiVisionReasoningEffort(userSettings.ai_vision_reasoning_effort),
+    },
+    false,
+  );
 
   return {
     apiBase,
@@ -851,6 +893,7 @@ function getEffectiveGrokConfig(targetModel = '') {
     useProxy,
     temperature: modelParams.grok_temperature,
     modelParams,
+    visionModelParams,
     systemPrompt,
     groupId: matchedGroup?.id || '',
     groupName: matchedGroup?.name || 'API 组 1',
@@ -860,6 +903,109 @@ function getEffectiveGrokConfig(targetModel = '') {
     totalKeys,
     anyKeyConfigured,
   };
+}
+
+interface AiVisionModelCatalogItem {
+  model: string;
+  available: boolean;
+  bound: boolean;
+  group_name?: string;
+  key_name?: string;
+  reason?: string;
+}
+
+function getAiModelCatalogStatus(): AiVisionModelCatalogItem[] {
+  const catalogList = Array.isArray(userSettings.ai_models)
+    ? userSettings.ai_models
+    : [...DEFAULT_AI_MODELS];
+  const groups = getRuntimeGroups();
+  const totalKeys = groups.reduce((acc, g) => acc + (g.keys?.length || 0), 0);
+  const envKey = String(process.env.GROK_API_KEY || '').trim();
+
+  const boundLookup = new Map<string, { grp: AiApiGroupEntry; slot: AiApiGroupEntry['keys'][number] }>();
+  const orderedModels: string[] = [];
+  const seenLow = new Set<string>();
+
+  for (const grp of groups) {
+    for (const slot of grp.keys || []) {
+      for (const rawM of slot.bound_models || []) {
+        const m = String(rawM || '').trim();
+        if (!m || isRemovedMediaModel(m)) continue;
+        const low = m.toLowerCase();
+        if (!boundLookup.has(low)) {
+          boundLookup.set(low, { grp, slot });
+        }
+        if (!seenLow.has(low)) {
+          seenLow.add(low);
+          orderedModels.push(m);
+        }
+      }
+    }
+  }
+
+  for (const rawM of catalogList) {
+    const m = String(rawM || '').trim();
+    if (!m || isRemovedMediaModel(m)) continue;
+    const low = m.toLowerCase();
+    if (!seenLow.has(low)) {
+      seenLow.add(low);
+      orderedModels.push(m);
+    }
+  }
+
+  const singleGrp = totalKeys === 1 && groups.length > 0 ? groups[0] : null;
+  const singleSlot = singleGrp?.keys?.[0] || null;
+  const singleBase = String(singleGrp?.api_base || userSettings.grok_api_base || '').trim();
+  const singleKey = String(singleSlot?.api_key || userSettings.grok_api_key || envKey || '').trim();
+
+  const boundAvailable: AiVisionModelCatalogItem[] = [];
+  const singleAvailable: AiVisionModelCatalogItem[] = [];
+  const unavailable: AiVisionModelCatalogItem[] = [];
+
+  for (const m of orderedModels) {
+    const pair = boundLookup.get(m.toLowerCase());
+    if (pair) {
+      const gBase = String(pair.grp.api_base || '').trim();
+      const kVal = String(pair.slot.api_key || '').trim();
+      const gName = String(pair.grp.name || 'API 组').trim();
+      const kName = String(pair.slot.name || 'Key').trim();
+      if (gBase && kVal) {
+        boundAvailable.push({
+          model: m,
+          available: true,
+          bound: true,
+          group_name: gName,
+          key_name: kName,
+        });
+      } else {
+        unavailable.push({
+          model: m,
+          available: false,
+          bound: true,
+          group_name: gName,
+          key_name: kName,
+          reason: !gBase ? '未填 Base URL' : '未填 Key',
+        });
+      }
+    } else if (totalKeys === 1 && singleBase && singleKey) {
+      singleAvailable.push({
+        model: m,
+        available: true,
+        bound: false,
+        group_name: String(singleGrp?.name || 'API 组 1').trim(),
+        key_name: String(singleSlot?.name || 'Key 1').trim(),
+      });
+    } else {
+      unavailable.push({
+        model: m,
+        available: false,
+        bound: false,
+        reason: totalKeys > 0 ? '未绑定 Key' : '未配置 API Key',
+      });
+    }
+  }
+
+  return [...boundAvailable, ...singleAvailable, ...unavailable];
 }
 
 let userSettings: UserSettings = loadLocalUserSettings();
@@ -1568,6 +1714,19 @@ function buildSimulatedSteps(
     const visionModel = String(
       payload.ai_vision_model || settings.ai_vision_model || settings.grok_model || 'gemini-4-hydrogen',
     );
+    const fallbackVisionEffort = normalizeAiVisionReasoningEffort(
+      payload.ai_vision_reasoning_effort ?? settings.ai_vision_reasoning_effort ?? 'auto',
+    );
+    const visionParams = normalizeAiModelParams(
+      payload.ai_vision_model_params || settings.ai_vision_model_params || {},
+      { ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: fallbackVisionEffort },
+      false,
+    );
+    const visionEffortEffective = getModelParamProfile(
+      visionModel,
+      visionParams.grok_reasoning_effort,
+      visionParams.grok_response_format,
+    ).reasoningEffort.effective;
     const batchSize = aiCfg.ai_filter_batch_size;
     const skipByName = payload.skip_existing_by_name ?? true;
     const noSkip = Boolean(payload.no_skip);
@@ -1610,7 +1769,7 @@ function buildSimulatedSteps(
 
     steps.push({
       delayMs: 360,
-      text: `[AI 视觉筛选] 当前预设: 「${activePresetName}」｜独立目录: ${presetFolderName}/｜识图模型: ${visionModel}｜待审 ${candidates.length} 张（预设去重跳过 ${dedupSkipped} 条）`,
+      text: `[AI 视觉筛选] 当前预设: 「${activePresetName}」｜独立目录: ${presetFolderName}/｜识图模型: ${visionModel} (${visionEffortEffective})｜待审 ${candidates.length} 张（预设去重跳过 ${dedupSkipped} 条）`,
       level: 'info',
       onTrigger: (mgr) => {
         mgr.setAiFilter({
@@ -1950,6 +2109,9 @@ async function createServer() {
       has_grok_api_key: Boolean(getEffectiveGrokConfig().anyKeyConfigured),
       grok_model: getEffectiveGrokConfig().model,
       ai_vision_model: String(userSettings.ai_vision_model || '').trim(),
+      ai_vision_reasoning_effort: getEffectiveGrokConfig().visionModelParams.grok_reasoning_effort,
+      ai_vision_model_params: getEffectiveGrokConfig().visionModelParams,
+      ai_vision_model_catalog: getAiModelCatalogStatus(),
       grok_temperature: normalizeGrokTemperature(userSettings.grok_temperature),
       grok_model_params: normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
       ai_filter_settings: normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS),
@@ -2344,6 +2506,8 @@ async function createServer() {
       grok_api_base: grokCfg.apiBase,
       grok_model: grokCfg.model,
       ai_vision_model: String(userSettings.ai_vision_model || '').trim(),
+      ai_vision_reasoning_effort: grokCfg.visionModelParams.grok_reasoning_effort,
+      ai_vision_model_params: grokCfg.visionModelParams,
       grok_use_proxy: grokCfg.useProxy,
       ...grokCfg.modelParams,
       ...normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS),
@@ -2383,6 +2547,41 @@ async function createServer() {
       const aiVisionModel = normalizeGrokModel(
         req.body?.ai_vision_model !== undefined ? String(req.body.ai_vision_model) : userSettings.ai_vision_model,
       );
+      const currentVisionParams = normalizeAiModelParams(
+        userSettings.ai_vision_model_params && typeof userSettings.ai_vision_model_params === 'object'
+          ? userSettings.ai_vision_model_params
+          : {},
+        {
+          ...DEFAULT_AI_MODEL_PARAMS,
+          grok_reasoning_effort: normalizeAiVisionReasoningEffort(userSettings.ai_vision_reasoning_effort),
+        },
+        false,
+      );
+      let aiVisionModelParams = currentVisionParams;
+      let aiVisionReasoningEffort = currentVisionParams.grok_reasoning_effort;
+      if (
+        req.body?.ai_vision_model_params &&
+        typeof req.body.ai_vision_model_params === 'object' &&
+        !Array.isArray(req.body.ai_vision_model_params)
+      ) {
+        aiVisionModelParams = normalizeAiModelParams(
+          req.body.ai_vision_model_params as Partial<Record<string, unknown>>,
+          currentVisionParams,
+          true,
+        );
+        if (
+          req.body?.ai_vision_reasoning_effort !== undefined &&
+          !('grok_reasoning_effort' in (req.body.ai_vision_model_params as Record<string, unknown>))
+        ) {
+          aiVisionReasoningEffort = normalizeAiVisionReasoningEffort(req.body.ai_vision_reasoning_effort, true);
+          aiVisionModelParams = { ...aiVisionModelParams, grok_reasoning_effort: aiVisionReasoningEffort };
+        } else {
+          aiVisionReasoningEffort = aiVisionModelParams.grok_reasoning_effort;
+        }
+      } else if (req.body?.ai_vision_reasoning_effort !== undefined) {
+        aiVisionReasoningEffort = normalizeAiVisionReasoningEffort(req.body.ai_vision_reasoning_effort, true);
+        aiVisionModelParams = { ...currentVisionParams, grok_reasoning_effort: aiVisionReasoningEffort };
+      }
       const grokUseProxy =
         req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : Boolean(userSettings.grok_use_proxy);
       const currentModelParams = normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false);
@@ -2490,6 +2689,8 @@ async function createServer() {
         grok_api_key: grokApiKey,
         grok_model: grokModel,
         ai_vision_model: aiVisionModel,
+        ai_vision_reasoning_effort: aiVisionReasoningEffort,
+        ai_vision_model_params: aiVisionModelParams,
         grok_use_proxy: grokUseProxy,
         ...nextModelParams,
         ...nextAiFilter,
@@ -2521,6 +2722,8 @@ async function createServer() {
         grok_api_base: effectiveCfg.apiBase || grokApiBase,
         grok_model: grokModel,
         ai_vision_model: aiVisionModel,
+        ai_vision_reasoning_effort: aiVisionReasoningEffort,
+        ai_vision_model_params: aiVisionModelParams,
         grok_use_proxy: grokUseProxy,
         ...nextModelParams,
         ...nextAiFilter,
@@ -2563,22 +2766,34 @@ async function createServer() {
 
   app.post('/api/settings/model-params', (req: Request, res: Response) => {
     try {
+      const body = (req.body || {}) as Partial<Record<string, unknown>>;
       const currentParams = normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false);
-      const nextParams = normalizeAiModelParams(
-        (req.body || {}) as Partial<Record<string, unknown>>,
-        currentParams,
-        true,
-      );
+      const nextParams = normalizeAiModelParams(body, currentParams, true);
+      let nextGrokModel = String(userSettings.grok_model || '').trim();
+      let nextApiBase = userSettings.grok_api_base;
+      let nextApiKey = userSettings.grok_api_key;
+      if ('grok_model' in body) {
+        nextGrokModel = normalizeGrokModel(String(body.grok_model || ''));
+        const groups = getRuntimeGroups();
+        const primary = pickPrimaryPair(groups, nextGrokModel);
+        if (primary.apiBase) nextApiBase = primary.apiBase;
+        if (primary.apiKey) nextApiKey = primary.apiKey;
+      }
       userSettings = {
         ...userSettings,
+        grok_model: nextGrokModel,
+        grok_api_base: nextApiBase,
+        grok_api_key: nextApiKey,
         ...nextParams,
       };
       saveLocalUserSettings(userSettings);
       translateCache.clear();
       res.json({
         ok: true,
+        grok_model: nextGrokModel,
         grok_temperature: nextParams.grok_temperature,
         model_params: nextParams,
+        ai_vision_model_catalog: getAiModelCatalogStatus(),
       });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
@@ -2603,6 +2818,61 @@ async function createServer() {
         }
       }
       res.json({ ok: true, ai_filter_settings: nextCfg, ai_filter_counts: getAiFilterCounts() });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/settings/ai-vision', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const aiVisionModel =
+        'ai_vision_model' in body
+          ? normalizeGrokModel(String(body.ai_vision_model || ''))
+          : String(userSettings.ai_vision_model || '').trim();
+      const currentVisionParams = normalizeAiModelParams(
+        userSettings.ai_vision_model_params && typeof userSettings.ai_vision_model_params === 'object'
+          ? userSettings.ai_vision_model_params
+          : {},
+        {
+          ...DEFAULT_AI_MODEL_PARAMS,
+          grok_reasoning_effort: normalizeAiVisionReasoningEffort(userSettings.ai_vision_reasoning_effort),
+        },
+        false,
+      );
+      let nextVisionParams = currentVisionParams;
+      let aiVisionReasoningEffort = currentVisionParams.grok_reasoning_effort;
+      if (
+        body.ai_vision_model_params &&
+        typeof body.ai_vision_model_params === 'object' &&
+        !Array.isArray(body.ai_vision_model_params)
+      ) {
+        const rawParams = body.ai_vision_model_params as Partial<Record<string, unknown>>;
+        nextVisionParams = normalizeAiModelParams(rawParams, currentVisionParams, true);
+        if ('ai_vision_reasoning_effort' in body && !('grok_reasoning_effort' in rawParams)) {
+          aiVisionReasoningEffort = normalizeAiVisionReasoningEffort(body.ai_vision_reasoning_effort, true);
+          nextVisionParams = { ...nextVisionParams, grok_reasoning_effort: aiVisionReasoningEffort };
+        } else {
+          aiVisionReasoningEffort = nextVisionParams.grok_reasoning_effort;
+        }
+      } else if ('ai_vision_reasoning_effort' in body) {
+        aiVisionReasoningEffort = normalizeAiVisionReasoningEffort(body.ai_vision_reasoning_effort, true);
+        nextVisionParams = { ...currentVisionParams, grok_reasoning_effort: aiVisionReasoningEffort };
+      }
+      userSettings = {
+        ...userSettings,
+        ai_vision_model: aiVisionModel,
+        ai_vision_reasoning_effort: aiVisionReasoningEffort,
+        ai_vision_model_params: nextVisionParams,
+      };
+      saveLocalUserSettings(userSettings);
+      res.json({
+        ok: true,
+        ai_vision_model: aiVisionModel,
+        ai_vision_reasoning_effort: aiVisionReasoningEffort,
+        ai_vision_model_params: nextVisionParams,
+        ai_vision_model_catalog: getAiModelCatalogStatus(),
+      });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
     }
@@ -4654,6 +4924,8 @@ async function createServer() {
         grok_api_key: includeSecrets ? String(userSettings.grok_api_key || '').trim() : '',
         grok_model: String(userSettings.grok_model || '').trim(),
         ai_vision_model: String(userSettings.ai_vision_model || '').trim(),
+        ai_vision_reasoning_effort: getEffectiveGrokConfig().visionModelParams.grok_reasoning_effort,
+        ai_vision_model_params: getEffectiveGrokConfig().visionModelParams,
         grok_use_proxy: Boolean(userSettings.grok_use_proxy),
         ...normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
         ...normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS),
@@ -4710,6 +4982,29 @@ async function createServer() {
         const aiVisionModel = normalizeGrokModel(
           String('ai_vision_model' in rs ? rs.ai_vision_model : userSettings.ai_vision_model),
         );
+        const currentVisionParams = normalizeAiModelParams(
+          userSettings.ai_vision_model_params && typeof userSettings.ai_vision_model_params === 'object'
+            ? userSettings.ai_vision_model_params
+            : {},
+          {
+            ...DEFAULT_AI_MODEL_PARAMS,
+            grok_reasoning_effort: normalizeAiVisionReasoningEffort(userSettings.ai_vision_reasoning_effort),
+          },
+          false,
+        );
+        const importedVisionParams = normalizeAiModelParams(
+          rs.ai_vision_model_params && typeof rs.ai_vision_model_params === 'object'
+            ? (rs.ai_vision_model_params as Partial<Record<string, unknown>>)
+            : {},
+          'ai_vision_reasoning_effort' in rs
+            ? {
+                ...currentVisionParams,
+                grok_reasoning_effort: normalizeAiVisionReasoningEffort(rs.ai_vision_reasoning_effort),
+              }
+            : currentVisionParams,
+          false,
+        );
+        const aiVisionReasoningEffort = importedVisionParams.grok_reasoning_effort;
         const grokUseProxy = 'grok_use_proxy' in rs ? Boolean(rs.grok_use_proxy) : userSettings.grok_use_proxy;
         const importedModelParams = normalizeAiModelParams(
           rs as Partial<Record<string, unknown>>,
@@ -4774,6 +5069,8 @@ async function createServer() {
           grok_api_key: primary.apiKey || importedLegacyKey,
           grok_model: grokModel,
           ai_vision_model: aiVisionModel,
+          ai_vision_reasoning_effort: aiVisionReasoningEffort,
+          ai_vision_model_params: importedVisionParams,
           grok_use_proxy: grokUseProxy,
           ...importedModelParams,
           ...importedAiFilter,

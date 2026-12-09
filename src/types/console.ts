@@ -67,6 +67,15 @@ export interface TgDialogFolder {
   dialogIds: string[];
 }
 
+export interface AiVisionModelCatalogItem {
+  model: string;
+  available: boolean;
+  bound: boolean;
+  group_name?: string;
+  key_name?: string;
+  reason?: string;
+}
+
 export interface HealthData {
   ok: boolean;
   app_id?: string;
@@ -83,6 +92,9 @@ export interface HealthData {
   has_grok_api_key?: boolean;
   grok_model?: string;
   ai_vision_model?: string;
+  ai_vision_reasoning_effort?: AiReasoningEffort;
+  ai_vision_model_params?: AiModelParams;
+  ai_vision_model_catalog?: AiVisionModelCatalogItem[];
   grok_temperature?: number;
   grok_model_params?: AiModelParams;
   ai_filter_settings?: AiFilterSettings;
@@ -202,6 +214,8 @@ export interface SettingsData {
   grok_api_base?: string;
   grok_model?: string;
   ai_vision_model?: string;
+  ai_vision_reasoning_effort?: AiReasoningEffort;
+  ai_vision_model_params?: AiModelParams;
   grok_use_proxy?: boolean;
   ai_filter_enabled?: boolean;
   ai_filter_batch_size?: number;

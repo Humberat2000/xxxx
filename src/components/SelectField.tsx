@@ -180,10 +180,10 @@ export const SelectField: React.FC<SelectFieldProps> = ({
 
   const surfaceClass =
     tone === 'card'
-      ? 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-[#2A303E]'
+      ? 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800'
       : tone === 'soft'
-        ? 'bg-slate-50/75 dark:bg-[#0F1116] border-slate-200 dark:border-[#242936]'
-        : 'bg-white dark:bg-[#0F1116] border-slate-200 dark:border-[#2A303E]';
+        ? 'bg-zinc-50/80 dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800'
+        : 'bg-white dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800';
 
   return (
     <div className={`${fullWidth ? 'w-full' : 'inline-block max-w-full'} relative ${className}`}>
@@ -200,14 +200,14 @@ export const SelectField: React.FC<SelectFieldProps> = ({
         onKeyDown={handleTriggerKeyDown}
         className={`ui-btn-tactile ${
           fullWidth ? 'w-full flex' : 'inline-flex max-w-full'
-        } items-center justify-between ${sizeClass} border ${surfaceClass} font-normal text-slate-800 dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600 focus:outline-none focus-visible:border-blue-600 dark:focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-600/15 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-          open ? 'border-blue-600 dark:border-blue-500' : ''
+        } items-center justify-between ${sizeClass} border ${surfaceClass} font-normal text-zinc-900 dark:text-zinc-100 hover:border-zinc-300 dark:hover:border-zinc-700 focus:outline-none focus-visible:border-zinc-900 dark:focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-900/10 dark:focus-visible:ring-zinc-100/10 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+          open ? 'border-zinc-900 dark:border-zinc-400' : ''
         }`}
       >
         <span className="truncate text-left">{selectedOption?.label ?? value}</span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0 transition-transform duration-200 ${
-            open ? 'rotate-180 text-blue-600 dark:text-blue-400' : ''
+          className={`w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0 transition-transform duration-200 ${
+            open ? 'rotate-180 text-zinc-900 dark:text-zinc-100' : ''
           }`}
           aria-hidden="true"
         />
@@ -232,7 +232,7 @@ export const SelectField: React.FC<SelectFieldProps> = ({
               maxHeight: `${pos.maxHeight}px`,
               zIndex: 85,
             }}
-            className="ui-pop ui-scroll overflow-y-auto rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] shadow-lg py-1"
+            className="ui-pop ui-scroll overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-xl py-1"
           >
             {options.map((opt, idx) => {
               const isSelected = opt.value === value;
@@ -249,16 +249,16 @@ export const SelectField: React.FC<SelectFieldProps> = ({
                   onClick={() => commitSelect(opt)}
                   className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     isSelected
-                      ? 'bg-blue-600/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-medium'
+                      ? 'bg-zinc-900/6 dark:bg-zinc-100/10 text-zinc-950 dark:text-zinc-50 font-medium'
                       : isHighlighted
-                        ? 'bg-slate-100/90 dark:bg-[#1B1F27] text-slate-900 dark:text-slate-100'
-                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B1F27]/70'
+                        ? 'bg-zinc-100/90 dark:bg-zinc-800/80 text-zinc-900 dark:text-zinc-100'
+                        : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
                   }`}
                 >
                   <span className="truncate">{opt.label}</span>
                   {isSelected && (
                     <Check
-                      className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0"
+                      className="w-3.5 h-3.5 text-zinc-900 dark:text-zinc-100 shrink-0"
                       aria-hidden="true"
                     />
                   )}

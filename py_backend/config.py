@@ -931,6 +931,8 @@ def load_user_settings() -> Dict[str, Any]:
         "grok_api_key": "",
         "grok_model": "",
         "ai_vision_model": "",
+        "ai_vision_reasoning_effort": "auto",
+        "ai_vision_model_params": dict(DEFAULT_AI_MODEL_PARAMS),
         "grok_use_proxy": False,
         **DEFAULT_AI_MODEL_PARAMS,
         **DEFAULT_AI_FILTER_SETTINGS,
@@ -957,6 +959,7 @@ def load_user_settings() -> Dict[str, Any]:
                     vision_model = normalize_grok_model(str(data.get("ai_vision_model") or ""))
                 except Exception:
                     vision_model = ""
+                vision_effort = normalize_grok_reasoning_effort(data.get("ai_vision_reasoning_effort"))
                 try:
                     system_prompt = normalize_grok_system_prompt(data.get("grok_system_prompt") or "")
                 except Exception:
@@ -978,6 +981,14 @@ def load_user_settings() -> Dict[str, Any]:
                 ai_api_keys = flatten_ai_api_groups(ai_api_groups)
                 p_base, p_key = _pick_primary_pair(ai_api_groups, model_name)
                 model_params = normalize_ai_model_params(data, DEFAULT_AI_MODEL_PARAMS, strict=False)
+                vision_fallback = {**DEFAULT_AI_MODEL_PARAMS, "grok_reasoning_effort": vision_effort}
+                raw_vision_params = data.get("ai_vision_model_params")
+                vision_model_params = normalize_ai_model_params(
+                    raw_vision_params if isinstance(raw_vision_params, dict) else {},
+                    vision_fallback,
+                    strict=False,
+                )
+                vision_effort = vision_model_params["grok_reasoning_effort"]
                 ai_filter_params = normalize_ai_filter_settings(data, DEFAULT_AI_FILTER_SETTINGS)
                 return {
                     "auth_token": str(data.get("auth_token") or "").strip(),
@@ -987,6 +998,8 @@ def load_user_settings() -> Dict[str, Any]:
                     "grok_api_key": p_key or legacy_key,
                     "grok_model": model_name,
                     "ai_vision_model": vision_model,
+                    "ai_vision_reasoning_effort": vision_effort,
+                    "ai_vision_model_params": vision_model_params,
                     "grok_use_proxy": bool(data.get("grok_use_proxy", False)),
                     **model_params,
                     **ai_filter_params,
@@ -1013,6 +1026,7 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
         vision_model = normalize_grok_model(str(settings.get("ai_vision_model") or ""))
     except Exception:
         vision_model = ""
+    vision_effort = normalize_grok_reasoning_effort(settings.get("ai_vision_reasoning_effort"))
     try:
         system_prompt = normalize_grok_system_prompt(settings.get("grok_system_prompt") or "")
     except Exception:
@@ -1035,6 +1049,18 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
     synced_base = p_base if has_structured else (api_base or p_base)
     synced_key = p_key if has_structured else (str(settings.get("grok_api_key") or "").strip() or p_key)
     model_params = normalize_ai_model_params(settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
+    vision_fallback = {**DEFAULT_AI_MODEL_PARAMS, "grok_reasoning_effort": vision_effort}
+    raw_vision_params = settings.get("ai_vision_model_params")
+    vision_model_params = normalize_ai_model_params(
+        raw_vision_params if isinstance(raw_vision_params, dict) else {},
+        vision_fallback,
+        strict=False,
+    )
+    if "ai_vision_reasoning_effort" in settings and (
+        not isinstance(raw_vision_params, dict) or "grok_reasoning_effort" not in raw_vision_params
+    ):
+        vision_model_params["grok_reasoning_effort"] = vision_effort
+    vision_effort = vision_model_params["grok_reasoning_effort"]
     ai_filter_params = normalize_ai_filter_settings(settings, DEFAULT_AI_FILTER_SETTINGS)
     payload = {
         "auth_token": str(settings.get("auth_token") or "").strip(),
@@ -1044,6 +1070,8 @@ def save_user_settings(settings: Dict[str, Any]) -> None:
         "grok_api_key": synced_key,
         "grok_model": model_name,
         "ai_vision_model": vision_model,
+        "ai_vision_reasoning_effort": vision_effort,
+        "ai_vision_model_params": vision_model_params,
         "grok_use_proxy": bool(settings.get("grok_use_proxy", False)),
         **model_params,
         **ai_filter_params,
@@ -1106,6 +1134,13 @@ def get_effective_grok_config(target_model: str = "") -> Dict[str, Any]:
     ) or bool(str(user_settings.get("grok_api_key") or "").strip() or env_key)
 
     model_params = normalize_ai_model_params(user_settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
+    vision_effort = normalize_grok_reasoning_effort(user_settings.get("ai_vision_reasoning_effort"))
+    raw_vp = user_settings.get("ai_vision_model_params")
+    vision_model_params = normalize_ai_model_params(
+        raw_vp if isinstance(raw_vp, dict) else {},
+        {**DEFAULT_AI_MODEL_PARAMS, "grok_reasoning_effort": vision_effort},
+        strict=False,
+    )
     return {
         "api_base": api_base,
         "api_key": saved_key,
@@ -1113,6 +1148,8 @@ def get_effective_grok_config(target_model: str = "") -> Dict[str, Any]:
         "use_proxy": use_proxy,
         "temperature": model_params["grok_temperature"],
         "model_params": model_params,
+        "vision_reasoning_effort": vision_model_params["grok_reasoning_effort"],
+        "vision_model_params": vision_model_params,
         "system_prompt": str(user_settings.get("grok_system_prompt") or "").strip() or DEFAULT_GROK_SYSTEM_PROMPT,
         "group_id": str(chosen_group.get("id") or ""),
         "group_name": str(chosen_group.get("name") or "API 组 1"),
@@ -1122,6 +1159,379 @@ def get_effective_grok_config(target_model: str = "") -> Dict[str, Any]:
         "total_keys": total_keys,
         "any_key_configured": any_key_configured,
     }
+
+
+def get_ai_model_catalog_status() -> List[Dict[str, Any]]:
+    raw_catalog = user_settings.get("ai_models")
+    catalog_list = list(raw_catalog) if isinstance(raw_catalog, list) else list(DEFAULT_AI_MODELS)
+    groups = _get_runtime_groups()
+    total_keys = sum(len(g.get("keys") or []) for g in groups)
+    env_key = str(os.environ.get("GROK_API_KEY") or "").strip()
+
+    bound_lookup: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
+    ordered_models: List[str] = []
+    seen_low = set()
+
+    for grp in groups:
+        for slot in (grp.get("keys") or []):
+            for raw_m in (slot.get("bound_models") or []):
+                m = str(raw_m or "").strip()
+                if not m or is_removed_media_model(m):
+                    continue
+                low = m.lower()
+                if low not in bound_lookup:
+                    bound_lookup[low] = (grp, slot)
+                if low not in seen_low:
+                    seen_low.add(low)
+                    ordered_models.append(m)
+
+    for raw_m in catalog_list:
+        m = str(raw_m or "").strip()
+        if not m or is_removed_media_model(m):
+            continue
+        low = m.lower()
+        if low not in seen_low:
+            seen_low.add(low)
+            ordered_models.append(m)
+
+    single_grp = groups[0] if (total_keys == 1 and groups) else None
+    single_slot = single_grp["keys"][0] if (single_grp and single_grp.get("keys")) else None
+    single_base = str((single_grp or {}).get("api_base") or user_settings.get("grok_api_base") or "").strip()
+    single_key = str((single_slot or {}).get("api_key") or user_settings.get("grok_api_key") or env_key or "").strip()
+
+    bound_available: List[Dict[str, Any]] = []
+    single_available: List[Dict[str, Any]] = []
+    unavailable: List[Dict[str, Any]] = []
+
+    for m in ordered_models:
+        low = m.lower()
+        pair = bound_lookup.get(low)
+        if pair is not None:
+            grp, slot = pair
+            g_base = str(grp.get("api_base") or "").strip()
+            k_val = str(slot.get("api_key") or "").strip()
+            g_name = str(grp.get("name") or "API 组").strip()
+            k_name = str(slot.get("name") or "Key").strip()
+            if g_base and k_val:
+                bound_available.append({
+                    "model": m,
+                    "available": True,
+                    "bound": True,
+                    "group_name": g_name,
+                    "key_name": k_name,
+                })
+            else:
+                reason = "未填 Base URL" if not g_base else "未填 Key"
+                unavailable.append({
+                    "model": m,
+                    "available": False,
+                    "bound": True,
+                    "group_name": g_name,
+                    "key_name": k_name,
+                    "reason": reason,
+                })
+        elif total_keys == 1 and single_base and single_key:
+            single_available.append({
+                "model": m,
+                "available": True,
+                "bound": False,
+                "group_name": str((single_grp or {}).get("name") or "API 组 1").strip(),
+                "key_name": str((single_slot or {}).get("name") or "Key 1").strip(),
+            })
+        else:
+            reason = "未绑定 Key" if total_keys > 0 else "未配置 API Key"
+            unavailable.append({
+                "model": m,
+                "available": False,
+                "bound": False,
+                "reason": reason,
+            })
+
+    return bound_available + single_available + unavailable
+
+
+_FALLBACK_DROP_ORDER = (
+    "reasoning_effort",
+    "seed",
+    "frequency_penalty",
+    "presence_penalty",
+    "top_p",
+    "response_format",
+    "max_tokens",
+    "max_completion_tokens",
+    "temperature",
+)
+
+
+def resolve_effective_effort(
+    raw_effort: str,
+    allowed: List[str],
+    default_effort: Optional[str] = None,
+) -> str:
+    req = (raw_effort or "auto").strip().lower()
+    if req == "auto":
+        return default_effort or ("auto" if "auto" in allowed else (allowed[0] if allowed else "auto"))
+    if req in allowed:
+        return req
+    if req == "minimal" and "low" in allowed:
+        return "low"
+    if req == "xhigh" and "high" in allowed:
+        return "high"
+    if req == "max":
+        if "xhigh" in allowed:
+            return "xhigh"
+        if "high" in allowed:
+            return "high"
+    if req == "medium":
+        if "high" in allowed:
+            return "high"
+        if "low" in allowed:
+            return "low"
+    return default_effort or ("auto" if "auto" in allowed else (allowed[0] if allowed else "auto"))
+
+
+def resolve_effective_response_format(raw_fmt: str, allowed: List[str]) -> str:
+    req = (raw_fmt or "json_object").strip().lower()
+    if req in allowed:
+        return req
+    if req == "json_object" and "json_schema" in allowed:
+        return "json_schema"
+    if req == "json_schema" and "json_object" in allowed:
+        return "json_object"
+    return allowed[0] if allowed else "auto"
+
+
+def get_model_payload_rules(model: str, raw_effort: str, raw_fmt: str = "json_object") -> Dict[str, Any]:
+    low = str(model or "").strip().lower()
+
+    if low.startswith("claude-") or "anthropic" in low:
+        is_46 = low in {"claude-opus-4-6", "claude-sonnet-4-6"}
+        is_opus55 = low == "claude-opus-5-5"
+        is_sonnet55 = low == "claude-sonnet-5-5"
+        is_fable = low.startswith("claude-fable")
+        default_eff = "medium" if is_opus55 else "high"
+        if is_46:
+            r_opts = ["none", "low", "medium", "high", "max"]
+        elif is_opus55 or is_sonnet55 or is_fable:
+            r_opts = ["low", "medium", "high", "xhigh", "max"]
+        else:
+            r_opts = ["none", "low", "medium", "high", "xhigh", "max"]
+        eff = resolve_effective_effort(raw_effort, r_opts, default_eff)
+        is_46_off = is_46 and eff == "none"
+        is_46_think = is_46 and eff in {"low", "medium", "high", "max"}
+        rf_opts = ["json_schema", "auto"]
+        return {
+            "vendor": "anthropic",
+            "temp_visible": is_46_off,
+            "temp_min": 0.0,
+            "temp_max": 1.0,
+            "top_p_visible": is_46,
+            "top_p_min": 0.95 if is_46_think else 0.0,
+            "top_p_max": 1.0,
+            "penalties_visible": False,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 128000 if is_fable else 300000,
+            "max_tokens_field": "max_tokens",
+            "seed_visible": False,
+            "rf_effective": resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    if low.startswith("deepseek-v4.1-flash"):
+        r_opts = ["none", "low", "high", "max"]
+        default_eff = "high"
+        eff = resolve_effective_effort(raw_effort, r_opts, default_eff)
+        thinking = eff != "none"
+        rf_opts = ["json_object", "auto"]
+        return {
+            "vendor": "deepseek",
+            "temp_visible": not thinking,
+            "temp_min": 0.0,
+            "temp_max": 2.0,
+            "top_p_visible": thinking,
+            "top_p_min": 0.95,
+            "top_p_max": 1.0,
+            "penalties_visible": False,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 393216,
+            "max_tokens_field": "max_tokens",
+            "seed_visible": False,
+            "rf_effective": resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    if low.startswith("gemini-4"):
+        is_carbon = low == "gemini-4-carbon"
+        r_opts = ["low", "medium", "high"] if is_carbon else ["low", "medium", "high", "xhigh"]
+        default_eff = "medium" if is_carbon else "high"
+        eff = resolve_effective_effort(raw_effort, r_opts, default_eff)
+        rf_opts = ["json_object", "json_schema", "auto"]
+        return {
+            "vendor": "google",
+            "temp_visible": False,
+            "temp_min": 0.0,
+            "temp_max": 2.0,
+            "top_p_visible": False,
+            "top_p_min": 0.0,
+            "top_p_max": 1.0,
+            "penalties_visible": False,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 65536,
+            "max_tokens_field": "max_tokens",
+            "seed_visible": True,
+            "rf_effective": resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    openai_toggle = low in {"gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-sol", "gpt-6.1-terra"}
+    openai_mandatory = low in {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"}
+    if openai_toggle or openai_mandatory:
+        r_opts = (
+            ["none", "low", "medium", "high", "xhigh", "max"]
+            if openai_toggle
+            else ["low", "medium", "high", "xhigh", "max"]
+        )
+        default_eff = "medium"
+        eff = resolve_effective_effort(raw_effort, r_opts, default_eff)
+        sampling = openai_toggle and eff == "none"
+        rf_opts = ["json_object", "json_schema", "auto"]
+        return {
+            "vendor": "openai",
+            "temp_visible": sampling,
+            "temp_min": 0.0,
+            "temp_max": 2.0,
+            "top_p_visible": sampling,
+            "top_p_min": 0.0,
+            "top_p_max": 1.0,
+            "penalties_visible": sampling,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 128000,
+            "max_tokens_field": "max_completion_tokens",
+            "seed_visible": False,
+            "rf_effective": resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    if low in {"grok-4.5", "grok-4.6", "grok-4.7"} or low.startswith("grok-4"):
+        r_opts = ["low", "medium", "high"] if low == "grok-4.5" else ["low", "medium", "high", "xhigh"]
+        default_eff = "high"
+        eff = resolve_effective_effort(raw_effort, r_opts, default_eff)
+        rf_opts = ["json_object", "json_schema", "auto"]
+        return {
+            "vendor": "xai",
+            "temp_visible": True,
+            "temp_min": 0.0,
+            "temp_max": 2.0,
+            "top_p_visible": True,
+            "top_p_min": 0.0,
+            "top_p_max": 1.0,
+            "penalties_visible": False,
+            "reasoning_effective": eff,
+            "reasoning_default": default_eff,
+            "max_tokens_max": 128000,
+            "max_tokens_field": "max_tokens",
+            "seed_visible": True,
+            "rf_effective": resolve_effective_response_format(raw_fmt, rf_opts),
+        }
+
+    is_legacy_o = bool(re.match(r"^o(?:1|3|4)(?:$|-)", low))
+    r_opts = ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    eff = resolve_effective_effort(raw_effort, r_opts, None)
+    rf_opts = ["json_object", "json_schema", "auto"]
+    return {
+        "vendor": "other",
+        "temp_visible": True,
+        "temp_min": 0.0,
+        "temp_max": 2.0,
+        "top_p_visible": True,
+        "top_p_min": 0.0,
+        "top_p_max": 1.0,
+        "penalties_visible": True,
+        "reasoning_effective": eff,
+        "reasoning_default": None,
+        "max_tokens_max": 128000,
+        "max_tokens_field": "max_completion_tokens" if is_legacy_o else "max_tokens",
+        "seed_visible": True,
+        "rf_effective": resolve_effective_response_format(raw_fmt, rf_opts),
+    }
+
+
+def build_next_compatible_payload(
+    current_payload: Dict[str, Any],
+    status_code: int,
+    raw_body: str,
+) -> Optional[Tuple[Dict[str, Any], List[str]]]:
+    if status_code not in (400, 422):
+        return None
+    low = (raw_body or "").lower()
+    nxt = dict(current_payload)
+    dropped: List[str] = []
+
+    def _drop(key: str) -> None:
+        if key in nxt:
+            nxt.pop(key, None)
+            dropped.append(key)
+
+    if "response_format" in nxt and (
+        "response_format" in low
+        or "json_object" in low
+        or "json_schema" in low
+        or "structured_outputs" in low
+        or ("unsupported" in low and "format" in low)
+        or ("not supported" in low and "format" in low)
+    ):
+        _drop("response_format")
+
+    if "reasoning_effort" in nxt and ("reasoning_effort" in low or "reasoning" in low):
+        _drop("reasoning_effort")
+
+    if "seed" in nxt and re.search(r"\bseed\b", low):
+        _drop("seed")
+
+    if "frequency_penalty" in nxt and "frequency_penalty" in low:
+        _drop("frequency_penalty")
+
+    if "presence_penalty" in nxt and "presence_penalty" in low:
+        _drop("presence_penalty")
+
+    if "top_p" in nxt and "temperature" in nxt and "temperature" in low and "top_p" in low:
+        _drop("top_p")
+    elif "top_p" in nxt and "top_p" in low:
+        _drop("top_p")
+
+    if "max_tokens" in nxt and "max_tokens" in low:
+        if "max_completion_tokens" in low:
+            nxt["max_completion_tokens"] = nxt.pop("max_tokens")
+            dropped.append("max_tokens->max_completion_tokens")
+        else:
+            _drop("max_tokens")
+    elif "max_completion_tokens" in nxt and "max_completion_tokens" in low:
+        _drop("max_completion_tokens")
+
+    if "temperature" in nxt and "temperature" in low and not ("top_p" in dropped):
+        _drop("temperature")
+
+    if dropped:
+        return nxt, dropped
+
+    looks_like_param_err = any(
+        tok in low
+        for tok in (
+            "unsupported",
+            "unrecognized",
+            "unknown",
+            "invalid parameter",
+            "extra_forbidden",
+            "not allowed",
+            "not supported",
+        )
+    )
+    if looks_like_param_err:
+        for cand in _FALLBACK_DROP_ORDER:
+            if cand in nxt:
+                nxt.pop(cand, None)
+                return nxt, [cand]
+    return None
 
 
 user_settings: Dict[str, Any] = load_user_settings()
@@ -1340,6 +1750,13 @@ def export_user_settings_bundle(include_secrets: bool = False) -> Dict[str, Any]
             "keys": exported_keys,
         })
     model_params = normalize_ai_model_params(user_settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
+    vision_effort = normalize_grok_reasoning_effort(user_settings.get("ai_vision_reasoning_effort"))
+    raw_vp = user_settings.get("ai_vision_model_params")
+    vision_model_params = normalize_ai_model_params(
+        raw_vp if isinstance(raw_vp, dict) else {},
+        {**DEFAULT_AI_MODEL_PARAMS, "grok_reasoning_effort": vision_effort},
+        strict=False,
+    )
     ai_filter_params = normalize_ai_filter_settings(user_settings, DEFAULT_AI_FILTER_SETTINGS)
     return {
         "auth_token": str(user_settings.get("auth_token") or "").strip() if include_secrets else "",
@@ -1349,6 +1766,8 @@ def export_user_settings_bundle(include_secrets: bool = False) -> Dict[str, Any]
         "grok_api_key": str(user_settings.get("grok_api_key") or "").strip() if include_secrets else "",
         "grok_model": str(user_settings.get("grok_model") or "").strip(),
         "ai_vision_model": str(user_settings.get("ai_vision_model") or "").strip(),
+        "ai_vision_reasoning_effort": vision_model_params["grok_reasoning_effort"],
+        "ai_vision_model_params": vision_model_params,
         "grok_use_proxy": bool(user_settings.get("grok_use_proxy", False)),
         **model_params,
         **ai_filter_params,
@@ -1382,6 +1801,11 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
     ai_vision_model = normalize_grok_model(
         str(raw_settings.get("ai_vision_model") if "ai_vision_model" in raw_settings else user_settings.get("ai_vision_model", ""))
     )
+    ai_vision_reasoning_effort = normalize_grok_reasoning_effort(
+        raw_settings.get("ai_vision_reasoning_effort")
+        if "ai_vision_reasoning_effort" in raw_settings
+        else user_settings.get("ai_vision_reasoning_effort")
+    )
     grok_use_proxy = (
         bool(raw_settings.get("grok_use_proxy"))
         if "grok_use_proxy" in raw_settings
@@ -1389,6 +1813,22 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
     )
     current_model_params = normalize_ai_model_params(user_settings, DEFAULT_AI_MODEL_PARAMS, strict=False)
     next_model_params = normalize_ai_model_params(raw_settings, current_model_params, strict=False)
+    curr_vp_raw = user_settings.get("ai_vision_model_params")
+    current_vision_params = normalize_ai_model_params(
+        curr_vp_raw if isinstance(curr_vp_raw, dict) else {},
+        {**DEFAULT_AI_MODEL_PARAMS, "grok_reasoning_effort": normalize_grok_reasoning_effort(user_settings.get("ai_vision_reasoning_effort"))},
+        strict=False,
+    )
+    imp_vp_raw = raw_settings.get("ai_vision_model_params")
+    next_vision_params = normalize_ai_model_params(
+        imp_vp_raw if isinstance(imp_vp_raw, dict) else {},
+        {**current_vision_params, "grok_reasoning_effort": ai_vision_reasoning_effort},
+        strict=False,
+    )
+    if "ai_vision_model_params" in raw_settings and isinstance(imp_vp_raw, dict) and "grok_reasoning_effort" in imp_vp_raw:
+        ai_vision_reasoning_effort = next_vision_params["grok_reasoning_effort"]
+    else:
+        next_vision_params["grok_reasoning_effort"] = ai_vision_reasoning_effort
     current_ai_filter = normalize_ai_filter_settings(user_settings, DEFAULT_AI_FILTER_SETTINGS)
     next_ai_filter = normalize_ai_filter_settings(raw_settings, current_ai_filter)
     grok_system_prompt = (
@@ -1446,6 +1886,8 @@ def import_user_settings_bundle(raw_settings: Dict[str, Any]) -> Dict[str, Any]:
     user_settings["grok_api_key"] = p_key or imported_legacy_key
     user_settings["grok_model"] = grok_model
     user_settings["ai_vision_model"] = ai_vision_model
+    user_settings["ai_vision_reasoning_effort"] = ai_vision_reasoning_effort
+    user_settings["ai_vision_model_params"] = next_vision_params
     user_settings["grok_use_proxy"] = grok_use_proxy
     user_settings.update(next_model_params)
     user_settings.update(next_ai_filter)

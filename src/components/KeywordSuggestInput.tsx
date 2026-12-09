@@ -290,8 +290,8 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
           aria-selected={highlighted}
           className={`inline-flex flex-wrap items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
             highlighted
-              ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-              : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-blue-600/50'
+              ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950'
+              : 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-100 hover:border-zinc-400 dark:hover:border-zinc-600'
           }`}
         >
           <button
@@ -302,7 +302,7 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
               handlePickWord(primaryWord);
             }}
             className={`inline-flex items-center gap-0.5 cursor-pointer ${
-              highlighted ? 'text-white' : 'hover:text-blue-600 dark:hover:text-blue-500'
+              highlighted ? 'text-white dark:text-zinc-950' : 'hover:text-zinc-950 dark:hover:text-white'
             }`}
           >
             <Hash className="w-3 h-3 opacity-60 shrink-0" />
@@ -310,7 +310,7 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
           </button>
           <span
             className={`text-[11px] font-normal ${
-              highlighted ? 'text-white/80' : 'text-slate-400 dark:text-slate-500'
+              highlighted ? 'text-white/75 dark:text-zinc-950/70' : 'text-zinc-400 dark:text-zinc-500'
             }`}
           >
             ·
@@ -320,7 +320,7 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
               {idx > 0 && (
                 <span
                   className={`text-[11px] font-normal ${
-                    highlighted ? 'text-white/60' : 'text-slate-300 dark:text-slate-600'
+                    highlighted ? 'text-white/60 dark:text-zinc-950/50' : 'text-zinc-300 dark:text-zinc-600'
                   }`}
                 >
                   /
@@ -335,8 +335,8 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
                 }}
                 className={`text-[11px] font-normal cursor-pointer transition-colors ${
                   highlighted
-                    ? 'text-white/90 hover:text-white hover:underline'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-500 hover:underline'
+                    ? 'text-white/90 dark:text-zinc-950/85 hover:underline'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:underline'
                 }`}
               >
                 {w}
@@ -364,8 +364,8 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
         }}
         className={`inline-flex items-center gap-0.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
           highlighted
-            ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-            : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-blue-600/50 hover:text-blue-600 dark:hover:text-blue-500'
+            ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950'
+            : 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-100 hover:border-zinc-400 dark:hover:border-zinc-600'
         }`}
       >
         <Hash className="w-3 h-3 opacity-60 shrink-0" />
@@ -374,7 +374,7 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
             <span>{item.zhHint}</span>
             <span
               className={`ml-1 text-[11px] font-normal ${
-                highlighted ? 'text-white/80' : 'text-slate-400 dark:text-slate-500'
+                highlighted ? 'text-white/75 dark:text-zinc-950/70' : 'text-zinc-400 dark:text-zinc-500'
               }`}
             >
               · {primaryWord}
@@ -450,9 +450,9 @@ export const KeywordSuggestInput: React.FC<KeywordSuggestInputProps> = ({
       {showDropdown && (
         <div
           role="listbox"
-          className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161C] shadow-xl p-3 space-y-2"
+          className="ui-pop absolute left-0 right-0 top-full mt-1.5 z-30 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-xl p-3 space-y-2"
         >
-          <div className="flex items-center justify-between px-1 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between px-1 text-xs text-zinc-500 dark:text-zinc-400">
             <span>
               {matchedLang === 'zh'
                 ? '匹配词库'

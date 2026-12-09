@@ -13,8 +13,10 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
+import type { AiReasoningEffort } from '../../ai_model_params';
 import type {
   AiModelParams,
+  AiVisionModelCatalogItem,
   BuiltinLexiconEntry,
   BuiltinLexiconMutationResult,
   BuiltinLexiconUpdatePayload,
@@ -31,6 +33,7 @@ import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
 import { ModelParamsPopoverButton } from './ModelParamsControl';
 import { SelectField } from './SelectField';
+import { ModelCascadingPicker } from './VisionModelCascadingPicker';
 
 interface TelegramWorkspaceProps {
   tgStatus: TgStatus;
@@ -81,6 +84,10 @@ interface TelegramWorkspaceProps {
   onOpenTgLogin: () => void;
   activeModel: string;
   modelParams: AiModelParams;
+  modelCatalog?: AiVisionModelCatalogItem[];
+  mainModelSaving?: boolean;
+  onChangeMainModel?: (nextModel: string, nextEffort: AiReasoningEffort) => Promise<void> | void;
+  onOpenModelSettings?: () => void;
   onChangeModelParams: (patch: Partial<AiModelParams>) => void;
   onCommitModelParams: (patch: Partial<AiModelParams>) => void;
   onResetModelParams: () => void;
@@ -114,6 +121,10 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   onOpenTgLogin,
   activeModel,
   modelParams,
+  modelCatalog = [],
+  mainModelSaving = false,
+  onChangeMainModel,
+  onOpenModelSettings,
   onChangeModelParams,
   onCommitModelParams,
   onResetModelParams,
@@ -195,34 +206,47 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
       className="p-5 sm:p-6 space-y-5"
     >
       {/* Workspace Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-100 dark:border-zinc-800/80">
         <div className="min-w-0">
-          <h2 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          <h2 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
             Telegram 媒体抓取
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate max-w-xl">
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate max-w-xl">
             当前目标：{targetSummaryText}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {onChangeMainModel && (
+            <ModelCascadingPicker
+              mode="main"
+              idPrefix="tg-main"
+              activeModel={activeModel}
+              reasoningEffort={modelParams.grok_reasoning_effort}
+              catalog={modelCatalog}
+              saving={mainModelSaving}
+              onChangeModel={onChangeMainModel}
+              onOpenModelSettings={() => onOpenModelSettings?.()}
+            />
+          )}
           <ModelParamsPopoverButton
             idPrefix="tg"
+            scopeLabel="当前调用模型"
             model={activeModel}
             value={modelParams}
             onChange={onChangeModelParams}
             onCommit={onCommitModelParams}
             onReset={onResetModelParams}
           />
-          <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#0F1116] border border-slate-200/80 dark:border-slate-800">
+          <div className="inline-flex p-0.5 rounded-lg bg-zinc-100/90 dark:bg-[#09090B] border border-zinc-200/80 dark:border-zinc-800">
             <button
               id="tg-src-btn-dialog"
               type="button"
               onClick={() => onUpdateForm({ sourceMode: 'dialog' })}
               className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 form.sourceMode === 'dialog'
-                  ? 'bg-white dark:bg-[#1B1F27] text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
@@ -234,8 +258,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               onClick={() => onUpdateForm({ sourceMode: 'link' })}
               className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 form.sourceMode === 'link'
-                  ? 'bg-white dark:bg-[#1B1F27] text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
               <Link2 className="w-3.5 h-3.5" />
@@ -247,16 +271,16 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
 
       <div className="space-y-5">
         {form.sourceMode === 'dialog' ? (
-          <div className="space-y-3.5">
+          <div key="tg-mode-dialog" className="ui-view-switch space-y-3.5">
             {!tgStatus.isAuthorized ? (
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F1116] px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
-                <p className="text-[13px] text-slate-600 dark:text-slate-300">
+              <div className="rounded-lg border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-[13px] text-zinc-600 dark:text-zinc-300">
                   尚未登录 Telegram 账号，登录后可选择已加入的群组与分组文件夹。
                 </p>
                 <button
                   type="button"
                   onClick={onOpenTgLogin}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                  className="ui-btn-tactile inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>TG 登录</span>
@@ -266,14 +290,14 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative flex-1 min-w-[200px]">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       id="tg-dialog-search"
                       type="text"
                       value={form.dialogSearch}
                       onChange={(e) => onUpdateForm({ dialogSearch: e.target.value })}
                       placeholder="搜索群组名称、@username 或 ID..."
-                      className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                      className="w-full h-9 pl-8 pr-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
                     />
                   </div>
 
@@ -320,14 +344,14 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                         });
                       }
                     }}
-                    className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap shrink-0 ${
                       isMultiMode
-                        ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
+                        : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
                     }`}
                   >
                     <CheckSquare className="w-3.5 h-3.5" />
-                    <span>{isMultiMode ? `多选模式 (${form.selectedDialogIds.length})` : '多选群组'}</span>
+                    <span className="tabular-nums">{isMultiMode ? `多选模式 (${form.selectedDialogIds.length})` : '多选群组'}</span>
                   </button>
 
                   {folders.length > 0 && (
@@ -335,14 +359,14 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={() => toggleExpandAll(true)}
-                        className="h-9 px-3 rounded-lg text-xs border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                        className="ui-btn-tactile h-9 px-3 rounded-lg text-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
                       >
                         展开分组
                       </button>
                       <button
                         type="button"
                         onClick={() => toggleExpandAll(false)}
-                        className="h-9 px-3 rounded-lg text-xs border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                        className="ui-btn-tactile h-9 px-3 rounded-lg text-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
                       >
                         收起分组
                       </button>
@@ -351,9 +375,9 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 </div>
 
                 {isMultiMode && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 text-xs">
-                    <span className="text-slate-700 dark:text-slate-200">
-                      点击下方任意群组或频道即可勾选/取消，已选中 <strong className="font-mono text-blue-600 dark:text-blue-400">{form.selectedDialogIds.length}</strong> 个
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs">
+                    <span className="text-zinc-700 dark:text-zinc-200">
+                      点击下方任意群组或频道即可勾选/取消，已选中 <strong className="font-mono tabular-nums text-zinc-950 dark:text-white">{form.selectedDialogIds.length}</strong> 个
                     </span>
                     <div className="flex items-center gap-2">
                       <button
@@ -366,7 +390,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                             selectedDialogTitle: `多选 (${nextIds.length} 个对话)`,
                           });
                         }}
-                        className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161C] hover:border-blue-500/50 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        className="ui-btn-tactile px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-zinc-400 dark:hover:border-zinc-600 text-zinc-700 dark:text-zinc-200 cursor-pointer"
                       >
                         全选当前筛选 ({filteredDialogs.length})
                       </button>
@@ -380,7 +404,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                               selectedDialogTitle: '未勾选群组',
                             })
                           }
-                          className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161C] hover:text-rose-600 text-slate-600 dark:text-slate-300 cursor-pointer"
+                          className="ui-btn-tactile px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:text-rose-600 text-zinc-600 dark:text-zinc-300 cursor-pointer"
                         >
                           清空已选
                         </button>
@@ -389,7 +413,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                   </div>
                 )}
 
-                <div className="ui-scroll max-h-64 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-[#0F1116]">
+                <div className="ui-scroll max-h-64 overflow-y-auto rounded-lg border border-zinc-200/90 dark:border-zinc-800 divide-y divide-zinc-100 dark:divide-zinc-800/80 bg-white dark:bg-[#09090B]">
                   <button
                     type="button"
                     onClick={() =>
@@ -403,12 +427,12 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                     }
                     className={`w-full text-left px-3.5 py-2.5 text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       form.dialogScope === 'all_chats'
-                        ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-800 dark:text-slate-100'
+                        ? 'bg-zinc-900/5 dark:bg-zinc-800/80 text-zinc-950 dark:text-zinc-50'
+                        : 'hover:bg-zinc-50 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-200'
                     }`}
                   >
                     <span className="inline-flex items-center gap-2">
-                      <Globe className="w-3.5 h-3.5" />
+                      <Globe className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
                       <span>{getAllChatsScopeLabel(form.typeFilter)}</span>
                     </span>
                     <span className="text-xs opacity-75 tabular-nums">{filteredDialogs.length} 个对话</span>
@@ -434,8 +458,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                     return (
                       <div key={folder.id}>
                         <div
-                          className={`flex items-center justify-between gap-2 px-3.5 py-2 text-xs ${
-                            isFolderSelected ? 'bg-blue-50/70 dark:bg-blue-950/30' : 'hover:bg-slate-50 dark:hover:bg-slate-900/50'
+                          className={`flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors ${
+                            isFolderSelected ? 'bg-zinc-900/5 dark:bg-zinc-800/70' : 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
                           }`}
                         >
                           <button
@@ -443,16 +467,16 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                             onClick={() =>
                               setExpandedFolders((prev) => ({ ...prev, [folder.id]: !isExpanded }))
                             }
-                            className="flex items-center gap-2 font-medium text-slate-800 dark:text-slate-200 cursor-pointer flex-1 text-left"
+                            className="flex items-center gap-2 font-medium text-zinc-800 dark:text-zinc-200 cursor-pointer flex-1 text-left"
                           >
                             {isExpanded ? (
-                              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
                             ) : (
-                              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                              <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
                             )}
-                            <Folder className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                            <Folder className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
                             <span>{folder.title}</span>
-                            <span className="text-xs font-normal text-slate-400 tabular-nums">
+                            <span className="text-xs font-normal text-zinc-400 tabular-nums">
                               {childItems.length}
                             </span>
                           </button>
@@ -467,10 +491,10 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                                 selectedDialogTitle: folder.title,
                               })
                             }
-                            className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                            className={`ui-btn-tactile px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
                               isFolderSelected
-                                ? 'bg-blue-600 dark:bg-blue-500 text-white'
-                                : 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-500/50 hover:text-blue-600 dark:hover:text-blue-400'
+                                ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 shadow-xs'
+                                : 'border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
                             }`}
                           >
                             搜此文件夹
@@ -478,7 +502,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                         </div>
 
                         {isExpanded && childItems.length > 0 && (
-                          <div className="border-t border-slate-100 dark:border-slate-800 pl-7 pr-2 py-1 space-y-0.5 bg-slate-50/70 dark:bg-slate-950/30">
+                          <div className="border-t border-zinc-100 dark:border-zinc-800/80 pl-7 pr-2 py-1 space-y-0.5 bg-zinc-50/70 dark:bg-zinc-950/40">
                             {childItems.map((d) => {
                               const active = isMultiMode
                                 ? multiSelectedSet.has(d.id)
@@ -500,8 +524,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                                   }}
                                   className={`w-full text-left px-3 py-1.5 rounded-md text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                                     active
-                                      ? 'bg-blue-600 dark:bg-blue-500 text-white'
-                                      : 'hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                                      ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
+                                      : 'hover:bg-white dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200'
                                   }`}
                                 >
                                   <span className="flex items-center gap-2 min-w-0">
@@ -510,7 +534,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                                         type="checkbox"
                                         readOnly
                                         checked={active}
-                                        className="rounded border-slate-300 accent-blue-600 pointer-events-none"
+                                        className="rounded border-zinc-300 accent-zinc-900 dark:accent-zinc-100 pointer-events-none"
                                       />
                                     )}
                                     <span className="truncate font-medium">{d.title}</span>
@@ -549,8 +573,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                         }}
                         className={`w-full text-left px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                           active
-                            ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-900/50 text-slate-700 dark:text-slate-200'
+                            ? 'bg-zinc-900/5 dark:bg-zinc-800/80 text-zinc-950 dark:text-zinc-50 font-medium'
+                            : 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50 text-zinc-700 dark:text-zinc-200'
                         }`}
                       >
                         <span className="flex items-center gap-2 min-w-0">
@@ -559,7 +583,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                               type="checkbox"
                               readOnly
                               checked={active}
-                              className="rounded border-slate-300 accent-blue-600 pointer-events-none"
+                              className="rounded border-zinc-300 accent-zinc-900 dark:accent-zinc-100 pointer-events-none"
                             />
                           )}
                           <span className="truncate font-medium">{d.title}</span>
@@ -576,8 +600,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
             )}
           </div>
         ) : (
-          <div>
-            <label htmlFor="tg-chat-link" className="block text-[13px] font-medium text-slate-800 dark:text-slate-200 mb-1.5">
+          <div key="tg-mode-link" className="ui-view-switch">
+            <label htmlFor="tg-chat-link" className="block text-[13px] font-medium text-zinc-800 dark:text-zinc-200 mb-1.5">
               Telegram 频道 / 群组 / 单条消息链接
             </label>
             <input
@@ -586,7 +610,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               value={form.chatLink}
               onChange={(e) => onUpdateForm({ chatLink: e.target.value })}
               placeholder="例如：https://t.me/channel_name 或 https://t.me/channel_name/1234"
-              className="w-full h-10 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+              className="w-full h-10 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10 transition-colors"
             />
           </div>
         )}
@@ -595,7 +619,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
         <div className="space-y-4">
           <div>
             <div className="mb-2">
-              <label htmlFor="tg-tags-input" className="text-[13px] font-medium text-slate-800 dark:text-slate-200">
+              <label htmlFor="tg-tags-input" className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200">
                 消息标签 / 关键词过滤
               </label>
             </div>
@@ -606,7 +630,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 value={form.tagsInput}
                 onChange={(next) => onUpdateForm({ tagsInput: next })}
                 placeholder="输入 #标签或关键词"
-                className="w-full h-10 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                className="w-full h-10 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10 transition-colors"
                 words={lexiconWords}
                 entries={lexiconEntries}
                 useOr={form.tagOr}
@@ -622,15 +646,15 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                     ? '当前：多标签 OR（满足任意一个标签即可；点击切换为 AND）'
                     : '当前：多标签 AND（同时包含所有标签；点击切换为多标签 OR）'
                 }
-                className={`inline-flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                   form.tagOr
-                    ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-                    : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500/50 hover:text-blue-600 dark:hover:text-blue-400'
+                    ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
+                    : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
                 }`}
               >
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    form.tagOr ? 'bg-white' : 'bg-slate-300 dark:bg-slate-600'
+                    form.tagOr ? 'bg-blue-400 dark:bg-blue-600' : 'bg-zinc-300 dark:bg-zinc-600'
                   }`}
                   aria-hidden="true"
                 />
@@ -641,25 +665,25 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 type="button"
                 onClick={onToggleLexicon}
                 aria-expanded={lexiconOpen}
-                className={`inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                   lexiconOpen
-                    ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-                    : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500/50 hover:text-blue-600 dark:hover:text-blue-400'
+                    ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
+                    : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
                 }`}
               >
                 <BookOpen className="w-3.5 h-3.5 shrink-0" />
                 <span>词库</span>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${lexiconOpen ? 'rotate-180' : ''}`}
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${lexiconOpen ? 'rotate-180' : ''}`}
                 />
               </button>
               <button
                 type="button"
                 onClick={onToggleTranslator}
-                className={`inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                   translator.open
-                    ? 'bg-blue-600 dark:bg-blue-500 border-blue-600 dark:border-blue-500 text-white'
-                    : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500/50 hover:text-blue-600 dark:hover:text-blue-400'
+                    ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
+                    : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
                 }`}
               >
                 <Languages className="w-3.5 h-3.5" />
@@ -670,7 +694,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                   id="btn-clear-tg-tags"
                   type="button"
                   onClick={() => onUpdateForm({ tagsInput: '' })}
-                  className="inline-flex items-center gap-1 h-10 px-3 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
+                  className="ui-btn-tactile inline-flex items-center gap-1 h-10 px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                   <span>清空</span>
@@ -722,7 +746,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="tg-media-type" className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              <label htmlFor="tg-media-type" className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
                 媒体类型过滤
               </label>
               <SelectField
@@ -740,7 +764,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
             </div>
 
             <div>
-              <label htmlFor="tg-message-limit" className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              <label htmlFor="tg-message-limit" className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
                 单对话最大扫描消息条数
               </label>
               <input
@@ -750,14 +774,14 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 value={form.messageLimit}
                 onChange={(e) => onUpdateForm({ messageLimit: e.target.value })}
                 placeholder="例如 200"
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-[13px] tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-[13px] tabular-nums text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
-              <label htmlFor="tg-since-date" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              <label htmlFor="tg-since-date" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                 开始日期 (含)
               </label>
               <input
@@ -765,12 +789,12 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 type="date"
                 value={form.sinceDate}
                 onChange={(e) => onUpdateForm({ sinceDate: e.target.value })}
-                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                className="w-full h-9 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
               />
             </div>
 
             <div>
-              <label htmlFor="tg-until-date" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              <label htmlFor="tg-until-date" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                 结束日期 (含)
               </label>
               <input
@@ -778,12 +802,12 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 type="date"
                 value={form.untilDate}
                 onChange={(e) => onUpdateForm({ untilDate: e.target.value })}
-                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                className="w-full h-9 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
               />
             </div>
 
             <div>
-              <label htmlFor="tg-min-size-mb" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              <label htmlFor="tg-min-size-mb" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                 最小体积 (MB)
               </label>
               <input
@@ -794,12 +818,12 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 value={form.minSizeMb}
                 onChange={(e) => onUpdateForm({ minSizeMb: e.target.value })}
                 placeholder="不限"
-                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                className="w-full h-9 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
               />
             </div>
 
             <div>
-              <label htmlFor="tg-max-size-mb" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              <label htmlFor="tg-max-size-mb" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                 最大体积 (MB)
               </label>
               <input
@@ -810,31 +834,31 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 value={form.maxSizeMb}
                 onChange={(e) => onUpdateForm({ maxSizeMb: e.target.value })}
                 placeholder="不限"
-                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1116] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                className="w-full h-9 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
               />
             </div>
           </div>
         </div>
 
         {/* Hairline-separated Target Summary */}
-        <div className="border-t border-slate-100 dark:border-slate-800 pt-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="border-t border-zinc-100 dark:border-zinc-800/80 pt-4 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="font-medium text-blue-600 dark:text-blue-400 shrink-0">当前目标</span>
-            <span className="truncate font-medium text-slate-900 dark:text-slate-100">{targetSummaryText}</span>
+            <span className="font-medium text-zinc-500 dark:text-zinc-400 shrink-0">当前目标</span>
+            <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">{targetSummaryText}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {(form.sinceDate || form.untilDate) && (
-              <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
                 时间：{form.sinceDate || '...'} ~ {form.untilDate || '...'}
               </span>
             )}
             {(form.minSizeMb || form.maxSizeMb) && (
-              <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
                 体积：{form.minSizeMb || '0'} ~ {form.maxSizeMb || '∞'} MB
               </span>
             )}
             {form.tagsInput.trim() && (
-              <span className="font-mono text-xs text-slate-600 dark:text-slate-300 truncate max-w-full">
+              <span className="font-mono text-xs text-zinc-600 dark:text-zinc-300 truncate max-w-full">
                 过滤：{form.tagsInput.trim()}
               </span>
             )}

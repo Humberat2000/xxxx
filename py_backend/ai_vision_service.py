@@ -411,11 +411,32 @@ def _strip_vision_payload_for_400(payload: Dict[str, Any], strip_detail: bool = 
     }
 
 
+def _build_vision_json_schema_response_format() -> Dict[str, Any]:
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "vision_filter_verdict",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "match": {"type": "boolean"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["match", "reason"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
 def analyze_image_with_ai_sync(
     data_uri: str,
     filter_prompt: str,
     meta_context: Optional[Dict[str, Any]] = None,
     vision_model_override: str = "",
+    vision_reasoning_override: str = "",
+    vision_params_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     target_model = (vision_model_override or str(config.user_settings.get("ai_vision_model") or "")).strip()
     cfg = config.get_effective_grok_config(target_model)
@@ -456,17 +477,73 @@ def analyze_image_with_ai_sync(
         },
     ]
 
+    raw_base_params = (
+        vision_params_override
+        if isinstance(vision_params_override, dict)
+        else cfg.get("vision_model_params")
+    )
+    fallback_effort = config.normalize_grok_reasoning_effort(
+        vision_reasoning_override or config.user_settings.get("ai_vision_reasoning_effort") or "auto"
+    )
+    vision_params = config.normalize_ai_model_params(
+        raw_base_params if isinstance(raw_base_params, dict) else {},
+        {**config.DEFAULT_AI_MODEL_PARAMS, "grok_reasoning_effort": fallback_effort},
+        strict=False,
+    )
+    requested_effort = config.normalize_grok_reasoning_effort(
+        vision_reasoning_override or vision_params.get("grok_reasoning_effort") or "auto"
+    )
+    rules = config.get_model_payload_rules(
+        model,
+        requested_effort,
+        str(vision_params.get("grok_response_format") or "json_object"),
+    )
+
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "temperature": 0.1,
-        "response_format": {"type": "json_object"},
     }
-    low_model = model.lower()
-    if "deepseek" in low_model:
-        payload["thinking"] = {"type": "disabled"}
-    elif "gemini" in low_model or "grok" in low_model:
-        payload["reasoning_effort"] = "low"
+    if rules["temp_visible"]:
+        raw_temp = float(vision_params.get("grok_temperature", config.DEFAULT_GROK_TEMPERATURE))
+        t_val = min(float(rules["temp_max"]), max(float(rules["temp_min"]), raw_temp))
+        if not (
+            rules["vendor"] == "anthropic"
+            and rules["top_p_visible"]
+            and vision_params.get("grok_top_p") is not None
+        ):
+            payload["temperature"] = round(t_val, 2)
+
+    if rules["top_p_visible"] and vision_params.get("grok_top_p") is not None:
+        raw_tp = float(vision_params["grok_top_p"])
+        payload["top_p"] = round(min(float(rules["top_p_max"]), max(float(rules["top_p_min"]), raw_tp)), 2)
+
+    if rules["penalties_visible"]:
+        if vision_params.get("grok_presence_penalty") is not None:
+            payload["presence_penalty"] = float(vision_params["grok_presence_penalty"])
+        if vision_params.get("grok_frequency_penalty") is not None:
+            payload["frequency_penalty"] = float(vision_params["grok_frequency_penalty"])
+
+    is_default_reasoning = (
+        requested_effort == "auto"
+        or (
+            rules.get("reasoning_default") is not None
+            and rules["reasoning_effective"] == rules.get("reasoning_default")
+        )
+    )
+    if rules["reasoning_effective"] != "auto" and not is_default_reasoning:
+        payload["reasoning_effort"] = rules["reasoning_effective"]
+
+    if vision_params.get("grok_max_tokens") is not None:
+        capped_max = min(int(rules["max_tokens_max"]), max(16, int(vision_params["grok_max_tokens"])))
+        payload[str(rules["max_tokens_field"])] = capped_max
+
+    if rules["seed_visible"] and vision_params.get("grok_seed") is not None:
+        payload["seed"] = int(vision_params["grok_seed"])
+
+    if rules["rf_effective"] == "json_schema":
+        payload["response_format"] = _build_vision_json_schema_response_format()
+    elif rules["rf_effective"] == "json_object":
+        payload["response_format"] = {"type": "json_object"}
 
     endpoint = f"{api_base}/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}"}
@@ -480,7 +557,16 @@ def analyze_image_with_ai_sync(
     routes: List[str] = [x_proxy, ""] if (use_proxy and x_proxy) else (["", x_proxy] if x_proxy else [""])
 
     def _call_with_400_fallback(route_proxy: str) -> Tuple[int, str]:
-        code, body = _http_post_json_sync(endpoint, headers, payload, route_proxy, AI_VISION_TIMEOUT_SEC)
+        curr_payload = dict(payload)
+        code, body = _http_post_json_sync(endpoint, headers, curr_payload, route_proxy, AI_VISION_TIMEOUT_SEC)
+        for _ in range(3):
+            if code not in (400, 422):
+                break
+            compat = config.build_next_compatible_payload(curr_payload, code, body)
+            if compat is None:
+                break
+            curr_payload, _ = compat
+            code, body = _http_post_json_sync(endpoint, headers, curr_payload, route_proxy, AI_VISION_TIMEOUT_SEC)
         if code in (400, 422):
             bare_payload = _strip_vision_payload_for_400(payload, strip_detail=False)
             code, body = _http_post_json_sync(endpoint, headers, bare_payload, route_proxy, AI_VISION_TIMEOUT_SEC)
@@ -992,7 +1078,23 @@ def start_x_ai_filtered_task(
 
     vision_override = str(payload.get("ai_vision_model") or config.user_settings.get("ai_vision_model") or "").strip()
     eff_cfg = config.get_effective_grok_config(vision_override)
+    base_vp = eff_cfg.get("vision_model_params")
+    req_vp = payload.get("ai_vision_model_params")
+    vision_params_override = config.normalize_ai_model_params(
+        req_vp if isinstance(req_vp, dict) else {},
+        base_vp if isinstance(base_vp, dict) else config.DEFAULT_AI_MODEL_PARAMS,
+        strict=False,
+    )
+    vision_reasoning_override = config.normalize_grok_reasoning_effort(
+        payload.get("ai_vision_reasoning_effort") or vision_params_override.get("grok_reasoning_effort") or "auto"
+    )
     active_model = str(eff_cfg.get("model") or "").strip()
+    vision_rules = config.get_model_payload_rules(
+        active_model,
+        vision_reasoning_override,
+        str(vision_params_override.get("grok_response_format") or "json_object"),
+    )
+    effective_vision_effort = str(vision_rules.get("reasoning_effective") or vision_reasoning_override or "auto")
     if eff_cfg.get("unbound_multi_key"):
         raise HTTPException(status_code=400, detail=f"AI 识图模型「{active_model}」尚未在设置中绑定 API Key")
     if not str(eff_cfg.get("api_base") or "").strip():
@@ -1105,7 +1207,7 @@ def start_x_ai_filtered_task(
             }
             task_manager.set_ai_filter(state)
             task_manager.append_log(
-                f"[AI 视觉筛选] 当前预设: 「{active_preset_name}」｜独立目录: {preset_folder_name}/｜识图模型: {active_model}｜每批并发: {batch_size} 张｜目标: {max_images} 张｜异常策略: {'跳过不下载' if error_policy == 'skip' else '无法判断时仍下载'}",
+                f"[AI 视觉筛选] 当前预设: 「{active_preset_name}」｜独立目录: {preset_folder_name}/｜识图模型: {active_model} ({effective_vision_effort})｜每批并发: {batch_size} 张｜目标: {max_images} 张｜异常策略: {'跳过不下载' if error_policy == 'skip' else '无法判断时仍下载'}",
                 "info",
             )
             task_manager.append_log(
@@ -1272,6 +1374,8 @@ def start_x_ai_filtered_task(
                         filter_prompt,
                         cand["meta"],
                         vision_model_override=vision_override,
+                        vision_reasoning_override=vision_reasoning_override,
+                        vision_params_override=vision_params_override,
                     )
                     return res
 

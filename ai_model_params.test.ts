@@ -6,6 +6,8 @@ import {
   buildNextCompatiblePayload,
   calculatePromptDiffRatio,
   countCustomizedExtraModelParams,
+  countCustomizedModalParams,
+  countVisibleModelParams,
   DEFAULT_AI_FILTER_PROMPT_PRESETS,
   DEFAULT_AI_MODEL_PARAMS,
   DEFAULT_AI_MODELS,
@@ -14,6 +16,7 @@ import {
   normalizeAiFilterPromptPresets,
   normalizeAiFilterSettings,
   normalizeAiModelParams,
+  normalizeAiVisionReasoningEffort,
   sanitizePresetFolderName,
 } from './ai_model_params';
 import { extractTweetIdFromText, resolveRecordJumpUrl } from './src/utils/xQuery';
@@ -431,5 +434,66 @@ test('resolveRecordJumpUrl and extractTweetIdFromText synthesize X status links 
     'https://t.me/channel/123',
   );
 });
+
+test('normalizeAiVisionReasoningEffort normalizes tiers and preserves native API effort defaults', () => {
+  assert.equal(normalizeAiVisionReasoningEffort('XHIGH'), 'xhigh');
+  assert.equal(normalizeAiVisionReasoningEffort(''), 'auto');
+  assert.equal(normalizeAiVisionReasoningEffort('invalid_tier'), 'auto');
+  assert.throws(() => normalizeAiVisionReasoningEffort('invalid_tier', true));
+
+  const geminiNeon = getModelParamProfile('gemini-4-neon', normalizeAiVisionReasoningEffort('xhigh'));
+  assert.deepEqual(geminiNeon.reasoningEffort.options, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(geminiNeon.reasoningEffort.effective, 'xhigh');
+
+  const claudeSonnet = getModelParamProfile('claude-sonnet-5-5', normalizeAiVisionReasoningEffort('auto'));
+  assert.deepEqual(claudeSonnet.reasoningEffort.options, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(claudeSonnet.reasoningEffort.effective, 'high');
+});
+
+test('countVisibleModelParams reflects generic 8-item baseline and vendor capability differences', () => {
+  assert.equal(countVisibleModelParams('', 'auto', 'json_object'), 8);
+  assert.equal(getModelParamProfile('', 'auto', 'json_object').familyLabel, '未选模型 · 通用模式');
+
+  // Gemini 4 hides temperature, top_p, presence_penalty, frequency_penalty -> 4 visible
+  assert.equal(countVisibleModelParams('gemini-4-hydrogen', 'auto', 'json_object'), 4);
+
+  // Grok 4.5 hides presence_penalty and frequency_penalty -> 6 visible
+  assert.equal(countVisibleModelParams('grok-4.5', 'auto', 'json_object'), 6);
+
+  // Claude Opus 4.6 with thinking enabled hides temperature, presence_penalty, frequency_penalty, seed -> 4 visible
+  assert.equal(countVisibleModelParams('claude-opus-4-6', 'high', 'json_schema'), 4);
+  // Claude Opus 4.6 with thinking none shows temperature + top_p -> 5 visible
+  assert.equal(countVisibleModelParams('claude-opus-4-6', 'none', 'json_schema'), 5);
+});
+
+test('countCustomizedModalParams excludes grok_reasoning_effort while counting the 7 modal parameters', () => {
+  // Changing reasoning_effort alone must not increment the modal badge count (effort lives on the model picker)
+  assert.equal(
+    countCustomizedModalParams({ ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: 'low' }, 'grok-4.5'),
+    0,
+  );
+  assert.equal(
+    countCustomizedModalParams({ ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: 'xhigh' }, 'gemini-4-hydrogen'),
+    0,
+  );
+  // Changing visible modal params (e.g. temperature, seed, max_tokens) is counted
+  assert.equal(
+    countCustomizedModalParams(
+      { ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: 'low', grok_temperature: 0.7, grok_seed: 123 },
+      'grok-4.5',
+    ),
+    2,
+  );
+  // On Gemini 4 where temperature is hidden, only visible customized modal params (seed) are counted
+  assert.equal(
+    countCustomizedModalParams(
+      { ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: 'xhigh', grok_temperature: 0.7, grok_seed: 123 },
+      'gemini-4-hydrogen',
+    ),
+    1,
+  );
+});
+
+
 
 
