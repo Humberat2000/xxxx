@@ -9,6 +9,7 @@ import {
   countCustomizedModalParams,
   countVisibleModelParams,
   DEFAULT_AI_FILTER_PROMPT_PRESETS,
+  DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
   DEFAULT_AI_MODEL_PARAMS,
   DEFAULT_AI_MODELS,
   getModelParamProfile,
@@ -16,7 +17,10 @@ import {
   normalizeAiFilterPromptPresets,
   normalizeAiFilterSettings,
   normalizeAiModelParams,
+  normalizeAiTgGroupTemplate,
+  normalizeAiTgTargetChatId,
   normalizeAiVisionReasoningEffort,
+  renderAiTgGroupTitle,
   sanitizePresetFolderName,
 } from './ai_model_params';
 import { extractTweetIdFromText, resolveRecordJumpUrl } from './src/utils/xQuery';
@@ -519,6 +523,46 @@ test('countCustomizedModalParams excludes grok_reasoning_effort while counting t
     1,
   );
 });
+
+test('normalizeAiFilterSettings normalizes Telegram sync fields and renderAiTgGroupTitle renders templates', () => {
+  const defaulted = normalizeAiFilterSettings({});
+  assert.equal(defaulted.ai_filter_tg_push_enabled, false);
+  assert.equal(defaulted.ai_filter_tg_target_mode, 'auto_preset');
+  assert.equal(defaulted.ai_filter_tg_target_chat_id, '');
+  assert.equal(defaulted.ai_filter_tg_group_template, DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE);
+  assert.equal(defaulted.ai_filter_tg_album_batch, true);
+  assert.equal(defaulted.ai_filter_tg_include_source, true);
+  assert.equal(defaulted.ai_filter_tg_delete_local, false);
+
+  const custom = normalizeAiFilterSettings({
+    ai_filter_tg_push_enabled: true,
+    ai_filter_tg_target_mode: 'existing',
+    ai_filter_tg_target_chat_id: ' -1001234567890 ',
+    ai_filter_tg_target_title: 'Test Group\nTitle',
+    ai_filter_tg_group_template: '  {preset} · {tag}  ',
+    ai_filter_tg_album_batch: false,
+    ai_filter_tg_include_source: false,
+    ai_filter_tg_delete_local: true,
+  });
+  assert.equal(custom.ai_filter_tg_push_enabled, true);
+  assert.equal(custom.ai_filter_tg_target_mode, 'existing');
+  assert.equal(custom.ai_filter_tg_target_chat_id, '-1001234567890');
+  assert.equal(custom.ai_filter_tg_target_title, 'Test Group Title');
+  assert.equal(custom.ai_filter_tg_group_template, '{preset} · {tag}');
+  assert.equal(custom.ai_filter_tg_album_batch, false);
+  assert.equal(custom.ai_filter_tg_include_source, false);
+  assert.equal(custom.ai_filter_tg_delete_local, true);
+
+  assert.equal(normalizeAiTgTargetChatId(''), '');
+  assert.equal(normalizeAiTgTargetChatId('  me '), 'me');
+  assert.equal(normalizeAiTgGroupTemplate(''), DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE);
+
+  assert.equal(renderAiTgGroupTitle('AI精选 · {preset}', '白丝过膝袜'), 'AI精选 · 白丝过膝袜');
+  assert.equal(renderAiTgGroupTitle('{预设名} {标签}', '高跟', '#beta'), '高跟 #beta');
+  assert.equal(renderAiTgGroupTitle('{preset} · {tag}', '高跟'), '高跟 · 高跟');
+  assert.ok(renderAiTgGroupTitle('{preset}', 'A'.repeat(200)).length <= 128);
+});
+
 
 
 

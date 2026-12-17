@@ -2,6 +2,7 @@ import type {
   AiFilterErrorPolicy,
   AiFilterPromptPreset,
   AiFilterSettings,
+  AiFilterTgTargetMode,
   AiModelParams,
   AiReasoningEffort,
   AiResponseFormatMode,
@@ -11,6 +12,7 @@ export type {
   AiFilterErrorPolicy,
   AiFilterPromptPreset,
   AiFilterSettings,
+  AiFilterTgTargetMode,
   AiModelParams,
   AiReasoningEffort,
   AiResponseFormatMode,
@@ -229,6 +231,14 @@ export interface SettingsData {
   ai_filter_skip_rejected_preset_ids?: string[];
   ai_filter_skip_passed_preset_ids?: string[];
   ai_filter_max_images?: number;
+  ai_filter_tg_push_enabled?: boolean;
+  ai_filter_tg_target_mode?: AiFilterTgTargetMode;
+  ai_filter_tg_target_chat_id?: string;
+  ai_filter_tg_target_title?: string;
+  ai_filter_tg_group_template?: string;
+  ai_filter_tg_album_batch?: boolean;
+  ai_filter_tg_include_source?: boolean;
+  ai_filter_tg_delete_local?: boolean;
   grok_temperature?: number;
   grok_top_p?: number | null;
   grok_presence_penalty?: number | null;
@@ -437,6 +447,14 @@ export interface SaveOptionsState {
   aiFilterSkipRejectedPresetIds: string[];
   aiFilterSkipPassedPresetIds: string[];
   aiFilterMaxImages: number;
+  aiFilterTgPushEnabled: boolean;
+  aiFilterTgTargetMode: AiFilterTgTargetMode;
+  aiFilterTgTargetChatId: string;
+  aiFilterTgTargetTitle: string;
+  aiFilterTgGroupTemplate: string;
+  aiFilterTgAlbumBatch: boolean;
+  aiFilterTgIncludeSource: boolean;
+  aiFilterTgDeleteLocal: boolean;
 }
 
 export interface LogEntry {

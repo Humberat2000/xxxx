@@ -122,6 +122,29 @@ def init_db() -> None:
                 UNIQUE(preset_id, verdict, x_pair_key)
             );
             CREATE INDEX IF NOT EXISTS idx_ai_filter_verdict_tid ON ai_filter_records(verdict, x_tweet_id);
+
+            CREATE TABLE IF NOT EXISTS ai_tg_preset_groups (
+                preset_id TEXT PRIMARY KEY,
+                group_title TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                access_hash TEXT DEFAULT '',
+                is_megagroup INTEGER DEFAULT 1,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_tg_sent_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_chat_id TEXT NOT NULL,
+                media_key TEXT NOT NULL,
+                preset_id TEXT DEFAULT '',
+                platform TEXT DEFAULT '',
+                source_url TEXT DEFAULT '',
+                tg_msg_id TEXT DEFAULT '',
+                delivery_mode TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE(target_chat_id, media_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_tg_sent_chat ON ai_tg_sent_records(target_chat_id);
             """
         )
         conn.commit()
@@ -1300,3 +1323,150 @@ def sync_deleted_files_with_ledgers(rel_paths: List[str]) -> Dict[str, Any]:
         "aiMovedToRejected": ai_moved_to_rejected,
         "counts": get_ai_filter_counts(),
     }
+
+
+def get_ai_tg_preset_group(preset_id: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    pid = _normalize_record_preset_id(preset_id)
+    with _db_lock:
+        conn = _get_conn()
+        row = conn.execute(
+            """
+            SELECT preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at
+            FROM ai_tg_preset_groups
+            WHERE preset_id = ?
+            """,
+            (pid,),
+        ).fetchone()
+    if not row:
+        return None
+    return {
+        "preset_id": str(row["preset_id"] or ""),
+        "group_title": str(row["group_title"] or ""),
+        "chat_id": str(row["chat_id"] or ""),
+        "access_hash": str(row["access_hash"] or ""),
+        "is_megagroup": bool(int(row["is_megagroup"] or 0)),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def upsert_ai_tg_preset_group(
+    preset_id: str,
+    group_title: str,
+    chat_id: str,
+    access_hash: str = "",
+    is_megagroup: bool = True,
+) -> None:
+    init_db()
+    pid = _normalize_record_preset_id(preset_id)
+    clean_title = str(group_title or "").strip()[:128] or pid
+    clean_chat_id = str(chat_id or "").strip()[:64]
+    if not clean_chat_id:
+        return
+    clean_hash = str(access_hash or "").strip()[:64]
+    with _db_lock:
+        conn = _get_conn()
+        conn.execute(
+            """
+            INSERT INTO ai_tg_preset_groups (preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(preset_id) DO UPDATE SET
+                group_title = excluded.group_title,
+                chat_id = excluded.chat_id,
+                access_hash = excluded.access_hash,
+                is_megagroup = excluded.is_megagroup,
+                updated_at = excluded.updated_at
+            """,
+            (pid, clean_title, clean_chat_id, clean_hash, 1 if is_megagroup else 0, now_timestamp()),
+        )
+        conn.commit()
+
+
+def delete_ai_tg_preset_group(preset_id: str) -> None:
+    init_db()
+    pid = _normalize_record_preset_id(preset_id)
+    with _db_lock:
+        conn = _get_conn()
+        conn.execute("DELETE FROM ai_tg_preset_groups WHERE preset_id = ?", (pid,))
+        conn.commit()
+
+
+def load_ai_tg_sent_keys(target_chat_id: str) -> set:
+    init_db()
+    cid = str(target_chat_id or "").strip()[:64]
+    if not cid:
+        return set()
+    with _db_lock:
+        conn = _get_conn()
+        rows = conn.execute(
+            "SELECT media_key FROM ai_tg_sent_records WHERE target_chat_id = ?",
+            (cid,),
+        ).fetchall()
+    return {str(r["media_key"] or "").strip() for r in rows if str(r["media_key"] or "").strip()}
+
+
+def record_ai_tg_sent_items(target_chat_id: str, items: List[Dict[str, Any]]) -> int:
+    init_db()
+    cid = str(target_chat_id or "").strip()[:64]
+    if not cid or not items:
+        return 0
+    ts = now_timestamp()
+    inserted = 0
+    with _db_lock:
+        conn = _get_conn()
+        for item in items:
+            mkey = str(item.get("media_key") or "").strip()[:200]
+            if not mkey:
+                continue
+            pid = _normalize_record_preset_id(item.get("preset_id") or "")
+            plat = str(item.get("platform") or "").strip()[:32]
+            src_url = str(item.get("source_url") or "").strip()[:500]
+            tg_mid = str(item.get("tg_msg_id") or "").strip()[:64]
+            dmode = str(item.get("delivery_mode") or "").strip()[:32]
+            cur = conn.execute(
+                """
+                INSERT INTO ai_tg_sent_records
+                    (target_chat_id, media_key, preset_id, platform, source_url, tg_msg_id, delivery_mode, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(target_chat_id, media_key) DO UPDATE SET
+                    preset_id = CASE WHEN excluded.preset_id != '' THEN excluded.preset_id ELSE ai_tg_sent_records.preset_id END,
+                    tg_msg_id = CASE WHEN excluded.tg_msg_id != '' THEN excluded.tg_msg_id ELSE ai_tg_sent_records.tg_msg_id END,
+                    delivery_mode = CASE WHEN excluded.delivery_mode != '' THEN excluded.delivery_mode ELSE ai_tg_sent_records.delivery_mode END,
+                    created_at = excluded.created_at
+                """,
+                (cid, mkey, pid, plat, src_url, tg_mid, dmode, ts),
+            )
+            inserted += int(cur.rowcount or 0)
+        conn.commit()
+    return inserted
+
+
+def get_ai_filter_records_by_ids(record_ids: List[int]) -> List[Dict[str, Any]]:
+    init_db()
+    clean_ids: List[int] = []
+    seen = set()
+    for raw_id in record_ids or []:
+        try:
+            rid = int(raw_id)
+        except Exception:
+            continue
+        if rid > 0 and rid not in seen:
+            seen.add(rid)
+            clean_ids.append(rid)
+    if not clean_ids:
+        return []
+    placeholders = ",".join(["?"] * len(clean_ids))
+    with _db_lock:
+        conn = _get_conn()
+        rows = conn.execute(
+            f"""
+            SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename,
+                   media_url, thumb_url, orig_url, source_url, reason, model, created_at
+            FROM ai_filter_records
+            WHERE id IN ({placeholders})
+            ORDER BY id DESC
+            """,
+            tuple(clean_ids),
+        ).fetchall()
+    return [dict(r) for r in rows]
+

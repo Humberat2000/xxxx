@@ -21,9 +21,9 @@ timeout /t 1 /nobreak >nul
 python -c "import sys" >nul 2>&1
 if %errorlevel%==0 (
   echo [2/4] 检测到 Python，正在检查运行依赖...
-  python -c "import fastapi, uvicorn, telethon" >nul 2>&1
+  python -c "import fastapi, uvicorn, telethon, socks, PIL" >nul 2>&1
   if not !errorlevel!==0 (
-    echo [首次运行] 正在安装 Python 运行依赖 ^(fastapi / uvicorn / telethon^)...
+    echo [首次运行] 正在安装 Python 运行依赖 ^(fastapi / uvicorn / telethon / PySocks / Pillow^)...
     python -m pip install -r requirements.txt
     if not !errorlevel!==0 (
       echo [错误] Python 依赖安装失败，请检查网络或手动运行: pip install -r requirements.txt

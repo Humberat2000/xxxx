@@ -3,11 +3,13 @@ import base64
 import json
 import math
 import re
+import shutil
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from fastapi import HTTPException
@@ -22,9 +24,15 @@ from .boolean_query import (
 )
 from .db import (
     append_history_entry,
+    delete_ai_tg_preset_group,
+    get_ai_filter_records_by_ids,
+    get_ai_tg_preset_group,
     load_ai_filter_index,
+    load_ai_tg_sent_keys,
     load_history_index,
+    record_ai_tg_sent_items,
     upsert_ai_filter_record,
+    upsert_ai_tg_preset_group,
 )
 from .files_service import (
     invalidate_local_thumb_index_cache,
@@ -35,14 +43,25 @@ from .tasks import task_manager
 
 try:
     from telethon import TelegramClient, utils as tg_utils
-    from telethon.errors import FileReferenceExpiredError, FloodWaitError, SessionPasswordNeededError
+    from telethon.errors import (
+        ChannelInvalidError,
+        ChannelPrivateError,
+        ChatForwardsRestrictedError,
+        FileReferenceExpiredError,
+        FloodWaitError,
+        SessionPasswordNeededError,
+    )
     from telethon.sessions import StringSession
-    from telethon.tl import types as tl_types
+    from telethon.tl import functions as tl_functions, types as tl_types
     from telethon.tl.functions.messages import GetDialogFiltersRequest
     TELETHON_AVAILABLE = True
 except Exception:
+    ChannelInvalidError = Exception  # type: ignore
+    ChannelPrivateError = Exception  # type: ignore
+    ChatForwardsRestrictedError = Exception  # type: ignore
     FileReferenceExpiredError = Exception  # type: ignore
     FloodWaitError = Exception  # type: ignore
+    tl_functions = None  # type: ignore
     TELETHON_AVAILABLE = False
 
 
@@ -85,17 +104,29 @@ class TgManager:
             except Exception:
                 pass
 
+    def _is_loopback_host(self, host: str) -> bool:
+        h = (host or "").strip().lower().strip("[]")
+        return h in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
+
     def _build_proxy_candidates(self) -> List[Tuple[str, Any]]:
+        from .translate_service import _is_proxy_tcp_reachable
+
         config.auto_sync_system_proxy()
         raw_proxy = str(config.user_settings.get("proxy", "") or "").strip()
         candidates: List[Tuple[str, Any]] = []
         if raw_proxy:
+            parsed = urlparse(config.normalize_proxy_url(raw_proxy))
+            host = (parsed.hostname or "").lower()
+            if config.IS_CLOUD_SANDBOX and self._is_loopback_host(host):
+                candidates.append(("直连", None))
+                return candidates
+            if config.pysocks is None:
+                raise ValueError(
+                    "当前 Python 环境缺少 PySocks 依赖（无法使用代理），请重新双击 启动.bat 或运行: pip install PySocks"
+                )
             primary = config.parse_telethon_proxy(raw_proxy)
-            candidates.append((raw_proxy, primary))
             try:
-                parsed = urlparse(config.normalize_proxy_url(raw_proxy))
-                host = (parsed.hostname or "").lower()
-                if parsed.scheme.lower() in ("http", "https") and host in ("127.0.0.1", "localhost", "::1") and parsed.port:
+                if parsed.scheme.lower() in ("http", "https") and self._is_loopback_host(host) and parsed.port:
                     socks_url = f"socks5://{parsed.hostname}:{parsed.port}"
                     if parsed.username:
                         socks_url = f"socks5://{parsed.username}:{parsed.password or ''}@{parsed.hostname}:{parsed.port}"
@@ -104,8 +135,18 @@ class TgManager:
                         candidates.append((socks_url, socks_tuple))
             except Exception:
                 pass
-        else:
-            candidates.append(("直连", None))
+            candidates.append((raw_proxy, primary))
+            reachable_candidates: List[Tuple[str, Any]] = []
+            for label, proxy_tuple in candidates:
+                if proxy_tuple is None or _is_proxy_tcp_reachable(label, timeout_sec=1.6):
+                    reachable_candidates.append((label, proxy_tuple))
+            if not reachable_candidates:
+                port_display = parsed.port or (1080 if "socks" in parsed.scheme.lower() else 8080)
+                raise ValueError(
+                    f"无法连接本地代理 {parsed.hostname}:{port_display}（端口未开启或连接被拒绝，请先启动代理软件并核对端口）"
+                )
+            return reachable_candidates
+        candidates.append(("直连", None))
         return candidates
 
     async def _connect_client_with_fallback(
@@ -229,10 +270,10 @@ class TgManager:
                 api_id,
                 api_hash_clean,
                 proxy=proxy_tuple,
-                timeout=15,
-                connection_retries=4,
-                retry_delay=1,
-                request_retries=3,
+                timeout=8,
+                connection_retries=2,
+                retry_delay=0.5,
+                request_retries=2,
                 use_ipv6=False,
             )
             try:
@@ -264,7 +305,17 @@ class TgManager:
         err_msg = str(last_exc or "未知连接错误")
         self.last_error = err_msg
         if any(k in err_msg.lower() for k in ("connection", "timeout", "timed out", "proxy", "socket", "reset")):
-            raise ValueError(f"发送验证码失败: {err_msg}（当前通道: {last_proxy_label}；若代理不稳定，建议在设置中使用 SOCKS5 代理）")
+            if last_proxy_label.lower().startswith("socks"):
+                raise ValueError(
+                    f"发送验证码失败: {err_msg}（当前代理 {last_proxy_label} 端口可达但连接 Telegram 数据中心失败；若使用 Clash/v2ray 请检查规则是否放行 Telegram，或开启全局/TUN 模式后重试）"
+                )
+            if last_proxy_label != "直连":
+                raise ValueError(
+                    f"发送验证码失败: {err_msg}（当前通道: {last_proxy_label}；若代理不稳定，建议在代理软件开启混合 SOCKS5 端口或更换可用节点）"
+                )
+            raise ValueError(
+                f"发送验证码失败: {err_msg}（当前为直连通道，中国大陆网络直连 Telegram 通常不可达，请检查代理设置）"
+            )
         raise ValueError(f"发送验证码失败: {err_msg}")
 
     async def verify_code(self, code: str) -> Dict[str, Any]:
@@ -344,6 +395,7 @@ class TgManager:
         self.entity_map.clear()
 
         now_ts = int(time.time())
+        now_dt_utc = datetime.now(timezone.utc)
         for d in raw_dialogs:
             if not d.is_group and not d.is_channel:
                 continue
@@ -358,7 +410,13 @@ class TgManager:
             is_group_type = dtype in ("group", "supergroup")
             is_channel_type = dtype == "channel"
             notify = getattr(getattr(d, "dialog", None), "notify_settings", None)
-            mute_until = int(getattr(notify, "mute_until", 0) or 0)
+            raw_mute_until = getattr(notify, "mute_until", None)
+            is_muted = False
+            if isinstance(raw_mute_until, datetime):
+                dt_utc = raw_mute_until if raw_mute_until.tzinfo else raw_mute_until.replace(tzinfo=timezone.utc)
+                is_muted = dt_utc > now_dt_utc
+            elif isinstance(raw_mute_until, (int, float)):
+                is_muted = int(raw_mute_until) > now_ts
 
             items.append(
                 {
@@ -374,7 +432,7 @@ class TgManager:
                 "isChannel": is_channel_type,
                 "archived": bool(getattr(d, "archived", False)),
                 "unreadCount": int(d.unread_count or 0),
-                "muted": mute_until > now_ts,
+                "muted": is_muted,
             }
 
         self.dialogs = items
@@ -825,6 +883,17 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             "effective_vision_effort": effective_vision_effort,
             "folder_idx": folder_idx,
             "ai_idx": ai_idx,
+            "tg_push_opts": {
+                "enabled": bool(ai_cfg.get("ai_filter_tg_push_enabled", False)),
+                "target_mode": str(ai_cfg.get("ai_filter_tg_target_mode") or "auto_preset"),
+                "target_chat_id": str(ai_cfg.get("ai_filter_tg_target_chat_id") or ""),
+                "target_title": str(ai_cfg.get("ai_filter_tg_target_title") or ""),
+                "group_template": str(ai_cfg.get("ai_filter_tg_group_template") or config.DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE),
+                "album_batch": bool(ai_cfg.get("ai_filter_tg_album_batch", True)),
+                "include_source": bool(ai_cfg.get("ai_filter_tg_include_source", True)),
+                "delete_local": bool(ai_cfg.get("ai_filter_tg_delete_local", False)),
+                "tag_hint": " ".join(tags[:2]) if tags else "",
+            },
             "helpers": {
                 "MAX_THUMB_EDGE": MAX_THUMB_EDGE,
                 "_detect_image_mime": _detect_image_mime,
@@ -1923,6 +1992,17 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     )
                 if len(ai_candidates) > 30:
                     task_manager.append_log(f"... 以及其余 {len(ai_candidates) - 30} 张待送审缩略图（模拟模式未调用视觉 API）。", "info")
+                push_opts = ai_runtime.get("tg_push_opts") or {}
+                if push_opts.get("enabled"):
+                    preview_label = describe_ai_tg_target_preview(
+                        preset_id=active_preset_id,
+                        preset_name=active_preset_name,
+                        opts=push_opts,
+                    )
+                    task_manager.append_log(
+                        f"[试跑预览] {preview_label}（转发优先，禁转发自动上传；预计同步通过图片）",
+                        "simulate",
+                    )
                 return
 
             async def _tg_dl_bytes(msg_obj: Any, thumb_opt: Any = None) -> bytes:
@@ -2018,6 +2098,54 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             ai_state["phase"] = "filtering"
             task_manager.set_ai_filter(ai_state)
             downloaded_count = 0
+            push_opts = ai_runtime.get("tg_push_opts") or {}
+            tg_push_enabled = bool(push_opts.get("enabled"))
+            pending_tg_deliveries: List[Dict[str, Any]] = []
+            tg_target_info: Optional[Dict[str, Any]] = None
+            tg_sent_total = 0
+            tg_skipped_dup = 0
+            tg_failed_total = 0
+            tg_deleted_local = 0
+            tg_push_aborted = False
+
+            async def _flush_tg_deliveries(force_all: bool = False) -> None:
+                nonlocal tg_target_info, tg_sent_total, tg_skipped_dup, tg_failed_total, tg_deleted_local, tg_push_aborted
+                if not tg_push_enabled or tg_push_aborted or not pending_tg_deliveries:
+                    return
+                flush_threshold = 10 if bool(push_opts.get("album_batch", True)) else 1
+                if not force_all and len(pending_tg_deliveries) < flush_threshold:
+                    return
+                try:
+                    if tg_target_info is None:
+                        tg_target_info = await ensure_ai_tg_target_entity(
+                            client,
+                            preset_id=active_preset_id,
+                            preset_name=active_preset_name,
+                            opts=push_opts,
+                            log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
+                        )
+                    to_send = list(pending_tg_deliveries)
+                    pending_tg_deliveries.clear()
+                    summary = await deliver_ai_items_to_tg(
+                        client,
+                        items=to_send,
+                        target_info=tg_target_info,
+                        opts=push_opts,
+                        log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
+                        stop_ev=stop_ev,
+                    )
+                    tg_sent_total += int(summary.get("sent", 0))
+                    tg_skipped_dup += int(summary.get("skipped_dup", 0))
+                    tg_failed_total += int(summary.get("failed", 0))
+                    tg_deleted_local += int(summary.get("deleted_local", 0))
+                except Exception as push_exc:
+                    tg_push_aborted = True
+                    tg_failed_total += len(pending_tg_deliveries)
+                    pending_tg_deliveries.clear()
+                    task_manager.append_log(
+                        f"[TG 同步异常] 已停止本轮推送（本地已保留文件）: {push_exc}",
+                        "warn",
+                    )
 
             for b_idx in range(total_batches):
                 if stop_ev.is_set() or downloaded_count >= max_images:
@@ -2256,6 +2384,22 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                                         "success",
                                         "downloaded",
                                     )
+                                    if tg_push_enabled and not tg_push_aborted:
+                                        pending_tg_deliveries.append(
+                                            {
+                                                "media_key": cand["pair_key"],
+                                                "platform": "telegram",
+                                                "preset_id": active_preset_id,
+                                                "preset_name": active_preset_name,
+                                                "local_path": target_path,
+                                                "source_url": cand["source_url"],
+                                                "author": cand["chat_title"] or cand["author"],
+                                                "source_chat_id": cand["cid"],
+                                                "tg_msg_id": cand["mid"],
+                                                "tg_msg": cand["msg"],
+                                            }
+                                        )
+                                        await _flush_tg_deliveries(force_all=False)
                                 else:
                                     task_manager.append_log(
                                         f"[AI 兜底保存] {rel}{src_suffix}",
@@ -2271,10 +2415,16 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                             )
                         task_manager.set_ai_filter(ai_state)
 
+            if tg_push_enabled and pending_tg_deliveries and not stop_ev.is_set():
+                await _flush_tg_deliveries(force_all=True)
+
             ai_state["phase"] = "done"
             task_manager.set_ai_filter(ai_state)
+            tg_note = ""
+            if tg_push_enabled and (tg_sent_total or tg_skipped_dup or tg_failed_total):
+                tg_note = f" · TG 同步 {tg_sent_total}（已发跳过 {tg_skipped_dup} / 失败 {tg_failed_total}" + (f" / 删本地 {tg_deleted_local}" if tg_deleted_local else "") + "）"
             task_manager.append_log(
-                f"[AI 完成] 保存 {downloaded_count}/{max_images} · 跳过 {ai_state['skipped']} · 异常 {ai_state['errors']}",
+                f"[AI 完成] 保存 {downloaded_count}/{max_images} · 跳过 {ai_state['skipped']} · 异常 {ai_state['errors']}{tg_note}",
                 "info",
             )
             return
@@ -2308,3 +2458,687 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
         output_dir=str(resolved_dir),
     )
     return {"ok": True, "task_type": "simulate" if simulate else "download", "command": header_cmd}
+
+
+def describe_ai_tg_target_preview(
+    preset_id: str,
+    preset_name: str,
+    opts: Optional[Dict[str, Any]] = None,
+) -> str:
+    cfg_opts = opts if isinstance(opts, dict) else {}
+    tmode = str(cfg_opts.get("target_mode") or "auto_preset").strip().lower()
+    if tmode == "existing":
+        cid = str(cfg_opts.get("target_chat_id") or "").strip()
+        if cid == "me":
+            return "将发送至 TG「我的收藏 (Saved Messages)」"
+        title = str(cfg_opts.get("target_title") or "").strip() or cid or "未选群组"
+        return f"将发送至指定 TG 群组《{title}》"
+    tpl = str(cfg_opts.get("group_template") or config.DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE)
+    tag_hint = str(cfg_opts.get("tag_hint") or "")
+    rendered = config.render_ai_tg_group_title(tpl, preset_name, tag_hint)
+    return f"将创建或复用 TG 私有超级群《{rendered}》"
+
+
+def _is_tg_forward_restricted_error(exc: BaseException) -> bool:
+    if ChatForwardsRestrictedError is not Exception and isinstance(exc, ChatForwardsRestrictedError):
+        return True
+    up = str(exc or "").upper()
+    return (
+        "CHAT_FORWARDS_RESTRICTED" in up
+        or "FORWARDS_RESTRICTED" in up
+        or "NOFORWARDS" in up
+        or "FORWARDING" in up and "RESTRICT" in up
+        or "PROTECTED" in up and "CHAT" in up
+    )
+
+
+def _is_tg_missing_chat_error(exc: BaseException) -> bool:
+    if (ChannelPrivateError is not Exception and isinstance(exc, ChannelPrivateError)) or (
+        ChannelInvalidError is not Exception and isinstance(exc, ChannelInvalidError)
+    ):
+        return True
+    up = str(exc or "").upper()
+    return any(
+        tok in up
+        for tok in (
+            "CHANNEL_PRIVATE",
+            "CHANNEL_INVALID",
+            "PEER_ID_INVALID",
+            "CHAT_ID_INVALID",
+            "USER_NOT_PARTICIPANT",
+            "CHAT_WRITE_FORBIDDEN",
+        )
+    )
+
+
+async def _sleep_interruptible(seconds: float, stop_ev: Optional[threading.Event] = None) -> bool:
+    rem = max(0.0, float(seconds))
+    while rem > 0:
+        if stop_ev is not None and stop_ev.is_set():
+            return False
+        step = min(0.25, rem)
+        await asyncio.sleep(step)
+        rem -= step
+    return True
+
+
+async def _call_tg_with_floodwait(
+    coro_factory: Callable[[], Any],
+    log_cb: Optional[Callable[[str, str], None]] = None,
+    stop_ev: Optional[threading.Event] = None,
+) -> Any:
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            return await coro_factory()
+        except FloodWaitError as fw:
+            wait_sec = int(getattr(fw, "seconds", 0) or 0)
+            if attempts <= 2 and 0 < wait_sec <= 120:
+                if log_cb:
+                    log_cb(f"[限流保护] Telegram 触发 FloodWait，等待 {wait_sec + 1} 秒后继续发送...", "warn")
+                ok = await _sleep_interruptible(wait_sec + 1, stop_ev)
+                if not ok:
+                    raise RuntimeError("任务已停止")
+                continue
+            raise
+        except Exception as exc:
+            wait_sec = int(getattr(exc, "seconds", 0) or 0)
+            if wait_sec > 0 and "FLOOD" in str(exc).upper() and attempts <= 2 and wait_sec <= 120:
+                if log_cb:
+                    log_cb(f"[限流保护] Telegram 触发 FloodWait，等待 {wait_sec + 1} 秒后继续发送...", "warn")
+                ok = await _sleep_interruptible(wait_sec + 1, stop_ev)
+                if not ok:
+                    raise RuntimeError("任务已停止")
+                continue
+            raise
+
+
+async def ensure_ai_tg_target_entity(
+    client: Any,
+    preset_id: str,
+    preset_name: str,
+    opts: Optional[Dict[str, Any]] = None,
+    log_cb: Optional[Callable[[str, str], None]] = None,
+) -> Dict[str, Any]:
+    if not client:
+        raise RuntimeError("Telegram 客户端未就绪")
+    if not client.is_connected():
+        await client.connect()
+
+    cfg_opts = opts if isinstance(opts, dict) else {}
+    target_mode = str(cfg_opts.get("target_mode") or "auto_preset").strip().lower()
+
+    if target_mode == "existing":
+        raw_cid = config.normalize_ai_tg_target_chat_id(cfg_opts.get("target_chat_id"))
+        if not raw_cid:
+            raise RuntimeError("已选择「指定群组 / 收藏夹」，请先选择目标群组或 Saved Messages")
+        if raw_cid == "me":
+            ent = await client.get_input_entity("me")
+            return {"chat_id": "me", "title": "我的收藏 (Saved Messages)", "entity": ent, "created": False}
+        ent = tg_mgr.entity_map.get(raw_cid)
+        if ent is None:
+            ent = await client.get_entity(int(raw_cid) if re.match(r"^-?\d+$", raw_cid) else raw_cid)
+            tg_mgr.entity_map[raw_cid] = ent
+        dlg_meta = next((d for d in tg_mgr.dialogs if d["id"] == raw_cid), None)
+        title = str(
+            getattr(ent, "title", None)
+            or (dlg_meta["title"] if dlg_meta else "")
+            or cfg_opts.get("target_title")
+            or raw_cid
+        )
+        return {"chat_id": raw_cid, "title": title, "entity": ent, "created": False}
+
+    desired_title = config.render_ai_tg_group_title(
+        cfg_opts.get("group_template") or config.DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
+        preset_name,
+        cfg_opts.get("tag_hint") or "",
+    )
+    cached = get_ai_tg_preset_group(preset_id)
+    if cached and cached.get("chat_id"):
+        cid_str = str(cached["chat_id"])
+        acc_hash_raw = str(cached.get("access_hash") or "").strip()
+        try:
+            ent = tg_mgr.entity_map.get(cid_str)
+            if ent is None:
+                if cid_str.startswith("-100") and acc_hash_raw and re.match(r"^-?\d+$", acc_hash_raw):
+                    chan_id = int(cid_str[4:])
+                    ent = await client.get_entity(tl_types.InputPeerChannel(chan_id, int(acc_hash_raw)))
+                else:
+                    ent = await client.get_entity(int(cid_str))
+            if tl_functions is not None and cid_str.startswith("-100"):
+                inp_chan = await client.get_input_entity(ent)
+                chk = await client(tl_functions.channels.GetChannelsRequest([inp_chan]))
+                if getattr(chk, "chats", None):
+                    ent = chk.chats[0]
+            if bool(getattr(ent, "left", False)) or bool(getattr(ent, "deactivated", False)) or bool(getattr(ent, "kicked", False)):
+                raise RuntimeError("CHANNEL_LEFT_OR_DEACTIVATED")
+            tg_mgr.entity_map[cid_str] = ent
+            actual_title = str(getattr(ent, "title", None) or cached.get("group_title") or desired_title)
+            if log_cb:
+                log_cb(f"[TG 同步] 复用预设群组《{actual_title}》 ({cid_str})", "info")
+            return {"chat_id": cid_str, "title": actual_title, "entity": ent, "created": False}
+        except Exception as check_exc:
+            if log_cb:
+                log_cb(f"[TG 同步] 原映射群组不可用（{check_exc}），将自动重新创建私人群组", "warn")
+            delete_ai_tg_preset_group(preset_id)
+
+    if tl_functions is None:
+        raise RuntimeError("当前环境未安装 Telethon，无法自动创建 Telegram 群组")
+
+    about_text = f"AI 识图预设「{str(preset_name or '默认预设')[:40]}」自动同步图库"
+    res = await _call_tg_with_floodwait(
+        lambda: client(
+            tl_functions.channels.CreateChannelRequest(
+                title=desired_title,
+                about=about_text[:240],
+                megagroup=True,
+            )
+        ),
+        log_cb=log_cb,
+    )
+    chats = getattr(res, "chats", None) or []
+    if not chats:
+        raise RuntimeError("Telegram 创建私有超级群失败：未返回群组实体")
+    chat = chats[0]
+    raw_cid = tg_mgr._extract_peer_id_safe(chat) or f"-100{int(chat.id)}"
+    acc_hash = str(getattr(chat, "access_hash", "") or "")
+    actual_title = str(getattr(chat, "title", None) or desired_title)
+    upsert_ai_tg_preset_group(
+        preset_id=preset_id,
+        group_title=actual_title,
+        chat_id=raw_cid,
+        access_hash=acc_hash,
+        is_megagroup=True,
+    )
+    tg_mgr.entity_map[raw_cid] = chat
+    if not any(d.get("id") == raw_cid for d in tg_mgr.dialogs):
+        tg_mgr.dialogs.insert(
+            0,
+            {
+                "id": raw_cid,
+                "title": actual_title,
+                "username": str(getattr(chat, "username", "") or ""),
+                "type": "supergroup",
+                "unreadCount": 0,
+            },
+        )
+    if log_cb:
+        log_cb(f"[TG 建群] 已为预设「{preset_name}」创建私有超级群《{actual_title}》 ({raw_cid})", "success")
+    return {"chat_id": raw_cid, "title": actual_title, "entity": chat, "created": True}
+
+
+def _build_tg_upload_caption(items: List[Dict[str, Any]], include_source: bool) -> str:
+    if not include_source or not items:
+        return ""
+    if len(items) == 1:
+        it = items[0]
+        parts = []
+        author = str(it.get("author") or "").strip()
+        src = str(it.get("source_url") or "").strip()
+        pname = str(it.get("preset_name") or "").strip()
+        if author:
+            parts.append(f"来源: {author}")
+        if src:
+            parts.append(src)
+        if pname:
+            parts.append(f"预设: {pname}")
+        return "\n".join(parts)[:960]
+
+    pname = str(items[0].get("preset_name") or "").strip()
+    seen_urls: List[str] = []
+    for it in items:
+        su = str(it.get("source_url") or "").strip()
+        if su and su not in seen_urls:
+            seen_urls.append(su)
+    header = f"{pname} · 共 {len(items)} 张" if pname else f"AI 精选合集 · 共 {len(items)} 张"
+    lines = [header]
+    for su in seen_urls[:6]:
+        lines.append(su)
+    if len(seen_urls) > 6:
+        lines.append(f"... 共 {len(seen_urls)} 条原帖链接")
+    return "\n".join(lines)[:960]
+
+
+async def deliver_ai_items_to_tg(
+    client: Any,
+    items: List[Dict[str, Any]],
+    target_info: Dict[str, Any],
+    opts: Optional[Dict[str, Any]] = None,
+    log_cb: Optional[Callable[[str, str], None]] = None,
+    stop_ev: Optional[threading.Event] = None,
+) -> Dict[str, Any]:
+    cfg_opts = opts if isinstance(opts, dict) else {}
+    target_chat_id = str(target_info.get("chat_id") or "")
+    target_entity = target_info.get("entity")
+    target_title = str(target_info.get("title") or target_chat_id)
+    album_batch = bool(cfg_opts.get("album_batch", True))
+    include_source = bool(cfg_opts.get("include_source", True))
+    delete_local = bool(cfg_opts.get("delete_local", False))
+    batch_cap = 10 if album_batch else 1
+
+    sent_keys = load_ai_tg_sent_keys(target_chat_id)
+    pending: List[Dict[str, Any]] = []
+    skipped_dup = 0
+    seen_in_call = set()
+    for it in items:
+        mkey = str(it.get("media_key") or "").strip()
+        if not mkey or mkey in seen_in_call:
+            continue
+        seen_in_call.add(mkey)
+        if mkey in sent_keys:
+            skipped_dup += 1
+            continue
+        pending.append(it)
+
+    if not pending:
+        return {
+            "sent": 0,
+            "forwarded": 0,
+            "uploaded": 0,
+            "skipped_dup": skipped_dup,
+            "failed": 0,
+            "deleted_local": 0,
+        }
+
+    forward_groups: Dict[str, List[Dict[str, Any]]] = {}
+    upload_queue: List[Dict[str, Any]] = []
+
+    for it in pending:
+        src_cid = str(it.get("source_chat_id") or "").strip()
+        tg_mid = int(it.get("tg_msg_id") or 0)
+        msg_obj = it.get("tg_msg")
+        src_ent = it.get("source_entity") or (getattr(msg_obj, "input_chat", None) if msg_obj else None) or tg_mgr.entity_map.get(src_cid)
+        msg_noforwards = bool(getattr(msg_obj, "noforwards", False)) if msg_obj is not None else False
+        chat_noforwards = bool(getattr(src_ent, "noforwards", False)) if src_ent is not None else False
+        if src_cid and tg_mid > 0 and not msg_noforwards and not chat_noforwards:
+            forward_groups.setdefault(src_cid, []).append(it)
+        else:
+            upload_queue.append(it)
+
+    forwarded_cnt = 0
+    uploaded_cnt = 0
+    failed_cnt = 0
+    deleted_local_cnt = 0
+    batch_counter = 0
+
+    def _cleanup_item_local_if_needed(it: Dict[str, Any], allow_persistent_delete: bool) -> None:
+        nonlocal deleted_local_cnt
+        lp = it.get("local_path")
+        if not lp:
+            return
+        lp_path = Path(lp)
+        if bool(it.get("delete_temp_after")):
+            try:
+                if lp_path.is_file():
+                    lp_path.unlink()
+            except Exception:
+                pass
+            return
+        if allow_persistent_delete and delete_local:
+            try:
+                if lp_path.is_file():
+                    lp_path.unlink()
+                    invalidate_local_thumb_index_cache()
+                    deleted_local_cnt += 1
+            except Exception:
+                pass
+
+    # 1) Try native TG forward first (carries original source attribution)
+    for src_cid, group_items in forward_groups.items():
+        if stop_ev is not None and stop_ev.is_set():
+            break
+        sample_msg = group_items[0].get("tg_msg")
+        src_ent = (
+            group_items[0].get("source_entity")
+            or (getattr(sample_msg, "input_chat", None) if sample_msg else None)
+            or tg_mgr.entity_map.get(src_cid)
+        )
+        if src_ent is None:
+            try:
+                src_ent = await client.get_entity(int(src_cid) if re.match(r"^-?\d+$", src_cid) else src_cid)
+                tg_mgr.entity_map[src_cid] = src_ent
+            except Exception:
+                src_ent = None
+
+        if src_ent is None or bool(getattr(src_ent, "noforwards", False)):
+            upload_queue.extend(group_items)
+            continue
+
+        for idx in range(0, len(group_items), batch_cap):
+            if stop_ev is not None and stop_ev.is_set():
+                break
+            if batch_counter > 0:
+                if not await _sleep_interruptible(2.0, stop_ev):
+                    break
+            batch_counter += 1
+            chunk = group_items[idx : idx + batch_cap]
+            msg_ids = [int(it["tg_msg_id"]) for it in chunk]
+            try:
+                sent_res = await _call_tg_with_floodwait(
+                    lambda: client.forward_messages(target_entity, msg_ids, from_peer=src_ent),
+                    log_cb=log_cb,
+                    stop_ev=stop_ev,
+                )
+                sent_list = sent_res if isinstance(sent_res, list) else ([sent_res] if sent_res else [])
+                rows_to_record = []
+                for i_c, it in enumerate(chunk):
+                    sent_m = sent_list[i_c] if i_c < len(sent_list) else None
+                    rows_to_record.append(
+                        {
+                            "media_key": it["media_key"],
+                            "preset_id": it.get("preset_id") or "",
+                            "platform": it.get("platform") or "telegram",
+                            "source_url": it.get("source_url") or "",
+                            "tg_msg_id": str(getattr(sent_m, "id", "") or ""),
+                            "delivery_mode": "forward",
+                        }
+                    )
+                    _cleanup_item_local_if_needed(it, allow_persistent_delete=bool(it.get("allow_delete_local", True)))
+                record_ai_tg_sent_items(target_chat_id, rows_to_record)
+                forwarded_cnt += len(chunk)
+                if log_cb:
+                    log_cb(f"[TG 转发] 已转发 {len(chunk)} 张到《{target_title}》", "success")
+            except Exception as fwd_exc:
+                if _is_tg_forward_restricted_error(fwd_exc):
+                    if log_cb:
+                        log_cb(
+                            f"[TG 同步] 源群禁止转发/保存内容，自动改用本地原图上传 {len(chunk)} 张",
+                            "warn",
+                        )
+                    upload_queue.extend(chunk)
+                else:
+                    failed_cnt += len(chunk)
+                    if log_cb:
+                        log_cb(f"[TG 转发失败] 到《{target_title}》失败: {fwd_exc}", "warn")
+
+    # 2) Upload fallback / X images / Manual pushes without source forwarding
+    resolved_uploads: List[Dict[str, Any]] = []
+    for it in upload_queue:
+        if stop_ev is not None and stop_ev.is_set():
+            break
+        lp = it.get("local_path")
+        if lp and Path(lp).is_file():
+            resolved_uploads.append(it)
+            continue
+        loader = it.get("lazy_file_loader")
+        if callable(loader):
+            try:
+                loaded_path = await loader()
+                if loaded_path and Path(loaded_path).is_file():
+                    it["local_path"] = Path(loaded_path)
+                    it["delete_temp_after"] = True
+                    resolved_uploads.append(it)
+                    continue
+            except Exception as load_exc:
+                failed_cnt += 1
+                if log_cb:
+                    log_cb(f"[TG 上传跳过] 无法准备图片 ({it.get('media_key')}): {load_exc}", "warn")
+                continue
+        failed_cnt += 1
+
+    for idx in range(0, len(resolved_uploads), batch_cap):
+        if stop_ev is not None and stop_ev.is_set():
+            break
+        if batch_counter > 0:
+            if not await _sleep_interruptible(2.0, stop_ev):
+                break
+        batch_counter += 1
+        chunk = resolved_uploads[idx : idx + batch_cap]
+        file_paths = [str(Path(it["local_path"])) for it in chunk]
+        caption_str = _build_tg_upload_caption(chunk, include_source=include_source)
+        try:
+            if len(file_paths) == 1:
+                sent_res = await _call_tg_with_floodwait(
+                    lambda: client.send_file(target_entity, file_paths[0], caption=caption_str or None),
+                    log_cb=log_cb,
+                    stop_ev=stop_ev,
+                )
+            else:
+                captions = [caption_str] + [""] * (len(file_paths) - 1) if caption_str else None
+                sent_res = await _call_tg_with_floodwait(
+                    lambda: client.send_file(target_entity, file_paths, caption=captions),
+                    log_cb=log_cb,
+                    stop_ev=stop_ev,
+                )
+            sent_list = sent_res if isinstance(sent_res, list) else ([sent_res] if sent_res else [])
+            rows_to_record = []
+            for i_c, it in enumerate(chunk):
+                sent_m = sent_list[i_c] if i_c < len(sent_list) else None
+                rows_to_record.append(
+                    {
+                        "media_key": it["media_key"],
+                        "preset_id": it.get("preset_id") or "",
+                        "platform": it.get("platform") or "x",
+                        "source_url": it.get("source_url") or "",
+                        "tg_msg_id": str(getattr(sent_m, "id", "") or ""),
+                        "delivery_mode": "upload",
+                    }
+                )
+                _cleanup_item_local_if_needed(it, allow_persistent_delete=bool(it.get("allow_delete_local", True)))
+            record_ai_tg_sent_items(target_chat_id, rows_to_record)
+            uploaded_cnt += len(chunk)
+            if log_cb:
+                mode_lbl = "相册" if len(chunk) > 1 else "图片"
+                log_cb(f"[TG 上传] 已发送 {len(chunk)} 张{mode_lbl}到《{target_title}》", "success")
+        except Exception as up_exc:
+            failed_cnt += len(chunk)
+            for it in chunk:
+                if bool(it.get("delete_temp_after")):
+                    try:
+                        Path(it["local_path"]).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+            if log_cb:
+                log_cb(f"[TG 上传失败] 到《{target_title}》失败: {up_exc}", "warn")
+
+    return {
+        "sent": forwarded_cnt + uploaded_cnt,
+        "forwarded": forwarded_cnt,
+        "uploaded": uploaded_cnt,
+        "skipped_dup": skipped_dup,
+        "failed": failed_cnt,
+        "deleted_local": deleted_local_cnt,
+    }
+
+
+async def push_ai_records_to_tg(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if tg_mgr.stage != "authorized" or not tg_mgr.client:
+        raise HTTPException(status_code=400, detail="请先登录 Telegram 后再推送到群组")
+    client = tg_mgr.client
+    if not client.is_connected():
+        await client.connect()
+
+    raw_ids = payload.get("record_ids") or []
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise HTTPException(status_code=400, detail="请先在 AI 通过库勾选至少一张图片")
+
+    records = get_ai_filter_records_by_ids(raw_ids)
+    if not records:
+        raise HTTPException(status_code=404, detail="未找到选中的 AI 通过记录")
+
+    saved_ai = config.normalize_ai_filter_settings(config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS)
+    eff_opts = {
+        "target_mode": str(payload.get("target_mode") or saved_ai.get("ai_filter_tg_target_mode") or "auto_preset"),
+        "target_chat_id": str(
+            payload.get("target_chat_id")
+            if payload.get("target_chat_id") is not None
+            else (saved_ai.get("ai_filter_tg_target_chat_id") or "")
+        ),
+        "target_title": str(payload.get("target_title") or saved_ai.get("ai_filter_tg_target_title") or ""),
+        "group_template": str(
+            payload.get("group_template")
+            or saved_ai.get("ai_filter_tg_group_template")
+            or config.DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE
+        ),
+        "album_batch": bool(
+            payload.get("album_batch")
+            if "album_batch" in payload
+            else saved_ai.get("ai_filter_tg_album_batch", True)
+        ),
+        "include_source": bool(
+            payload.get("include_source")
+            if "include_source" in payload
+            else saved_ai.get("ai_filter_tg_include_source", True)
+        ),
+        "delete_local": False,  # manual push never deletes local user files
+    }
+
+    from .ai_vision_service import _download_orig_image_bytes_sync, _write_atomic_bytes
+    from .files_service import find_local_thumb_file
+
+    resolved_dir, _ = config.resolve_local_output_dir(payload.get("output_dir") or "./downloads")
+    x_proxy = str(config.user_settings.get("proxy") or "").strip()
+    try:
+        x_proxy = config.normalize_proxy_url(x_proxy) if x_proxy else ""
+    except Exception:
+        x_proxy = ""
+
+    presets_cfg = saved_ai.get("ai_filter_prompt_presets") or []
+    preset_folder_map = {
+        str(p.get("id") or ""): str(p.get("folderName") or p.get("name") or "")
+        for p in presets_cfg
+        if isinstance(p, dict)
+    }
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="gdl-tg-push-"))
+    delivery_groups: Dict[str, Dict[str, Any]] = {}
+    failed_records: List[Dict[str, Any]] = []
+
+    try:
+        for rec in records:
+            pid = str(rec.get("preset_id") or "preset-default")
+            pname = str(rec.get("preset_name") or pid)
+            pk = str(rec.get("x_pair_key") or "").strip()
+            tid = str(rec.get("x_tweet_id") or "").strip()
+            orig_u = str(rec.get("orig_url") or "").strip()
+            media_u = str(rec.get("media_url") or "").strip()
+            author = str(rec.get("author") or "").strip()
+            fname = str(rec.get("filename") or "").strip() or f"ai_{rec.get('id')}.jpg"
+            src_u = str(rec.get("source_url") or "").strip()
+            preset_folder = preset_folder_map.get(pid) or pname
+
+            local_file = find_local_thumb_file(
+                raw_dir=str(resolved_dir),
+                filename=fname,
+                author=author,
+                preset_folder=preset_folder,
+                x_pair_key=pk,
+                x_tweet_id=tid,
+                allow_fuzzy=False,
+            )
+
+            is_tg_rec = pk.startswith("tg:") or orig_u.startswith("tg://")
+            tg_cid = ""
+            tg_mid = 0
+            if is_tg_rec:
+                m_uri = re.match(r"^tg://(-?\d+)/(\d+)$", orig_u)
+                if m_uri:
+                    tg_cid, tg_mid = m_uri.group(1), int(m_uri.group(2))
+                else:
+                    m_pk = re.match(r"^tg:(-?\d+)_(\d+)$", pk)
+                    if m_pk:
+                        tg_cid, tg_mid = m_pk.group(1), int(m_pk.group(2))
+
+            def _make_lazy_loader(
+                rec_id: int,
+                is_tg_flag: bool,
+                cid_val: str,
+                mid_val: int,
+                orig_val: str,
+                media_val: str,
+                fallback_name: str,
+            ):
+                async def _load() -> Optional[Path]:
+                    if is_tg_flag and cid_val and mid_val > 0:
+                        ent = tg_mgr.entity_map.get(cid_val) or await client.get_entity(
+                            int(cid_val) if re.match(r"^-?\d+$", cid_val) else cid_val
+                        )
+                        msgs = await client.get_messages(ent, ids=[mid_val])
+                        m_obj = msgs[0] if isinstance(msgs, list) and msgs else msgs
+                        if not m_obj:
+                            raise RuntimeError(f"原 TG 消息 #{mid_val} 已不存在")
+                        raw_bytes = await client.download_media(m_obj, file=bytes)
+                        if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+                            raise RuntimeError("Telegram 未返回图片数据")
+                        out_p = tmp_dir / f"{rec_id}_{config.sanitize_filename_part(fallback_name)}"
+                        await asyncio.to_thread(_write_atomic_bytes, out_p, bytes(raw_bytes))
+                        return out_p
+
+                    dl_urls = [u for u in (orig_val, media_val) if u and u.startswith(("http://", "https://"))]
+                    if not dl_urls:
+                        raise RuntimeError("本地文件已移除且无可用原图链接")
+                    raw_bytes, real_ext, _ = await asyncio.to_thread(_download_orig_image_bytes_sync, dl_urls, x_proxy)
+                    stem = Path(config.sanitize_filename_part(fallback_name)).stem or f"x_{rec_id}"
+                    out_p = tmp_dir / f"{rec_id}_{stem}.{real_ext}"
+                    await asyncio.to_thread(_write_atomic_bytes, out_p, raw_bytes)
+                    return out_p
+
+                return _load
+
+            media_key = pk or (f"tg:{tg_cid}_{tg_mid}" if (tg_cid and tg_mid) else f"rec:{rec.get('id')}")
+            item_obj: Dict[str, Any] = {
+                "media_key": media_key,
+                "platform": "telegram" if is_tg_rec else "x",
+                "preset_id": pid,
+                "preset_name": pname,
+                "local_path": local_file,
+                "source_url": src_u,
+                "author": author,
+                "source_chat_id": tg_cid if is_tg_rec else "",
+                "tg_msg_id": tg_mid if is_tg_rec else 0,
+                "allow_delete_local": False,
+                "lazy_file_loader": _make_lazy_loader(int(rec["id"]), is_tg_rec, tg_cid, tg_mid, orig_u, media_u, fname),
+            }
+
+            group_bucket_key = "__existing__" if eff_opts["target_mode"] == "existing" else pid
+            bucket = delivery_groups.setdefault(
+                group_bucket_key,
+                {"preset_id": pid, "preset_name": pname, "items": []},
+            )
+            bucket["items"].append(item_obj)
+
+        targets_out: List[Dict[str, Any]] = []
+        total_sent = 0
+        total_skipped = 0
+        total_failed = len(failed_records)
+
+        for bucket in delivery_groups.values():
+            target_info = await ensure_ai_tg_target_entity(
+                client,
+                preset_id=bucket["preset_id"],
+                preset_name=bucket["preset_name"],
+                opts=eff_opts,
+            )
+            res = await deliver_ai_items_to_tg(
+                client,
+                items=bucket["items"],
+                target_info=target_info,
+                opts=eff_opts,
+            )
+            total_sent += int(res.get("sent", 0))
+            total_skipped += int(res.get("skipped_dup", 0))
+            total_failed += int(res.get("failed", 0))
+            targets_out.append(
+                {
+                    "chat_id": target_info["chat_id"],
+                    "title": target_info["title"],
+                    "created": bool(target_info.get("created")),
+                    "preset_id": bucket["preset_id"],
+                    "preset_name": bucket["preset_name"],
+                    **res,
+                }
+            )
+
+        return {
+            "ok": True,
+            "sentCount": total_sent,
+            "skippedDupCount": total_skipped,
+            "failedCount": total_failed,
+            "targets": targets_out,
+            "failed": failed_records,
+        }
+    finally:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+

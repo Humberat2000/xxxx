@@ -299,26 +299,57 @@ def build_cli_args(exe_path: str, payload: Dict[str, Any], settings: Dict[str, s
     return args
 
 
-def probe_http_endpoint_sync(url: str, proxy_url: str = "", timeout_sec: float = 5.5) -> Dict[str, Any]:
+def _curl_probe_http(url: str, proxy_url: str, timeout_sec: float, force_ipv4: bool = False) -> Dict[str, Any]:
+    started = time.time()
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+    if not curl_bin:
+        return {"reachable": False, "status": 0, "latency_ms": 0, "error": "缺少 curl"}
+    cmd = [curl_bin]
+    if force_ipv4:
+        cmd.append("-4")
+    cmd.extend([
+        "-sS",
+        "-o",
+        "NUL" if sys.platform == "win32" else "/dev/null",
+        "-w",
+        "%{http_code}",
+        "-I",
+        "--connect-timeout",
+        str(max(3, min(8, int(timeout_sec)))),
+        "-m",
+        str(max(5, int(round(timeout_sec)))),
+    ])
+    if proxy_url:
+        cmd.extend(["--proxy", proxy_url])
+    else:
+        cmd.extend(["--noproxy", "*"])
+    cmd.extend(["-A", ua, url])
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec + 2,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+        )
+        code = int((proc.stdout or "0").strip() or "0")
+        ms = int((time.time() - started) * 1000)
+        return {
+            "reachable": 200 <= code < 500,
+            "status": code,
+            "latency_ms": ms,
+            "error": proc.stderr.strip() if code == 0 else "",
+        }
+    except Exception as exc:
+        return {"reachable": False, "status": 0, "latency_ms": int((time.time() - started) * 1000), "error": str(exc)}
+
+
+def probe_http_endpoint_sync(url: str, proxy_url: str = "", timeout_sec: float = 8.5) -> Dict[str, Any]:
     started = time.time()
     ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     if proxy_url and proxy_url.lower().startswith("socks"):
-        curl_bin = shutil.which("curl.exe") or shutil.which("curl")
-        if not curl_bin:
-            return {"reachable": False, "status": 0, "latency_ms": 0, "error": "缺少 curl 以测试 SOCKS 代理"}
-        try:
-            proc = subprocess.run(
-                [curl_bin, "-sS", "-o", "NUL" if sys.platform == "win32" else "/dev/null", "-w", "%{http_code}", "-I", "-m", str(int(timeout_sec)), "--proxy", proxy_url, "-A", ua, url],
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec + 2,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
-            )
-            code = int((proc.stdout or "0").strip() or "0")
-            ms = int((time.time() - started) * 1000)
-            return {"reachable": 200 <= code < 500, "status": code, "latency_ms": ms, "error": proc.stderr.strip() if code == 0 else ""}
-        except Exception as exc:
-            return {"reachable": False, "status": 0, "latency_ms": int((time.time() - started) * 1000), "error": str(exc)}
+        return _curl_probe_http(url, proxy_url, timeout_sec, force_ipv4=False)
 
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": ua})
     try:
@@ -333,40 +364,61 @@ def probe_http_endpoint_sync(url: str, proxy_url: str = "", timeout_sec: float =
     except urllib.error.HTTPError as he:
         return {"reachable": 200 <= he.code < 500, "status": he.code, "latency_ms": int((time.time() - started) * 1000), "error": ""}
     except Exception as exc:
-        return {"reachable": False, "status": 0, "latency_ms": int((time.time() - started) * 1000), "error": str(exc)}
+        curl_res = _curl_probe_http(url, proxy_url, timeout_sec, force_ipv4=not bool(proxy_url))
+        if curl_res.get("reachable") or (curl_res.get("status") or 0) > 0:
+            return curl_res
+        err_msg = curl_res.get("error") or str(exc)
+        return {"reachable": False, "status": 0, "latency_ms": int((time.time() - started) * 1000), "error": err_msg}
 
 
 X_PUBLIC_WEB_BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
 
 
-def _http_get_with_headers_sync(url: str, headers: Dict[str, str], proxy_url: str = "", timeout_sec: float = 6.5) -> Tuple[int, str, str]:
+def _curl_get_with_headers_sync(
+    url: str,
+    headers: Dict[str, str],
+    proxy_url: str,
+    timeout_sec: float,
+    force_ipv4: bool = False,
+) -> Tuple[int, str, str]:
+    curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+    if not curl_bin:
+        raise RuntimeError("缺少 curl")
+    cmd = [curl_bin]
+    if force_ipv4:
+        cmd.append("-4")
+    cmd.extend(["-sS", "-i", "--connect-timeout", str(max(3, min(8, int(timeout_sec)))), "-m", str(max(5, int(round(timeout_sec))))])
+    if proxy_url:
+        cmd.extend(["--proxy", proxy_url])
+    else:
+        cmd.extend(["--noproxy", "*"])
+    for k, v in headers.items():
+        cmd.extend(["-H", f"{k}: {v}"])
+    cmd.append(url)
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_sec + 2,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+    )
+    raw = proc.stdout or ""
+    if not raw and proc.stderr:
+        raise RuntimeError(proc.stderr.strip())
+    sep = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
+    head_blk, body = raw.split(sep, 1) if sep in raw else (raw, "")
+    while head_blk.startswith("HTTP/") and " 200 Connection established" in head_blk and sep in body:
+        head_blk, body = body.split(sep, 1)
+    m_status = re.search(r"HTTP/\S+\s+(\d{3})", head_blk)
+    code = int(m_status.group(1)) if m_status else 0
+    return code, head_blk, body
+
+
+def _http_get_with_headers_sync(url: str, headers: Dict[str, str], proxy_url: str = "", timeout_sec: float = 9.5) -> Tuple[int, str, str]:
     if proxy_url and proxy_url.lower().startswith("socks"):
-        curl_bin = shutil.which("curl.exe") or shutil.which("curl")
-        if not curl_bin:
-            raise RuntimeError("缺少 curl 以通过 SOCKS 代理校验")
-        cmd = [curl_bin, "-sS", "-i", "-m", str(int(timeout_sec)), "--proxy", proxy_url]
-        for k, v in headers.items():
-            cmd.extend(["-H", f"{k}: {v}"])
-        cmd.append(url)
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec + 2,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
-        )
-        raw = proc.stdout or ""
-        if not raw and proc.stderr:
-            raise RuntimeError(proc.stderr.strip())
-        sep = "\r\n\r\n" if "\r\n\r\n" in raw else "\n\n"
-        head_blk, body = raw.split(sep, 1) if sep in raw else (raw, "")
-        while head_blk.startswith("HTTP/") and " 200 Connection established" in head_blk and sep in body:
-            head_blk, body = body.split(sep, 1)
-        m_status = re.search(r"HTTP/\S+\s+(\d{3})", head_blk)
-        code = int(m_status.group(1)) if m_status else 0
-        return code, head_blk, body
+        return _curl_get_with_headers_sync(url, headers, proxy_url, timeout_sec, force_ipv4=False)
 
     req = urllib.request.Request(url, method="GET", headers=headers)
     if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
@@ -387,9 +439,11 @@ def _http_get_with_headers_sync(url: str, headers: Dict[str, str], proxy_url: st
         except Exception:
             body = ""
         return int(he.code), hdrs, body
+    except Exception:
+        return _curl_get_with_headers_sync(url, headers, proxy_url, timeout_sec, force_ipv4=not bool(proxy_url))
 
 
-def verify_x_auth_token_sync(auth_token: str, proxy_url: str = "", timeout_sec: float = 6.5) -> Dict[str, Any]:
+def verify_x_auth_token_sync(auth_token: str, proxy_url: str = "", timeout_sec: float = 9.5) -> Dict[str, Any]:
     token_clean = (auth_token or "").strip()
     if not token_clean:
         return {"valid": None, "screen_name": "", "status": "未填写 auth_token"}
@@ -461,11 +515,11 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
     api_probe_proxy = proxy_url if grok_use_proxy else ""
-    coros: List[Any] = [asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 5.5)]
+    coros: List[Any] = [asyncio.to_thread(probe_http_endpoint_sync, "https://x.com", proxy_url, 8.5)]
     if grok_base:
-        coros.append(asyncio.to_thread(probe_http_endpoint_sync, f"{grok_base}/models", api_probe_proxy, 5.5))
+        coros.append(asyncio.to_thread(probe_http_endpoint_sync, f"{grok_base}/models", api_probe_proxy, 8.5))
     if token_val:
-        coros.append(asyncio.to_thread(verify_x_auth_token_sync, token_val, proxy_url, 6.5))
+        coros.append(asyncio.to_thread(verify_x_auth_token_sync, token_val, proxy_url, 9.5))
 
     results = await asyncio.gather(*coros)
     x_probe = results[0]
@@ -486,6 +540,11 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
         token_screen_name = ""
         token_status = "未填写 auth_token"
 
+    api_via_proxy_ok = False
+    if grok_base and not api_probe["reachable"] and not api_probe_proxy and proxy_url:
+        proxy_api_probe = await asyncio.to_thread(probe_http_endpoint_sync, f"{grok_base}/models", proxy_url, 8.5)
+        api_via_proxy_ok = bool(proxy_api_probe.get("reachable"))
+
     ok = bool(x_probe["reachable"] and (not grok_base or api_probe["reachable"]))
     api_mode_label = "代理" if api_probe_proxy else "直连"
     api_summary = (
@@ -494,7 +553,11 @@ async def test_proxy_connectivity(body: Dict[str, Any]) -> Dict[str, Any]:
         else (
             f"翻译 API ({api_mode_label}) 可达 ({api_probe['latency_ms']}ms)"
             if api_probe["reachable"]
-            else f"翻译 API ({api_mode_label}) 不可达 ({api_probe['error'] or '超时'})"
+            else (
+                f"翻译 API (直连) 不可达，但通过代理 {proxy_url} 可达（建议勾选「AI 请求走代理」）"
+                if api_via_proxy_ok
+                else f"翻译 API ({api_mode_label}) 不可达 ({api_probe['error'] or '超时'})"
+            )
         )
     )
     parts = [

@@ -1223,6 +1223,9 @@ export function buildNextCompatiblePayload(
 }
 
 export type AiFilterErrorPolicy = 'skip' | 'download';
+export type AiFilterTgTargetMode = 'auto_preset' | 'existing';
+
+export const DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE = 'AI精选 · {preset}';
 
 export const LEGACY_ARCHIVE_PRESET_ID = 'preset-legacy-archive';
 export const LEGACY_ARCHIVE_PRESET_NAME = '历史默认预设';
@@ -1249,6 +1252,14 @@ export interface AiFilterSettings {
   ai_filter_skip_rejected_preset_ids: string[];
   ai_filter_skip_passed_preset_ids: string[];
   ai_filter_max_images: number;
+  ai_filter_tg_push_enabled: boolean;
+  ai_filter_tg_target_mode: AiFilterTgTargetMode;
+  ai_filter_tg_target_chat_id: string;
+  ai_filter_tg_target_title: string;
+  ai_filter_tg_group_template: string;
+  ai_filter_tg_album_batch: boolean;
+  ai_filter_tg_include_source: boolean;
+  ai_filter_tg_delete_local: boolean;
 }
 
 const WINDOWS_RESERVED_FOLDER_NAMES = new Set([
@@ -1440,7 +1451,51 @@ export const DEFAULT_AI_FILTER_SETTINGS: AiFilterSettings = {
   ai_filter_skip_rejected_preset_ids: [DEFAULT_AI_FILTER_PRESET_ID],
   ai_filter_skip_passed_preset_ids: [DEFAULT_AI_FILTER_PRESET_ID],
   ai_filter_max_images: DEFAULT_AI_FILTER_MAX_IMAGES,
+  ai_filter_tg_push_enabled: false,
+  ai_filter_tg_target_mode: 'auto_preset',
+  ai_filter_tg_target_chat_id: '',
+  ai_filter_tg_target_title: '',
+  ai_filter_tg_group_template: DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
+  ai_filter_tg_album_batch: true,
+  ai_filter_tg_include_source: true,
+  ai_filter_tg_delete_local: false,
 };
+
+export function normalizeAiTgTargetChatId(raw: unknown): string {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return '';
+  if (clean.toLowerCase() === 'me') return 'me';
+  const m = clean.match(/^-?\d{1,32}$/);
+  return m ? m[0] : '';
+}
+
+export function normalizeAiTgGroupTemplate(raw: unknown): string {
+  const clean = String(raw ?? '')
+    .replace(/[\r\n\t\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return clean || DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE;
+}
+
+export function renderAiTgGroupTitle(
+  template: string | undefined | null,
+  presetName?: string | null,
+  fallbackTag?: string | null,
+): string {
+  const cleanPreset = String(presetName ?? '').replace(/[\r\n\x00-\x1f]/g, ' ').trim() || '默认预设';
+  const cleanTag = String(fallbackTag ?? '').replace(/[\r\n\x00-\x1f]/g, ' ').trim() || cleanPreset;
+  const tpl = normalizeAiTgGroupTemplate(template);
+  let rendered = tpl
+    .replace(/\{(?:preset|预设名)\}/gi, cleanPreset)
+    .replace(/\{(?:tag|标签)\}/gi, cleanTag)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!rendered) {
+    rendered = `AI精选 · ${cleanPreset}`;
+  }
+  return rendered.slice(0, 128).trim() || `AI精选 · ${cleanPreset}`.slice(0, 128);
+}
 
 export function normalizeAiFilterBatchSize(raw: unknown): number {
   const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
@@ -1646,6 +1701,29 @@ export function normalizeAiFilterSettings(
     skipPassedPresetIds = [activePresetId];
   }
 
+  const rawTgMode = String(
+    'ai_filter_tg_target_mode' in src ? src.ai_filter_tg_target_mode : fallback.ai_filter_tg_target_mode,
+  )
+    .trim()
+    .toLowerCase();
+  const tgTargetMode: AiFilterTgTargetMode = rawTgMode === 'existing' ? 'existing' : 'auto_preset';
+  const tgTargetChatId =
+    'ai_filter_tg_target_chat_id' in src
+      ? normalizeAiTgTargetChatId(src.ai_filter_tg_target_chat_id)
+      : normalizeAiTgTargetChatId(fallback.ai_filter_tg_target_chat_id);
+  const tgTargetTitle = String(
+    'ai_filter_tg_target_title' in src
+      ? src.ai_filter_tg_target_title ?? ''
+      : fallback.ai_filter_tg_target_title ?? '',
+  )
+    .replace(/[\r\n\x00-\x1f]/g, ' ')
+    .trim()
+    .slice(0, 128);
+  const tgGroupTemplate =
+    'ai_filter_tg_group_template' in src
+      ? normalizeAiTgGroupTemplate(src.ai_filter_tg_group_template)
+      : normalizeAiTgGroupTemplate(fallback.ai_filter_tg_group_template);
+
   return {
     ai_filter_enabled:
       'ai_filter_enabled' in src ? Boolean(src.ai_filter_enabled) : fallback.ai_filter_enabled,
@@ -1665,6 +1743,26 @@ export function normalizeAiFilterSettings(
       'ai_filter_max_images' in src
         ? normalizeAiFilterMaxImages(src.ai_filter_max_images)
         : normalizeAiFilterMaxImages(fallback.ai_filter_max_images),
+    ai_filter_tg_push_enabled:
+      'ai_filter_tg_push_enabled' in src
+        ? Boolean(src.ai_filter_tg_push_enabled)
+        : Boolean(fallback.ai_filter_tg_push_enabled),
+    ai_filter_tg_target_mode: tgTargetMode,
+    ai_filter_tg_target_chat_id: tgTargetChatId,
+    ai_filter_tg_target_title: tgTargetTitle,
+    ai_filter_tg_group_template: tgGroupTemplate,
+    ai_filter_tg_album_batch:
+      'ai_filter_tg_album_batch' in src
+        ? Boolean(src.ai_filter_tg_album_batch)
+        : Boolean(fallback.ai_filter_tg_album_batch ?? true),
+    ai_filter_tg_include_source:
+      'ai_filter_tg_include_source' in src
+        ? Boolean(src.ai_filter_tg_include_source)
+        : Boolean(fallback.ai_filter_tg_include_source ?? true),
+    ai_filter_tg_delete_local:
+      'ai_filter_tg_delete_local' in src
+        ? Boolean(src.ai_filter_tg_delete_local)
+        : Boolean(fallback.ai_filter_tg_delete_local),
   };
 }
 

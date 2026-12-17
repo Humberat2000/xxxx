@@ -40,6 +40,7 @@ import {
   buildNextCompatiblePayload,
   DEFAULT_AI_FILTER_PROMPT,
   DEFAULT_AI_FILTER_SETTINGS,
+  DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
   DEFAULT_AI_MODEL_PARAMS,
   DEFAULT_AI_MODELS,
   getModelParamProfile,
@@ -48,12 +49,15 @@ import {
   LEGACY_ARCHIVE_PRESET_NAME,
   normalizeAiFilterSettings,
   normalizeAiModelParams,
+  normalizeAiTgGroupTemplate,
+  normalizeAiTgTargetChatId,
   normalizeAiVisionReasoningEffort,
   normalizeGrokTemperature,
   normalizePresetIdList,
   sanitizePresetFolderName,
   type AiFilterErrorPolicy,
   type AiFilterSettings,
+  type AiFilterTgTargetMode,
   type AiModelParams,
   type AiReasoningEffort,
   type AiResponseFormatMode,
@@ -61,6 +65,8 @@ import {
 import {
   configureTgAiVisionProvider,
   configureTgProxyProvider,
+  deliverExternalItemsToTg,
+  describeAiTgTargetPreview,
   downloadTgMessageOrigBytes,
   fetchTgMessageThumbBytes,
   getTgDialogsCached,
@@ -70,6 +76,7 @@ import {
   listDownloadedFiles,
   listDownloadedFilesDetailed,
   logoutTg,
+  pushAiRecordsToTg,
   refreshTgDialogs,
   resolveConfinedFilePath,
   resolveConfinedOutputDir,
@@ -77,6 +84,8 @@ import {
   sendTgLoginCode,
   startTelegramTask,
   type TgAiVisionResolvedContext,
+  type TgDeliveryItem,
+  type TgPushOpts,
   type TgRunPayload,
   verifyTgLoginCode,
   verifyTgPassword,
@@ -229,6 +238,14 @@ interface RunTaskPayload {
   ai_vision_model?: string;
   ai_vision_reasoning_effort?: AiReasoningEffort;
   ai_vision_model_params?: AiModelParams;
+  ai_filter_tg_push_enabled?: boolean;
+  ai_filter_tg_target_mode?: AiFilterTgTargetMode;
+  ai_filter_tg_target_chat_id?: string;
+  ai_filter_tg_target_title?: string;
+  ai_filter_tg_group_template?: string;
+  ai_filter_tg_album_batch?: boolean;
+  ai_filter_tg_include_source?: boolean;
+  ai_filter_tg_delete_local?: boolean;
 }
 
 const SETTINGS_FILE = path.resolve(__dirname, 'user_settings.json');
@@ -240,9 +257,23 @@ function maskSecretKey(rawKey: string): string {
   return `${val.slice(0, 4)}${'•'.repeat(Math.min(12, Math.max(4, val.length - 8)))}${val.slice(-4)}`;
 }
 
-function isPrivateOrLoopbackIp(rawIp: string): boolean {
+function isFakeIpAddress(rawIp: string): boolean {
+  const ip = String(rawIp || '').split('%')[0].trim().toLowerCase();
+  if (!ip) return false;
+  const v4Mapped = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+  const parts = v4Mapped.split('.').map((n) => Number(n));
+  if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    return parts[0] === 198 && (parts[1] === 18 || parts[1] === 19);
+  }
+  return !IS_CLOUD_SANDBOX && /^fc00:/i.test(ip);
+}
+
+function isPrivateOrLoopbackIp(rawIp: string, allowFakeIp = false): boolean {
   const ip = String(rawIp || '').split('%')[0].trim().toLowerCase();
   if (!ip) return true;
+  if (allowFakeIp && isFakeIpAddress(ip)) {
+    return false;
+  }
   if (ip === '::1' || ip === '::' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) {
     return true;
   }
@@ -255,6 +286,7 @@ function isPrivateOrLoopbackIp(rawIp: string): boolean {
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
+    if (!allowFakeIp && a === 198 && (b === 18 || b === 19)) return true;
   }
   return false;
 }
@@ -265,7 +297,7 @@ async function assertSafeGrokApiBase(rawBase: string): Promise<string> {
   const parsed = new URL(val);
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
   if (net.isIP(host)) {
-    if (isPrivateOrLoopbackIp(host)) {
+    if (isPrivateOrLoopbackIp(host, false)) {
       throw new Error('API 地址不支持内网、本机回环或元数据地址');
     }
     return val;
@@ -273,7 +305,7 @@ async function assertSafeGrokApiBase(rawBase: string): Promise<string> {
   try {
     const records = await dns.lookup(host, { all: true });
     for (const rec of records) {
-      if (isPrivateOrLoopbackIp(rec.address)) {
+      if (isPrivateOrLoopbackIp(rec.address, true)) {
         throw new Error('API 地址解析到内网或保留地址，已拦截');
       }
     }
@@ -1014,6 +1046,31 @@ function normalizeProxyUrl(proxy: string): string {
     throw new Error('代理仅支持 http / https / socks4 / socks5 协议');
   }
   return normalized;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '0.0.0.0';
+}
+
+function isLoopbackProxyUrl(proxyUrl: string): boolean {
+  const raw = String(proxyUrl || '').trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw.includes('://') ? raw : `http://${raw}`);
+    return isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function getEffectiveRuntimeProxy(rawProxy = userSettings.proxy): string {
+  const clean = String(rawProxy || '').trim();
+  if (!clean) return '';
+  if (IS_CLOUD_SANDBOX && isLoopbackProxyUrl(clean)) {
+    return '';
+  }
+  return clean;
 }
 
 interface SystemProxyProbeResult {
@@ -1845,6 +1902,18 @@ function buildSimulatedSteps(
       return steps;
     }
 
+    const tgPushOpts: TgPushOpts = {
+      enabled: Boolean(aiCfg.ai_filter_tg_push_enabled),
+      targetMode: aiCfg.ai_filter_tg_target_mode === 'existing' ? 'existing' : 'auto_preset',
+      targetChatId: normalizeAiTgTargetChatId(aiCfg.ai_filter_tg_target_chat_id),
+      targetTitle: String(aiCfg.ai_filter_tg_target_title || '').trim(),
+      groupTemplate: normalizeAiTgGroupTemplate(aiCfg.ai_filter_tg_group_template || DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE),
+      albumBatch: aiCfg.ai_filter_tg_album_batch !== false,
+      includeSource: aiCfg.ai_filter_tg_include_source !== false,
+      deleteLocal: Boolean(aiCfg.ai_filter_tg_delete_local),
+      tagHint: String(payload.keyword || payload.links_keyword || '').trim().slice(0, 32),
+    };
+
     if (simulate) {
       steps.push({
         delayMs: 700,
@@ -1874,8 +1943,18 @@ function buildSimulatedSteps(
           });
         },
       });
+      if (tgPushOpts.enabled) {
+        const previewLabel = describeAiTgTargetPreview(activePresetId, activePresetName, tgPushOpts);
+        steps.push({
+          delayMs: 820,
+          text: `[试跑预览] ${previewLabel}（将自动上传本地原图；预计同步通过图片）`,
+          level: 'simulate',
+        });
+      }
       return steps;
     }
+
+    const passedForTg: TgDeliveryItem[] = [];
 
     const activeCandidates: typeof samplePool = [];
     let plannedDownloads = 0;
@@ -1969,6 +2048,18 @@ function buildSimulatedSteps(
               kind: 'image',
               size: SAMPLE_SIM_PNG_BYTES.length,
             });
+            if (tgPushOpts.enabled) {
+              passedForTg.push({
+                mediaKey: `x:${s.id}`,
+                platform: 'x',
+                presetId: activePresetId,
+                presetName: activePresetName,
+                localPath: targetFile,
+                sourceUrl,
+                author: authorHandle,
+                allowDeleteLocal: true,
+              });
+            }
           } else {
             upsertAiFilterRecord({
               preset_id: activePresetId,
@@ -2006,6 +2097,21 @@ function buildSimulatedSteps(
             errors: 0,
             recent_items: snapRecent,
           });
+          if (i === activeCandidates.length - 1 && tgPushOpts.enabled && passedForTg.length > 0) {
+            void deliverExternalItemsToTg({
+              presetId: activePresetId,
+              presetName: activePresetName,
+              pushOpts: tgPushOpts,
+              items: [...passedForTg],
+              logCb: (m, lvl = 'info') => mgr.appendLog(m, lvl),
+              onDeletedLocal: () => invalidateLocalThumbIndexCache(),
+            }).catch((tgErr) => {
+              mgr.appendLog(
+                `[TG 同步异常] 已停止本轮推送（本地已保留文件）: ${tgErr instanceof Error ? tgErr.message : String(tgErr)}`,
+                'warn',
+              );
+            });
+          }
         },
       });
     });
@@ -2484,6 +2590,8 @@ async function createServer() {
     try {
       const rawProxy = req.body?.proxy !== undefined ? String(req.body.proxy) : userSettings.proxy;
       const proxyUrl = normalizeProxyUrl(rawProxy);
+      const sandboxBypassedLoopback = Boolean(proxyUrl && IS_CLOUD_SANDBOX && isLoopbackProxyUrl(proxyUrl));
+      const effectiveTestProxy = sandboxBypassedLoopback ? '' : proxyUrl;
       const tokenVal = String(req.body?.auth_token !== undefined ? req.body.auth_token : userSettings.auth_token).trim();
       const grokCfg = getEffectiveGrokConfig();
       const fallbackBase =
@@ -2494,18 +2602,21 @@ async function createServer() {
       const grokUseProxy =
         req.body?.grok_use_proxy !== undefined ? Boolean(req.body.grok_use_proxy) : grokCfg.useProxy;
 
-      const apiProbeProxy = grokUseProxy ? proxyUrl : '';
-      const xProbePromise = probeEndpointStatus('https://x.com', proxyUrl, 5500);
+      const apiProbeProxy = grokUseProxy ? effectiveTestProxy : '';
+      const xProbePromise = probeEndpointStatus('https://x.com', effectiveTestProxy, 5500);
       const apiProbePromise = grokBase
         ? probeEndpointStatus(`${grokBase}/models`, apiProbeProxy, 5500)
         : Promise.resolve({ reachable: false, status: 0, latencyMs: 0, error: '未配置 API 地址' });
-      const tokenCheckPromise = verifyXAuthToken(tokenVal, proxyUrl, 6500);
+      const tokenCheckPromise = verifyXAuthToken(tokenVal, effectiveTestProxy, 6500);
       const [xProbe, apiProbe, tokenCheck] = await Promise.all([xProbePromise, apiProbePromise, tokenCheckPromise]);
 
       const tokenStatus = tokenCheck.statusText;
       const ok = xProbe.reachable && (!grokBase || apiProbe.reachable);
       const apiModeLabel = apiProbeProxy ? '代理' : '直连';
       const parts: string[] = [];
+      if (sandboxBypassedLoopback) {
+        parts.push(`云端预览已自动跳过本地回环代理 (${proxyUrl})`);
+      }
       parts.push(
         xProbe.reachable
           ? `X 连通正常 (${xProbe.latencyMs}ms)`
@@ -3229,6 +3340,7 @@ async function createServer() {
       return false;
     }
     if (!host || !port) return false;
+    if (IS_CLOUD_SANDBOX && isLoopbackHost(host)) return false;
     return new Promise<boolean>((resolve) => {
       const socket = net.connect({ host, port });
       let settled = false;
@@ -3671,7 +3783,7 @@ async function createServer() {
     }
 
     autoSyncSystemProxy();
-    const proxyUrl = userSettings.proxy.trim();
+    const proxyUrl = getEffectiveRuntimeProxy();
 
     const primarySourceLang = parsedTerms[0].source_lang;
     const rawTargets = Array.isArray(req.body?.targets) ? req.body.targets : [];
@@ -4094,7 +4206,7 @@ async function createServer() {
         : [...TRANSLATE_LANG_ORDER];
     const warnings: string[] = [];
     try {
-      const translatedMap = await translateBatchWithGrok(rawWord, srcLang, queryLangs, userSettings.proxy);
+      const translatedMap = await translateBatchWithGrok(rawWord, srcLang, queryLangs, getEffectiveRuntimeProxy());
       for (const tl of queryLangs) {
         const vals = translatedMap[tl] || [];
         if (tl === srcLang) {
@@ -4806,6 +4918,73 @@ async function createServer() {
       const msg = err instanceof Error ? err.message : String(err);
       const code = msg.includes('已有任务正在运行') ? 409 : 400;
       res.status(code).json({ detail: msg });
+    }
+  });
+
+  app.post('/api/tg/push-ai-items', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const aiCfg = normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS);
+      const presetFolderMap = new Map<string, string>();
+      for (const p of aiCfg.ai_filter_prompt_presets) {
+        presetFolderMap.set(p.id, p.folderName || p.name || p.id);
+      }
+      const allowedHostRe = /(?:^|\.)(?:twimg\.com|x\.com|twitter\.com)$/i;
+      const result = await pushAiRecordsToTg(
+        {
+          record_ids: Array.isArray(body.record_ids) ? body.record_ids : [],
+          target_mode: typeof body.target_mode === 'string' ? body.target_mode : undefined,
+          target_chat_id: typeof body.target_chat_id === 'string' ? body.target_chat_id : undefined,
+          target_title: typeof body.target_title === 'string' ? body.target_title : undefined,
+          group_template: typeof body.group_template === 'string' ? body.group_template : undefined,
+          album_batch: typeof body.album_batch === 'boolean' ? body.album_batch : undefined,
+          include_source: typeof body.include_source === 'boolean' ? body.include_source : undefined,
+          output_dir: typeof body.output_dir === 'string' ? body.output_dir : undefined,
+        },
+        {
+          presetFolderMap,
+          defaultOpts: {
+            enabled: Boolean(aiCfg.ai_filter_tg_push_enabled),
+            targetMode: aiCfg.ai_filter_tg_target_mode === 'existing' ? 'existing' : 'auto_preset',
+            targetChatId: normalizeAiTgTargetChatId(aiCfg.ai_filter_tg_target_chat_id),
+            targetTitle: String(aiCfg.ai_filter_tg_target_title || '').trim(),
+            groupTemplate: normalizeAiTgGroupTemplate(aiCfg.ai_filter_tg_group_template || DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE),
+            albumBatch: aiCfg.ai_filter_tg_album_batch !== false,
+            includeSource: aiCfg.ai_filter_tg_include_source !== false,
+            deleteLocal: false,
+          },
+          findLocalFile: (opts) =>
+            findLocalThumbFile({
+              dir: opts.dir,
+              filename: opts.filename,
+              author: opts.author,
+              presetFolder: opts.presetFolder,
+              xPairKey: opts.xPairKey,
+              xTweetId: opts.xTweetId,
+              allowFuzzy: false,
+            }),
+          downloadRemoteUrl: async (urls) => {
+            let lastErr = new Error('高清原图下载失败');
+            for (const u of urls) {
+              try {
+                const parsed = new URL(u);
+                if (!['http:', 'https:'].includes(parsed.protocol) || !allowedHostRe.test(parsed.hostname)) {
+                  continue;
+                }
+                const { buf, mime } = await fetchThumbViaProxyOrDirect(u);
+                const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : 'jpg';
+                return { bytes: buf, ext };
+              } catch (err) {
+                lastErr = err instanceof Error ? err : new Error(String(err));
+              }
+            }
+            throw lastErr;
+          },
+        },
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -5880,7 +6059,7 @@ async function createServer() {
     const run = (async (): Promise<{ buf: Buffer; mime: string }> => {
       await acquireRemoteThumbSlot();
       try {
-        const proxyUrl = String(userSettings.proxy || '').trim();
+        const proxyUrl = getEffectiveRuntimeProxy();
         const authToken = String(userSettings.auth_token || '').trim();
         const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
         const routes = proxyUrl && (await isProxyTcpReachable(proxyUrl, 1000)) ? [proxyUrl, ''] : [''];
@@ -5944,7 +6123,7 @@ async function createServer() {
     }
 
     const endpoint = `https://cdn.syndication.twimg.com/tweet-result?id=${cleanTid}&token=x`;
-    const proxyUrl = String(userSettings.proxy || '').trim();
+    const proxyUrl = getEffectiveRuntimeProxy();
     const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
     const routes = proxyUrl && (await isProxyTcpReachable(proxyUrl, 1000)) ? [proxyUrl, ''] : [''];
 
@@ -6135,6 +6314,19 @@ async function createServer() {
       apiBase: effCfg.apiBase,
       apiKey: effCfg.apiKey,
       unboundMultiKey: effCfg.unboundMultiKey,
+      tgPushOpts: {
+        enabled: Boolean(presetCtx.aiCfg.ai_filter_tg_push_enabled),
+        targetMode: presetCtx.aiCfg.ai_filter_tg_target_mode === 'existing' ? 'existing' : 'auto_preset',
+        targetChatId: normalizeAiTgTargetChatId(presetCtx.aiCfg.ai_filter_tg_target_chat_id),
+        targetTitle: String(presetCtx.aiCfg.ai_filter_tg_target_title || '').trim(),
+        groupTemplate: normalizeAiTgGroupTemplate(
+          presetCtx.aiCfg.ai_filter_tg_group_template || DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
+        ),
+        albumBatch: presetCtx.aiCfg.ai_filter_tg_album_batch !== false,
+        includeSource: presetCtx.aiCfg.ai_filter_tg_include_source !== false,
+        deleteLocal: Boolean(presetCtx.aiCfg.ai_filter_tg_delete_local),
+        tagHint: String(payload.tags_input ?? payload.tags ?? '').trim().slice(0, 32),
+      },
     };
   };
 
@@ -6229,7 +6421,7 @@ async function createServer() {
     const apiBase = await assertSafeGrokApiBase(cfg.apiBase);
     const endpoint = `${apiBase}/chat/completions`;
     const headers = { Authorization: `Bearer ${cfg.apiKey}` };
-    const proxyUrl = String(userSettings.proxy || '').trim();
+    const proxyUrl = getEffectiveRuntimeProxy();
     const routes = cfg.useProxy ? (proxyUrl ? [proxyUrl, ''] : ['']) : (proxyUrl ? ['', proxyUrl] : ['']);
 
     const callWithFallback = async (routeProxy: string): Promise<{ status: number; text: string }> => {
@@ -6541,7 +6733,7 @@ async function createServer() {
     });
   }
 
-  configureTgProxyProvider(() => userSettings.proxy);
+  configureTgProxyProvider(() => getEffectiveRuntimeProxy());
   configureTgAiVisionProvider({
     resolveAiContext: resolveTgPayloadAiContext,
     analyzeVisionImage: analyzeTgImageWithAi,

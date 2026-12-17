@@ -258,6 +258,14 @@ const INITIAL_SAVE_OPTS: SaveOptionsState = {
   aiFilterSkipRejectedPresetIds: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_rejected_preset_ids || ['preset-default'],
   aiFilterSkipPassedPresetIds: DEFAULT_AI_FILTER_SETTINGS.ai_filter_skip_passed_preset_ids || ['preset-default'],
   aiFilterMaxImages: DEFAULT_AI_FILTER_SETTINGS.ai_filter_max_images,
+  aiFilterTgPushEnabled: Boolean(DEFAULT_AI_FILTER_SETTINGS.ai_filter_tg_push_enabled),
+  aiFilterTgTargetMode: DEFAULT_AI_FILTER_SETTINGS.ai_filter_tg_target_mode || 'auto_preset',
+  aiFilterTgTargetChatId: DEFAULT_AI_FILTER_SETTINGS.ai_filter_tg_target_chat_id || 'me',
+  aiFilterTgTargetTitle: DEFAULT_AI_FILTER_SETTINGS.ai_filter_tg_target_title || '',
+  aiFilterTgGroupTemplate: DEFAULT_AI_FILTER_SETTINGS.ai_filter_tg_group_template || '{preset}',
+  aiFilterTgAlbumBatch: Boolean(DEFAULT_AI_FILTER_SETTINGS.ai_filter_tg_album_batch ?? true),
+  aiFilterTgIncludeSource: Boolean(DEFAULT_AI_FILTER_SETTINGS.ai_filter_tg_include_source ?? true),
+  aiFilterTgDeleteLocal: Boolean(DEFAULT_AI_FILTER_SETTINGS.ai_filter_tg_delete_local),
 };
 
 const INITIAL_TASK_STATUS: TaskStatusResponse = {
@@ -465,6 +473,14 @@ export function App() {
         ai_filter_skip_rejected_preset_ids: saved.aiFilterSkipRejectedPresetIds,
         ai_filter_skip_passed_preset_ids: saved.aiFilterSkipPassedPresetIds,
         ai_filter_max_images: saved.aiFilterMaxImages,
+        ai_filter_tg_push_enabled: saved.aiFilterTgPushEnabled,
+        ai_filter_tg_target_mode: saved.aiFilterTgTargetMode,
+        ai_filter_tg_target_chat_id: saved.aiFilterTgTargetChatId,
+        ai_filter_tg_target_title: saved.aiFilterTgTargetTitle,
+        ai_filter_tg_group_template: saved.aiFilterTgGroupTemplate,
+        ai_filter_tg_album_batch: saved.aiFilterTgAlbumBatch,
+        ai_filter_tg_include_source: saved.aiFilterTgIncludeSource,
+        ai_filter_tg_delete_local: saved.aiFilterTgDeleteLocal,
       },
       DEFAULT_AI_FILTER_SETTINGS,
     );
@@ -489,6 +505,14 @@ export function App() {
       aiFilterSkipRejectedPresetIds: aiSaved.ai_filter_skip_rejected_preset_ids || [],
       aiFilterSkipPassedPresetIds: aiSaved.ai_filter_skip_passed_preset_ids || [],
       aiFilterMaxImages: aiSaved.ai_filter_max_images,
+      aiFilterTgPushEnabled: Boolean(aiSaved.ai_filter_tg_push_enabled),
+      aiFilterTgTargetMode: aiSaved.ai_filter_tg_target_mode || 'auto_preset',
+      aiFilterTgTargetChatId: aiSaved.ai_filter_tg_target_chat_id || 'me',
+      aiFilterTgTargetTitle: aiSaved.ai_filter_tg_target_title || '',
+      aiFilterTgGroupTemplate: aiSaved.ai_filter_tg_group_template || '{preset}',
+      aiFilterTgAlbumBatch: Boolean(aiSaved.ai_filter_tg_album_batch ?? true),
+      aiFilterTgIncludeSource: Boolean(aiSaved.ai_filter_tg_include_source ?? true),
+      aiFilterTgDeleteLocal: Boolean(aiSaved.ai_filter_tg_delete_local),
     };
   });
   const [recentSearches, setRecentSearches] = useState<RecentSearchEntry[]>(() =>
@@ -662,6 +686,14 @@ export function App() {
           aiFilterSkipRejectedPresetIds: saveOpts.aiFilterSkipRejectedPresetIds,
           aiFilterSkipPassedPresetIds: saveOpts.aiFilterSkipPassedPresetIds,
           aiFilterMaxImages: saveOpts.aiFilterMaxImages,
+          aiFilterTgPushEnabled: saveOpts.aiFilterTgPushEnabled,
+          aiFilterTgTargetMode: saveOpts.aiFilterTgTargetMode,
+          aiFilterTgTargetChatId: saveOpts.aiFilterTgTargetChatId,
+          aiFilterTgTargetTitle: saveOpts.aiFilterTgTargetTitle,
+          aiFilterTgGroupTemplate: saveOpts.aiFilterTgGroupTemplate,
+          aiFilterTgAlbumBatch: saveOpts.aiFilterTgAlbumBatch,
+          aiFilterTgIncludeSource: saveOpts.aiFilterTgIncludeSource,
+          aiFilterTgDeleteLocal: saveOpts.aiFilterTgDeleteLocal,
         }),
       );
     } catch {
@@ -684,6 +716,14 @@ export function App() {
     saveOpts.aiFilterSkipRejectedPresetIds,
     saveOpts.aiFilterSkipPassedPresetIds,
     saveOpts.aiFilterMaxImages,
+    saveOpts.aiFilterTgPushEnabled,
+    saveOpts.aiFilterTgTargetMode,
+    saveOpts.aiFilterTgTargetChatId,
+    saveOpts.aiFilterTgTargetTitle,
+    saveOpts.aiFilterTgGroupTemplate,
+    saveOpts.aiFilterTgAlbumBatch,
+    saveOpts.aiFilterTgIncludeSource,
+    saveOpts.aiFilterTgDeleteLocal,
     searchForm.autoSyncSearch,
   ]);
 
@@ -796,7 +836,15 @@ export function App() {
             prev.aiFilterSkipPassed === syncedAi.ai_filter_skip_passed &&
             sameIds(prev.aiFilterSkipRejectedPresetIds, syncedAi.ai_filter_skip_rejected_preset_ids) &&
             sameIds(prev.aiFilterSkipPassedPresetIds, syncedAi.ai_filter_skip_passed_preset_ids) &&
-            prev.aiFilterMaxImages === syncedAi.ai_filter_max_images
+            prev.aiFilterMaxImages === syncedAi.ai_filter_max_images &&
+            prev.aiFilterTgPushEnabled === Boolean(syncedAi.ai_filter_tg_push_enabled) &&
+            prev.aiFilterTgTargetMode === (syncedAi.ai_filter_tg_target_mode || 'auto_preset') &&
+            prev.aiFilterTgTargetChatId === (syncedAi.ai_filter_tg_target_chat_id || 'me') &&
+            prev.aiFilterTgTargetTitle === (syncedAi.ai_filter_tg_target_title || '') &&
+            prev.aiFilterTgGroupTemplate === (syncedAi.ai_filter_tg_group_template || '{preset}') &&
+            prev.aiFilterTgAlbumBatch === Boolean(syncedAi.ai_filter_tg_album_batch ?? true) &&
+            prev.aiFilterTgIncludeSource === Boolean(syncedAi.ai_filter_tg_include_source ?? true) &&
+            prev.aiFilterTgDeleteLocal === Boolean(syncedAi.ai_filter_tg_delete_local)
           ) {
             return prev;
           }
@@ -813,6 +861,14 @@ export function App() {
             aiFilterSkipRejectedPresetIds: syncedAi.ai_filter_skip_rejected_preset_ids || [],
             aiFilterSkipPassedPresetIds: syncedAi.ai_filter_skip_passed_preset_ids || [],
             aiFilterMaxImages: syncedAi.ai_filter_max_images,
+            aiFilterTgPushEnabled: Boolean(syncedAi.ai_filter_tg_push_enabled),
+            aiFilterTgTargetMode: syncedAi.ai_filter_tg_target_mode || 'auto_preset',
+            aiFilterTgTargetChatId: syncedAi.ai_filter_tg_target_chat_id || 'me',
+            aiFilterTgTargetTitle: syncedAi.ai_filter_tg_target_title || '',
+            aiFilterTgGroupTemplate: syncedAi.ai_filter_tg_group_template || '{preset}',
+            aiFilterTgAlbumBatch: Boolean(syncedAi.ai_filter_tg_album_batch ?? true),
+            aiFilterTgIncludeSource: Boolean(syncedAi.ai_filter_tg_include_source ?? true),
+            aiFilterTgDeleteLocal: Boolean(syncedAi.ai_filter_tg_delete_local),
           };
         });
       }
@@ -862,7 +918,15 @@ export function App() {
         'aiFilterSkipPassed' in patch ||
         'aiFilterSkipRejectedPresetIds' in patch ||
         'aiFilterSkipPassedPresetIds' in patch ||
-        'aiFilterMaxImages' in patch;
+        'aiFilterMaxImages' in patch ||
+        'aiFilterTgPushEnabled' in patch ||
+        'aiFilterTgTargetMode' in patch ||
+        'aiFilterTgTargetChatId' in patch ||
+        'aiFilterTgTargetTitle' in patch ||
+        'aiFilterTgGroupTemplate' in patch ||
+        'aiFilterTgAlbumBatch' in patch ||
+        'aiFilterTgIncludeSource' in patch ||
+        'aiFilterTgDeleteLocal' in patch;
 
       setSaveOpts((prev) => {
         const next = { ...prev, ...patch };
@@ -881,6 +945,14 @@ export function App() {
               ai_filter_skip_rejected_preset_ids: next.aiFilterSkipRejectedPresetIds,
               ai_filter_skip_passed_preset_ids: next.aiFilterSkipPassedPresetIds,
               ai_filter_max_images: next.aiFilterMaxImages,
+              ai_filter_tg_push_enabled: next.aiFilterTgPushEnabled,
+              ai_filter_tg_target_mode: next.aiFilterTgTargetMode,
+              ai_filter_tg_target_chat_id: next.aiFilterTgTargetChatId,
+              ai_filter_tg_target_title: next.aiFilterTgTargetTitle,
+              ai_filter_tg_group_template: next.aiFilterTgGroupTemplate,
+              ai_filter_tg_album_batch: next.aiFilterTgAlbumBatch,
+              ai_filter_tg_include_source: next.aiFilterTgIncludeSource,
+              ai_filter_tg_delete_local: next.aiFilterTgDeleteLocal,
             },
             DEFAULT_AI_FILTER_SETTINGS,
           );
@@ -3156,6 +3228,14 @@ export function App() {
         ai_filter_skip_rejected_preset_ids: aiRes.resolvedRejectedIds,
         ai_filter_skip_passed_preset_ids: aiRes.resolvedPassedIds,
         ai_filter_max_images: saveOpts.aiFilterMaxImages,
+        ai_filter_tg_push_enabled: saveOpts.aiFilterTgPushEnabled,
+        ai_filter_tg_target_mode: saveOpts.aiFilterTgTargetMode,
+        ai_filter_tg_target_chat_id: saveOpts.aiFilterTgTargetChatId,
+        ai_filter_tg_target_title: saveOpts.aiFilterTgTargetTitle,
+        ai_filter_tg_group_template: saveOpts.aiFilterTgGroupTemplate,
+        ai_filter_tg_album_batch: saveOpts.aiFilterTgAlbumBatch,
+        ai_filter_tg_include_source: saveOpts.aiFilterTgIncludeSource,
+        ai_filter_tg_delete_local: saveOpts.aiFilterTgDeleteLocal,
         ai_vision_model: (health.ai_vision_model || '').trim(),
         ai_vision_reasoning_effort: health.ai_vision_reasoning_effort || 'auto',
         ai_vision_model_params: aiVisionParamsRef.current,
@@ -3261,6 +3341,14 @@ export function App() {
       ai_filter_skip_rejected_preset_ids: aiRes.resolvedRejectedIds,
       ai_filter_skip_passed_preset_ids: aiRes.resolvedPassedIds,
       ai_filter_max_images: saveOpts.aiFilterMaxImages,
+      ai_filter_tg_push_enabled: saveOpts.aiFilterTgPushEnabled,
+      ai_filter_tg_target_mode: saveOpts.aiFilterTgTargetMode,
+      ai_filter_tg_target_chat_id: saveOpts.aiFilterTgTargetChatId,
+      ai_filter_tg_target_title: saveOpts.aiFilterTgTargetTitle,
+      ai_filter_tg_group_template: saveOpts.aiFilterTgGroupTemplate,
+      ai_filter_tg_album_batch: saveOpts.aiFilterTgAlbumBatch,
+      ai_filter_tg_include_source: saveOpts.aiFilterTgIncludeSource,
+      ai_filter_tg_delete_local: saveOpts.aiFilterTgDeleteLocal,
       ai_vision_model: (health.ai_vision_model || '').trim(),
       ai_vision_reasoning_effort: health.ai_vision_reasoning_effort || 'auto',
       ai_vision_model_params: aiVisionParamsRef.current,
@@ -3846,6 +3934,11 @@ export function App() {
                     setHistoryModalPresetId(presetId || 'all');
                     setHistoryModalOpen(true);
                   }}
+                  tgStatus={tgStatus}
+                  tgDialogs={tgDialogs}
+                  tgDialogsLoading={tgDialogsLoading}
+                  onRefreshTgDialogs={() => void refreshTgDialogs(true)}
+                  onOpenTgLogin={() => setTgAuthOpen(true)}
                   isActive={effectiveWorkspaceTab === 'ai'}
                 />
               </div>
@@ -3988,10 +4081,19 @@ export function App() {
             onAction: () => setDownloadsModalOpen(true),
           });
         }}
+        onAiPushedToTg={(msg) => {
+          appendUiLog(msg, 'success');
+          showToast({ tone: 'success', message: msg });
+        }}
         outputDir={saveOpts.outputDir}
         folderMode={saveOpts.folderMode}
         useArchive={saveOpts.useArchive}
         windowsFilenames={saveOpts.advWindowsFilenames}
+        tgStatus={tgStatus}
+        tgDialogs={tgDialogs}
+        tgDialogsLoading={tgDialogsLoading}
+        onRefreshTgDialogs={() => void refreshTgDialogs(true)}
+        onOpenTgLogin={() => setTgAuthOpen(true)}
         onOpenUrl={handleOpenSourceUrl}
       />
       <WorkflowToastBanner toast={toast} onDismiss={dismissToast} />

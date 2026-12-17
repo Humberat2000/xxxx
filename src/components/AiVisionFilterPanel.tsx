@@ -1,13 +1,15 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ChevronDown, Eye, FolderOpen, KeyRound, Pencil, Plus, RotateCcw, Save, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Eye, FolderOpen, KeyRound, Pencil, Plus, RefreshCw, RotateCcw, Save, Send, X } from 'lucide-react';
 import {
   calculatePromptDiffRatio,
   DEFAULT_AI_FILTER_PROMPT,
   DEFAULT_AI_FILTER_PROMPT_PRESETS,
+  DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
   LEGACY_ARCHIVE_PRESET_ID,
   LEGACY_ARCHIVE_PRESET_NAME,
   normalizeAiFilterBatchSize,
   normalizeAiFilterMaxImages,
+  renderAiTgGroupTitle,
   sanitizePresetFolderName,
 } from '../../ai_model_params';
 import type {
@@ -18,6 +20,8 @@ import type {
   AiReasoningEffort,
   AiVisionModelCatalogItem,
   SaveOptionsState,
+  TgDialogItem,
+  TgStatus,
 } from '../types/console';
 import { CollapsibleBody } from './CollapsibleBody';
 import { ModelParamsPopoverButton } from './ModelParamsControl';
@@ -53,6 +57,11 @@ interface AiVisionFilterPanelProps {
     presetName?: string;
   }) => Promise<void> | void;
   onOpenAiFilterHistory?: (tab: 'rejected' | 'passed', presetId?: string) => void;
+  tgStatus?: TgStatus;
+  tgDialogs?: TgDialogItem[];
+  tgDialogsLoading?: boolean;
+  onRefreshTgDialogs?: () => void;
+  onOpenTgLogin?: () => void;
   isActive?: boolean;
 }
 
@@ -94,6 +103,11 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   onChangePromptCommitMode,
   onEnsurePresetFolder,
   onOpenAiFilterHistory,
+  tgStatus,
+  tgDialogs = [],
+  tgDialogsLoading = false,
+  onRefreshTgDialogs,
+  onOpenTgLogin,
   isActive = true,
 }) => {
   const [batchSizeDraft, setBatchSizeDraft] = useState(() => String(saveOpts.aiFilterBatchSize));
@@ -108,6 +122,7 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [newVariantNameDraft, setNewVariantNameDraft] = useState('');
   const [crossPresetOpen, setCrossPresetOpen] = useState(false);
+  const [tgSyncOpen, setTgSyncOpen] = useState(false);
   const [presetStatusHint, setPresetStatusHint] = useState('');
   const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const presetPromptRef = useRef<HTMLTextAreaElement>(null);
@@ -1203,6 +1218,229 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
               </div>
             </CollapsibleBody>
           )}
+        </div>
+
+        {/* Post-AI-Pass Sync to Telegram */}
+        <div className="pt-4 border-t border-[var(--ui-border)] space-y-2.5 text-[var(--ui-text-secondary)]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3 min-w-0">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[var(--ui-text)] font-medium">
+                <input
+                  id="opt-ai-tg-push-enabled"
+                  type="checkbox"
+                  checked={saveOpts.aiFilterTgPushEnabled}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    onUpdateSaveOpts({ aiFilterTgPushEnabled: checked });
+                    if (checked) setTgSyncOpen(true);
+                  }}
+                  className="rounded border-[var(--ui-border-strong)] ui-accent-checkbox"
+                />
+                <Send className="w-3.5 h-3.5 text-[var(--ui-text-muted)]" />
+                <span>通过后同步发送到 TG</span>
+              </label>
+              <span className="text-xs text-[var(--ui-text-muted)] truncate">
+                {saveOpts.aiFilterTgTargetMode === 'existing'
+                  ? `目标：${saveOpts.aiFilterTgTargetTitle || (saveOpts.aiFilterTgTargetChatId === 'me' ? 'Saved Messages' : saveOpts.aiFilterTgTargetChatId || 'Saved Messages')}`
+                  : `私人群：${renderAiTgGroupTitle(saveOpts.aiFilterTgGroupTemplate || DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE, activePreset?.name || '默认预设')}`}
+              </span>
+            </div>
+
+            <button
+              id="btn-toggle-ai-tg-sync"
+              type="button"
+              onClick={() => setTgSyncOpen((v) => !v)}
+              className={`ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs cursor-pointer whitespace-nowrap shrink-0 ${
+                saveOpts.aiFilterTgPushEnabled || tgSyncOpen
+                  ? 'border-[var(--ui-accent-border)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]'
+                  : 'ui-btn-secondary text-[var(--ui-text-secondary)]'
+              }`}
+            >
+              <span>{tgSyncOpen ? '收起设置' : '同步设置'}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-150 ${tgSyncOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </div>
+
+          <CollapsibleBody open={tgSyncOpen}>
+            <div
+              id="ai-tg-sync-panel"
+              className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-rail)] p-3.5 space-y-3 text-xs"
+            >
+              {!tgStatus?.isAuthorized && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--ui-border)] text-amber-700 dark:text-amber-300">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>当前未登录 Telegram 账号；可先预配规则，执行自动同步前需先登录。</span>
+                  </span>
+                  {onOpenTgLogin && (
+                    <button
+                      type="button"
+                      onClick={onOpenTgLogin}
+                      className="ui-btn-tactile ui-btn-secondary h-7 px-2.5 rounded-md text-xs cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      打开 TG 登录
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[var(--ui-text-muted)] shrink-0">发送目标：</span>
+                <div className="inline-flex items-center rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] p-0.5">
+                  <button
+                    id="btn-ai-tg-mode-auto"
+                    type="button"
+                    onClick={() => onUpdateSaveOpts({ aiFilterTgTargetMode: 'auto_preset' })}
+                    className={`h-7 px-2.5 rounded-md text-xs cursor-pointer whitespace-nowrap transition-colors ${
+                      saveOpts.aiFilterTgTargetMode === 'auto_preset'
+                        ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)] font-medium'
+                        : 'text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]'
+                    }`}
+                  >
+                    按预设建/复用私人群组
+                  </button>
+                  <button
+                    id="btn-ai-tg-mode-existing"
+                    type="button"
+                    onClick={() => onUpdateSaveOpts({ aiFilterTgTargetMode: 'existing' })}
+                    className={`h-7 px-2.5 rounded-md text-xs cursor-pointer whitespace-nowrap transition-colors ${
+                      saveOpts.aiFilterTgTargetMode === 'existing'
+                        ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)] font-medium'
+                        : 'text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]'
+                    }`}
+                  >
+                    指定已有群组 / 收藏夹
+                  </button>
+                </div>
+              </div>
+
+              {saveOpts.aiFilterTgTargetMode === 'auto_preset' ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="input-ai-tg-template" className="text-[var(--ui-text-muted)] shrink-0">
+                    群名模板：
+                  </label>
+                  <input
+                    id="input-ai-tg-template"
+                    type="text"
+                    maxLength={80}
+                    value={saveOpts.aiFilterTgGroupTemplate}
+                    onChange={(e) => onUpdateSaveOpts({ aiFilterTgGroupTemplate: e.target.value })}
+                    placeholder={DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE}
+                    className="ui-input-base h-8 px-2.5 rounded-md text-xs w-48 sm:w-56 placeholder:text-[var(--ui-text-muted)]"
+                  />
+                  <span className="text-[var(--ui-text-muted)]">
+                    支持 <code className="font-mono text-[var(--ui-text-secondary)]">{'{preset}'}</code>
+                    {' / '}
+                    <code className="font-mono text-[var(--ui-text-secondary)]">{'{tag}'}</code>
+                    ，当前预览：
+                    <span className="font-medium text-[var(--ui-text)]">
+                      「{renderAiTgGroupTitle(saveOpts.aiFilterTgGroupTemplate || DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE, activePreset?.name || '默认预设')}」
+                    </span>
+                  </span>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[var(--ui-text-muted)] shrink-0">目标对话：</span>
+                  <div className="min-w-[240px] max-w-sm flex-1">
+                    <SelectField
+                      id="select-ai-tg-existing-target"
+                      ariaLabel="选择已有 Telegram 群组或收藏夹"
+                      value={saveOpts.aiFilterTgTargetChatId || 'me'}
+                      options={[
+                        { value: 'me', label: '我的收藏 (Saved Messages)' },
+                        ...tgDialogs.map((d) => ({
+                          value: d.id,
+                          label: d.title,
+                        })),
+                        ...(saveOpts.aiFilterTgTargetChatId &&
+                        saveOpts.aiFilterTgTargetChatId !== 'me' &&
+                        !tgDialogs.some((d) => d.id === saveOpts.aiFilterTgTargetChatId)
+                          ? [
+                              {
+                                value: saveOpts.aiFilterTgTargetChatId,
+                                label: saveOpts.aiFilterTgTargetTitle || `对话 ${saveOpts.aiFilterTgTargetChatId}`,
+                              },
+                            ]
+                          : []),
+                      ]}
+                      onChange={(val) => {
+                        if (val === 'me') {
+                          onUpdateSaveOpts({
+                            aiFilterTgTargetChatId: 'me',
+                            aiFilterTgTargetTitle: 'Saved Messages',
+                          });
+                        } else {
+                          const matched = tgDialogs.find((d) => d.id === val);
+                          onUpdateSaveOpts({
+                            aiFilterTgTargetChatId: val,
+                            aiFilterTgTargetTitle: matched?.title || val,
+                          });
+                        }
+                      }}
+                      fullWidth
+                      size="sm"
+                      tone="card"
+                    />
+                  </div>
+                  {onRefreshTgDialogs && (
+                    <button
+                      type="button"
+                      disabled={tgDialogsLoading}
+                      onClick={onRefreshTgDialogs}
+                      title="刷新 Telegram 对话列表"
+                      className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${tgDialogsLoading ? 'animate-spin' : ''}`} />
+                      <span>刷新列表</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-0.5">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    id="opt-ai-tg-album-batch"
+                    type="checkbox"
+                    checked={saveOpts.aiFilterTgAlbumBatch}
+                    onChange={(e) => onUpdateSaveOpts({ aiFilterTgAlbumBatch: e.target.checked })}
+                    className="rounded border-[var(--ui-border-strong)] ui-accent-checkbox"
+                  />
+                  <span>10 张合并相册</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    id="opt-ai-tg-include-source"
+                    type="checkbox"
+                    checked={saveOpts.aiFilterTgIncludeSource}
+                    onChange={(e) => onUpdateSaveOpts({ aiFilterTgIncludeSource: e.target.checked })}
+                    className="rounded border-[var(--ui-border-strong)] ui-accent-checkbox"
+                  />
+                  <span>上传附带来源链接</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    id="opt-ai-tg-delete-local"
+                    type="checkbox"
+                    checked={saveOpts.aiFilterTgDeleteLocal}
+                    onChange={(e) => onUpdateSaveOpts({ aiFilterTgDeleteLocal: e.target.checked })}
+                    className="rounded border-[var(--ui-border-strong)] ui-accent-checkbox"
+                  />
+                  <span>发送成功后删本地原图</span>
+                </label>
+
+                {saveOpts.aiFilterTgDeleteLocal && (
+                  <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                    仅在确认转发/上传成功后删除对应本地文件
+                  </span>
+                )}
+              </div>
+            </div>
+          </CollapsibleBody>
         </div>
       </div>
     </section>

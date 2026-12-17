@@ -12,11 +12,24 @@ import {
   type BooleanQueryNode,
 } from './boolean_query.ts';
 import {
+  DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
+  normalizeAiTgGroupTemplate,
+  normalizeAiTgTargetChatId,
+  renderAiTgGroupTitle,
+  type AiFilterTgTargetMode,
+} from './ai_model_params.ts';
+import {
   appendHistoryEntry,
+  deleteAiTgPresetGroup,
+  getAiFilterRecordsByIds,
+  getAiTgPresetGroup,
   loadAiFilterIndex,
+  loadAiTgSentKeys,
   loadHistoryIndex,
+  recordAiTgSentItems,
   scanFolderMediaIndex,
   upsertAiFilterRecord,
+  upsertAiTgPresetGroup,
 } from './history_ledger.ts';
 import type { AiFilterLiveItemState, AiFilterLiveState, DownloadedFileItem, TaskManager } from './task_manager.ts';
 
@@ -25,6 +38,18 @@ const { StringSession } = sessions;
 let activeTgProxyProvider: (() => string) | null = null;
 export function configureTgProxyProvider(provider: () => string): void {
   activeTgProxyProvider = provider;
+}
+
+export interface TgPushOpts {
+  enabled: boolean;
+  targetMode: AiFilterTgTargetMode;
+  targetChatId: string;
+  targetTitle: string;
+  groupTemplate: string;
+  albumBatch: boolean;
+  includeSource: boolean;
+  deleteLocal: boolean;
+  tagHint?: string;
 }
 
 export interface TgAiVisionResolvedContext {
@@ -47,6 +72,7 @@ export interface TgAiVisionResolvedContext {
   apiBase: string;
   apiKey: string;
   unboundMultiKey: boolean;
+  tgPushOpts?: TgPushOpts;
 }
 
 export interface TgAiVisionProvider {
@@ -147,6 +173,14 @@ export interface TgRunPayload {
   ai_vision_model?: string;
   ai_vision_reasoning_effort?: string;
   ai_vision_model_params?: Record<string, unknown>;
+  ai_filter_tg_push_enabled?: boolean;
+  ai_filter_tg_target_mode?: AiFilterTgTargetMode;
+  ai_filter_tg_target_chat_id?: string;
+  ai_filter_tg_target_title?: string;
+  ai_filter_tg_group_template?: string;
+  ai_filter_tg_album_batch?: boolean;
+  ai_filter_tg_include_source?: boolean;
+  ai_filter_tg_delete_local?: boolean;
 }
 
 interface TgAuthState {
@@ -671,6 +705,11 @@ function buildHttpConnectSocketClass(proxyUrlObj: URL) {
       });
 
       self.client = rawSock;
+      rawSock.on('error', () => {
+        self.resolveRead?.(false);
+        self.closed = true;
+        rawSock.destroy();
+      });
       rawSock.on('close', () => {
         if (self.client && self.client.destroyed) {
           self.resolveRead?.(false);
@@ -690,55 +729,186 @@ function buildHttpConnectSocketClass(proxyUrlObj: URL) {
   };
 }
 
-function buildTgClientOptions(): {
-  connectionRetries: number;
-  useWSS: boolean;
-  proxy?: { ip: string; port: number; socksType: 4 | 5; timeout?: number; username?: string; password?: string };
-  networkSocket?: typeof extensions.PromisedNetSockets;
-} {
+type ResolvedTgProxyTarget =
+  | { mode: 'direct'; displayUrl: string }
+  | {
+      mode: 'socks';
+      host: string;
+      port: number;
+      socksType: 4 | 5;
+      username?: string;
+      password?: string;
+      displayUrl: string;
+    }
+  | {
+      mode: 'http';
+      parsed: URL;
+      host: string;
+      port: number;
+      username?: string;
+      password?: string;
+      displayUrl: string;
+    };
+
+function isLoopbackHostname(hostname: string): boolean {
+  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '0.0.0.0';
+}
+
+function probeProxyTcp(host: string, port: number, timeoutMs = 1600): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const socket = net.connect({ host, port });
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+  });
+}
+
+function resolveEffectiveTgProxy(): ResolvedTgProxyTarget {
   const rawProxy = String(activeTgProxyProvider?.() || '').trim();
   if (!rawProxy) {
-    return { connectionRetries: 3, useWSS: true };
+    return { mode: 'direct', displayUrl: '直连' };
   }
   try {
     const parsed = new URL(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawProxy) ? rawProxy : `http://${rawProxy}`);
     const proto = parsed.protocol.toLowerCase();
     const host = parsed.hostname;
-    const port = Number(parsed.port || 0);
+    const port = Number(parsed.port || 0) || (proto.startsWith('socks') ? 1080 : proto === 'https:' ? 443 : 80);
     if (!host || !port) {
-      return { connectionRetries: 3, useWSS: true };
+      return { mode: 'direct', displayUrl: '直连' };
     }
+    if (IS_CLOUD_SANDBOX && isLoopbackHostname(host)) {
+      return { mode: 'direct', displayUrl: '直连' };
+    }
+    const username = parsed.username ? decodeURIComponent(parsed.username) : undefined;
+    const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
     if (proto.startsWith('socks')) {
       return {
-        connectionRetries: 3,
-        useWSS: false,
-        proxy: {
-          ip: host,
-          port,
-          socksType: proto.startsWith('socks4') ? 4 : 5,
-          timeout: 10,
-          username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
-          password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-        },
+        mode: 'socks',
+        host,
+        port,
+        socksType: proto.startsWith('socks4') ? 4 : 5,
+        username,
+        password,
+        displayUrl: `${proto.replace(':', '')}://${host}:${port}`,
       };
     }
     if (proto === 'http:' || proto === 'https:') {
       return {
-        connectionRetries: 3,
-        useWSS: false,
-        networkSocket: buildHttpConnectSocketClass(parsed),
+        mode: 'http',
+        parsed,
+        host,
+        port,
+        username,
+        password,
+        displayUrl: `${proto.replace(':', '')}://${host}:${port}`,
       };
     }
   } catch {
     // fallback cleanly if proxy string is invalid
   }
+  return { mode: 'direct', displayUrl: '直连' };
+}
+
+function buildTgClientOptions(target: ResolvedTgProxyTarget = resolveEffectiveTgProxy()): {
+  connectionRetries: number;
+  useWSS: boolean;
+  proxy?: { ip: string; port: number; socksType: 4 | 5; timeout?: number; username?: string; password?: string };
+  networkSocket?: typeof extensions.PromisedNetSockets;
+} {
+  if (target.mode === 'socks') {
+    return {
+      connectionRetries: 3,
+      useWSS: false,
+      proxy: {
+        ip: target.host,
+        port: target.port,
+        socksType: target.socksType,
+        timeout: 10,
+        username: target.username,
+        password: target.password,
+      },
+    };
+  }
+  if (target.mode === 'http') {
+    return {
+      connectionRetries: 3,
+      useWSS: false,
+      networkSocket: buildHttpConnectSocketClass(target.parsed),
+    };
+  }
   return { connectionRetries: 3, useWSS: true };
 }
 
 async function createAndConnectClient(apiId: number, apiHash: string, sessionStr = ''): Promise<TelegramClient> {
-  const client = new TelegramClient(new StringSession(sessionStr), apiId, apiHash, buildTgClientOptions());
-  await client.connect();
-  return client;
+  const primaryTarget = resolveEffectiveTgProxy();
+  if (primaryTarget.mode !== 'direct') {
+    const reachable = await probeProxyTcp(primaryTarget.host, primaryTarget.port, 1600);
+    if (!reachable) {
+      throw new Error(
+        `无法连接代理 ${primaryTarget.host}:${primaryTarget.port}（端口未开启或连接被拒绝，请检查代理软件是否已启动；若不需要代理请清空设置中的代理地址）`,
+      );
+    }
+  }
+
+  const candidates: ResolvedTgProxyTarget[] = [primaryTarget];
+  if (
+    !IS_CLOUD_SANDBOX &&
+    primaryTarget.mode === 'http' &&
+    isLoopbackHostname(primaryTarget.host) &&
+    primaryTarget.port > 0
+  ) {
+    candidates.push({
+      mode: 'socks',
+      host: primaryTarget.host,
+      port: primaryTarget.port,
+      socksType: 5,
+      username: primaryTarget.username,
+      password: primaryTarget.password,
+      displayUrl: `socks5://${primaryTarget.host}:${primaryTarget.port}`,
+    });
+  }
+
+  let lastErr: Error | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    const client = new TelegramClient(
+      new StringSession(sessionStr),
+      apiId,
+      apiHash,
+      buildTgClientOptions(candidate),
+    );
+    try {
+      await client.connect();
+      return client;
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+      try {
+        await client.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const msg = lastErr?.message || '连接 Telegram 服务器失败';
+  if (primaryTarget.mode !== 'direct' && /ECONNREFUSED|timeout|handshake|connect|proxy|socket|websocket/i.test(msg)) {
+    const hint =
+      primaryTarget.mode === 'socks'
+        ? '当前代理端口可达但未连上 Telegram 数据中心，若使用 Clash/v2ray 请检查规则是否放行 Telegram 节点或开启 TUN 模式'
+        : '请确认代理软件支持 CONNECT/SOCKS5 且节点可用';
+    throw new Error(`${msg}（当前通道: ${primaryTarget.displayUrl}；${hint}）`);
+  }
+  throw lastErr || new Error('连接 Telegram 服务器失败');
 }
 
 export async function sendTgLoginCode(params: {
@@ -1346,6 +1516,18 @@ function runSandboxTgTask(
             : undefined,
       });
     });
+    if (aiCtx.tgPushOpts?.enabled) {
+      const previewLabel = describeAiTgTargetPreview(
+        aiCtx.activePresetId,
+        aiCtx.activePresetName,
+        { ...aiCtx.tgPushOpts, tagHint: tags.slice(0, 2).join(' ') },
+      );
+      steps.push({
+        delayMs: 520 + simCands.length * 240 + 120,
+        text: `[试跑预览] ${previewLabel}（转发优先，禁转发自动上传；预计同步通过图片）`,
+        level: 'simulate',
+      });
+    }
     taskManager.startSimulatedTask('simulate', headerCmd, steps, 'telegram', targetLabel, resolvedDir);
     return;
   }
@@ -2194,6 +2376,14 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           if (aiCandidates.length > 30) {
             log(`... 以及其余 ${aiCandidates.length - 30} 张待送审缩略图（模拟模式未调用视觉 API）。`, 'info');
           }
+          if (aiCtx.tgPushOpts?.enabled) {
+            const previewLabel = describeAiTgTargetPreview(
+              aiCtx.activePresetId,
+              aiCtx.activePresetName,
+              { ...aiCtx.tgPushOpts, tagHint: tags.slice(0, 2).join(' ') },
+            );
+            log(`[试跑预览] ${previewLabel}（转发优先，禁转发自动上传；预计同步通过图片）`, 'simulate');
+          }
           return;
         }
 
@@ -2258,6 +2448,52 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         aiState.phase = 'filtering';
         taskManager.setAiFilter(aiState);
         let downloadedCount = 0;
+        const pushOpts: TgPushOpts | undefined = aiCtx.tgPushOpts
+          ? { ...aiCtx.tgPushOpts, tagHint: aiCtx.tgPushOpts.tagHint || tags.slice(0, 2).join(' ') }
+          : undefined;
+        const tgPushEnabled = Boolean(pushOpts?.enabled);
+        const pendingTgDeliveries: TgDeliveryItem[] = [];
+        let tgTargetInfo: TgTargetInfo | null = null;
+        let tgSentTotal = 0;
+        let tgSkippedDup = 0;
+        let tgFailedTotal = 0;
+        let tgDeletedLocal = 0;
+        let tgPushAborted = false;
+
+        const flushTgDeliveries = async (forceAll = false) => {
+          if (!tgPushEnabled || !pushOpts || tgPushAborted || pendingTgDeliveries.length === 0) return;
+          const threshold = pushOpts.albumBatch ? 10 : 1;
+          if (!forceAll && pendingTgDeliveries.length < threshold) return;
+          try {
+            if (!tgTargetInfo) {
+              tgTargetInfo = await ensureAiTgTargetEntity(
+                client,
+                aiCtx!.activePresetId,
+                aiCtx!.activePresetName,
+                pushOpts,
+                (m, lvl = 'info') => log(m, lvl),
+              );
+            }
+            const toSend = pendingTgDeliveries.splice(0, pendingTgDeliveries.length);
+            const summary = await deliverAiItemsToTg(client, toSend, tgTargetInfo, pushOpts, {
+              logCb: (m, lvl = 'info') => log(m, lvl),
+              signal,
+              onDeletedLocal: () => provider.invalidateThumbCache(),
+            });
+            tgSentTotal += summary.sent;
+            tgSkippedDup += summary.skippedDup;
+            tgFailedTotal += summary.failed;
+            tgDeletedLocal += summary.deletedLocal;
+          } catch (pushErr) {
+            tgPushAborted = true;
+            tgFailedTotal += pendingTgDeliveries.length;
+            pendingTgDeliveries.length = 0;
+            log(
+              `[TG 同步异常] 已停止本轮推送（本地已保留文件）: ${pushErr instanceof Error ? pushErr.message : String(pushErr)}`,
+              'warn',
+            );
+          }
+        };
 
         for (let bIdx = 0; bIdx < totalBatches; bIdx += 1) {
           if (signal.aborted || downloadedCount >= aiCtx.maxImages) break;
@@ -2439,6 +2675,22 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
                       reason: reasonText,
                     });
                     log(`[AI 命中] ${rel} | ${reasonText}${srcSuffix}`, 'success', 'downloaded');
+                    if (tgPushEnabled && !tgPushAborted) {
+                      pendingTgDeliveries.push({
+                        mediaKey: cand.pairKey,
+                        platform: 'telegram',
+                        presetId: aiCtx.activePresetId,
+                        presetName: aiCtx.activePresetName,
+                        localPath: destPath,
+                        sourceUrl: cand.sourceUrl,
+                        author: cand.chatTitle || cand.author,
+                        sourceChatId: cand.cid,
+                        tgMsgId: cand.mid,
+                        tgMsg: cand.msg,
+                        allowDeleteLocal: true,
+                      });
+                      await flushTgDeliveries(false);
+                    }
                   } else {
                     log(`[AI 兜底保存] ${rel}${srcSuffix}`, 'success', 'downloaded');
                   }
@@ -2452,9 +2704,17 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           }
         }
 
+        if (tgPushEnabled && pendingTgDeliveries.length > 0 && !signal.aborted) {
+          await flushTgDeliveries(true);
+        }
+
         aiState.phase = 'done';
         taskManager.setAiFilter(aiState);
-        log(`[AI 完成] 保存 ${downloadedCount}/${aiCtx.maxImages} · 跳过 ${aiState.skipped} · 异常 ${aiState.errors}`, 'info');
+        const tgNote =
+          tgPushEnabled && (tgSentTotal || tgSkippedDup || tgFailedTotal)
+            ? ` · TG 同步 ${tgSentTotal}（已发跳过 ${tgSkippedDup} / 失败 ${tgFailedTotal}${tgDeletedLocal ? ` / 删本地 ${tgDeletedLocal}` : ''}）`
+            : '';
+        log(`[AI 完成] 保存 ${downloadedCount}/${aiCtx.maxImages} · 跳过 ${aiState.skipped} · 异常 ${aiState.errors}${tgNote}`, 'info');
         return;
       }
 
@@ -2746,4 +3006,684 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
     task_type: simulate ? 'simulate' : 'download',
     command: headerCmd,
   };
+}
+
+// ---------------- AI Filter Passed -> Telegram Group Delivery ----------------
+
+export interface TgTargetInfo {
+  chatId: string;
+  title: string;
+  entity: Api.TypeEntityLike;
+  created: boolean;
+}
+
+export interface TgDeliveryItem {
+  mediaKey: string;
+  platform: 'telegram' | 'x';
+  presetId: string;
+  presetName: string;
+  localPath?: string | null;
+  sourceUrl?: string;
+  author?: string;
+  sourceChatId?: string;
+  tgMsgId?: number;
+  tgMsg?: Api.Message;
+  sourceEntity?: Api.TypeEntityLike;
+  allowDeleteLocal?: boolean;
+  deleteTempAfter?: boolean;
+  lazyFileLoader?: () => Promise<string | null>;
+}
+
+export function describeAiTgTargetPreview(
+  _presetId: string,
+  presetName: string,
+  opts?: Partial<TgPushOpts>,
+): string {
+  const targetMode = opts?.targetMode === 'existing' ? 'existing' : 'auto_preset';
+  if (targetMode === 'existing') {
+    const cid = normalizeAiTgTargetChatId(opts?.targetChatId);
+    if (cid === 'me') return '将发送至 TG「我的收藏 (Saved Messages)」';
+    const title = String(opts?.targetTitle || '').trim() || cid || '未选群组';
+    return `将发送至指定 TG 群组《${title}》`;
+  }
+  const tpl = normalizeAiTgGroupTemplate(opts?.groupTemplate || DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE);
+  const rendered = renderAiTgGroupTitle(tpl, presetName, opts?.tagHint || '');
+  return `将创建或复用 TG 私有超级群《${rendered}》`;
+}
+
+function isTgForwardRestrictedError(err: unknown): boolean {
+  const msg = String(err instanceof Error ? err.message : err || '').toUpperCase();
+  return (
+    msg.includes('CHAT_FORWARDS_RESTRICTED') ||
+    msg.includes('FORWARDS_RESTRICTED') ||
+    msg.includes('NOFORWARDS') ||
+    (msg.includes('FORWARD') && msg.includes('RESTRICT')) ||
+    (msg.includes('PROTECTED') && msg.includes('CHAT'))
+  );
+}
+
+async function sleepInterruptible(ms: number, signal?: AbortSignal): Promise<boolean> {
+  let rem = Math.max(0, ms);
+  while (rem > 0) {
+    if (signal?.aborted) return false;
+    const step = Math.min(250, rem);
+    await new Promise((resolve) => setTimeout(resolve, step));
+    rem -= step;
+  }
+  return true;
+}
+
+async function callTgWithFloodwait<T>(
+  fn: () => Promise<T>,
+  logCb?: (msg: string, level?: 'info' | 'warn' | 'success' | 'error') => void,
+  signal?: AbortSignal,
+): Promise<T> {
+  let attempts = 0;
+  while (true) {
+    attempts += 1;
+    try {
+      return await fn();
+    } catch (err) {
+      const waitSec =
+        err && typeof err === 'object' && 'seconds' in err
+          ? Number((err as { seconds?: unknown }).seconds || 0)
+          : 0;
+      if (attempts <= 2 && waitSec > 0 && waitSec <= 120) {
+        logCb?.(`[限流保护] Telegram 触发 FloodWait，等待 ${waitSec + 1} 秒后继续发送...`, 'warn');
+        const ok = await sleepInterruptible((waitSec + 1) * 1000, signal);
+        if (!ok) throw new Error('任务已停止');
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+export async function ensureAiTgTargetEntity(
+  client: TelegramClient,
+  presetId: string,
+  presetName: string,
+  opts?: Partial<TgPushOpts>,
+  logCb?: (msg: string, level?: 'info' | 'warn' | 'success' | 'error') => void,
+): Promise<TgTargetInfo> {
+  if (!client.connected) {
+    await client.connect();
+  }
+  const targetMode = opts?.targetMode === 'existing' ? 'existing' : 'auto_preset';
+  if (targetMode === 'existing') {
+    const rawCid = normalizeAiTgTargetChatId(opts?.targetChatId);
+    if (!rawCid) {
+      throw new Error('已选择「指定群组 / 收藏夹」，请先选择目标群组或 Saved Messages');
+    }
+    if (rawCid === 'me') {
+      const ent = await client.getInputEntity('me');
+      return { chatId: 'me', title: '我的收藏 (Saved Messages)', entity: ent, created: false };
+    }
+    let ent = tgEntityMap.get(rawCid);
+    if (!ent) {
+      ent = await client.getEntity(/^-?\d+$/.test(rawCid) ? Number(rawCid) : rawCid);
+      tgEntityMap.set(rawCid, ent);
+    }
+    const dlgMeta = tgState.dialogs.find((d) => d.id === rawCid);
+    const title = String((ent as { title?: string })?.title || dlgMeta?.title || opts?.targetTitle || rawCid);
+    return { chatId: rawCid, title, entity: ent, created: false };
+  }
+
+  const desiredTitle = renderAiTgGroupTitle(
+    opts?.groupTemplate || DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
+    presetName,
+    opts?.tagHint || '',
+  );
+  const cached = getAiTgPresetGroup(presetId);
+  if (cached?.chat_id) {
+    const cidStr = String(cached.chat_id);
+    try {
+      let ent = tgEntityMap.get(cidStr) || (await client.getEntity(/^-?\d+$/.test(cidStr) ? Number(cidStr) : cidStr));
+      if (cidStr.startsWith('-100')) {
+        const inpChan = await client.getInputEntity(ent);
+        const chk = await client.invoke(new Api.channels.GetChannels({ id: [inpChan] }));
+        if (chk?.chats?.[0]) {
+          ent = chk.chats[0];
+        }
+      }
+      const chObj = ent as { left?: boolean; deactivated?: boolean; title?: string };
+      if (ent instanceof Api.ChannelForbidden || chObj.left || chObj.deactivated) {
+        throw new Error('CHANNEL_LEFT_OR_DEACTIVATED');
+      }
+      tgEntityMap.set(cidStr, ent);
+      const actualTitle = String(chObj.title || cached.group_title || desiredTitle);
+      logCb?.(`[TG 同步] 复用预设群组《${actualTitle}》 (${cidStr})`, 'info');
+      return { chatId: cidStr, title: actualTitle, entity: ent, created: false };
+    } catch (chkErr) {
+      logCb?.(
+        `[TG 同步] 原映射群组不可用（${chkErr instanceof Error ? chkErr.message : String(chkErr)}），将自动重新创建私人群组`,
+        'warn',
+      );
+      deleteAiTgPresetGroup(presetId);
+    }
+  }
+
+  const aboutText = `AI 识图预设「${(presetName || '默认预设').slice(0, 40)}」自动同步图库`;
+  const createdRes = await callTgWithFloodwait(
+    () =>
+      client.invoke(
+        new Api.channels.CreateChannel({
+          title: desiredTitle,
+          about: aboutText.slice(0, 240),
+          megagroup: true,
+        }),
+      ),
+    logCb,
+  );
+  const chatsList = (createdRes as { chats?: Api.TypeChat[] })?.chats || [];
+  if (chatsList.length === 0) {
+    throw new Error('Telegram 创建私有超级群失败：未返回群组实体');
+  }
+  const chat = chatsList[0];
+  const rawCid = extractPeerIdSafe(chat as unknown as Api.TypeInputPeer) || `-100${String((chat as { id?: unknown }).id || '')}`;
+  const accHash = String((chat as { accessHash?: unknown }).accessHash ?? '');
+  const actualTitle = String((chat as { title?: string }).title || desiredTitle);
+  upsertAiTgPresetGroup({
+    presetId,
+    groupTitle: actualTitle,
+    chatId: rawCid,
+    accessHash: accHash,
+    isMegagroup: true,
+  });
+  tgEntityMap.set(rawCid, chat);
+  if (!tgState.dialogs.some((d) => d.id === rawCid)) {
+    tgState.dialogs.unshift({
+      id: rawCid,
+      title: actualTitle,
+      username: String((chat as { username?: string }).username || ''),
+      type: 'supergroup',
+      unreadCount: 0,
+    });
+  }
+  logCb?.(`[TG 建群] 已为预设「${presetName}」创建私有超级群《${actualTitle}》 (${rawCid})`, 'success');
+  return { chatId: rawCid, title: actualTitle, entity: chat, created: true };
+}
+
+function buildTgUploadCaption(items: TgDeliveryItem[], includeSource: boolean): string {
+  if (!includeSource || items.length === 0) return '';
+  if (items.length === 1) {
+    const it = items[0];
+    const parts: string[] = [];
+    if (it.author?.trim()) parts.push(`来源: ${it.author.trim()}`);
+    if (it.sourceUrl?.trim()) parts.push(it.sourceUrl.trim());
+    if (it.presetName?.trim()) parts.push(`预设: ${it.presetName.trim()}`);
+    return parts.join('\n').slice(0, 960);
+  }
+  const pname = String(items[0]?.presetName || '').trim();
+  const seenUrls: string[] = [];
+  for (const it of items) {
+    const su = String(it.sourceUrl || '').trim();
+    if (su && !seenUrls.includes(su)) seenUrls.push(su);
+  }
+  const header = pname ? `${pname} · 共 ${items.length} 张` : `AI 精选合集 · 共 ${items.length} 张`;
+  const lines = [header, ...seenUrls.slice(0, 6)];
+  if (seenUrls.length > 6) lines.push(`... 共 ${seenUrls.length} 条原帖链接`);
+  return lines.join('\n').slice(0, 960);
+}
+
+export async function deliverAiItemsToTg(
+  client: TelegramClient,
+  items: TgDeliveryItem[],
+  targetInfo: TgTargetInfo,
+  opts?: Partial<TgPushOpts>,
+  callbacks?: {
+    logCb?: (msg: string, level?: 'info' | 'warn' | 'success' | 'error') => void;
+    signal?: AbortSignal;
+    onDeletedLocal?: () => void;
+  },
+): Promise<{
+  sent: number;
+  forwarded: number;
+  uploaded: number;
+  skippedDup: number;
+  failed: number;
+  deletedLocal: number;
+}> {
+  const logCb = callbacks?.logCb;
+  const signal = callbacks?.signal;
+  const albumBatch = opts?.albumBatch !== false;
+  const includeSource = opts?.includeSource !== false;
+  const deleteLocal = Boolean(opts?.deleteLocal);
+  const batchCap = albumBatch ? 10 : 1;
+
+  const sentKeys = loadAiTgSentKeys(targetInfo.chatId);
+  const pending: TgDeliveryItem[] = [];
+  let skippedDup = 0;
+  const seenInCall = new Set<string>();
+  for (const it of items) {
+    const mkey = String(it.mediaKey || '').trim();
+    if (!mkey || seenInCall.has(mkey)) continue;
+    seenInCall.add(mkey);
+    if (sentKeys.has(mkey)) {
+      skippedDup += 1;
+      continue;
+    }
+    pending.push(it);
+  }
+
+  if (pending.length === 0) {
+    return { sent: 0, forwarded: 0, uploaded: 0, skippedDup, failed: 0, deletedLocal: 0 };
+  }
+
+  const forwardGroups = new Map<string, TgDeliveryItem[]>();
+  const uploadQueue: TgDeliveryItem[] = [];
+
+  for (const it of pending) {
+    const srcCid = String(it.sourceChatId || '').trim();
+    const tgMid = Number(it.tgMsgId || 0);
+    const msgObj = it.tgMsg as (Api.Message & { noforwards?: boolean }) | undefined;
+    const srcEnt = (it.sourceEntity || msgObj?.inputChat || tgEntityMap.get(srcCid)) as
+      | (Api.TypeEntityLike & { noforwards?: boolean })
+      | undefined;
+    const msgNoForwards = Boolean(msgObj?.noforwards);
+    const chatNoForwards = Boolean(srcEnt?.noforwards);
+    if (srcCid && tgMid > 0 && !msgNoForwards && !chatNoForwards) {
+      const grp = forwardGroups.get(srcCid) || [];
+      grp.push(it);
+      forwardGroups.set(srcCid, grp);
+    } else {
+      uploadQueue.push(it);
+    }
+  }
+
+  let forwardedCnt = 0;
+  let uploadedCnt = 0;
+  let failedCnt = 0;
+  let deletedLocalCnt = 0;
+  let batchCounter = 0;
+
+  const cleanupItemLocal = (it: TgDeliveryItem, allowPersistentDelete: boolean) => {
+    const lp = it.localPath ? String(it.localPath) : '';
+    if (!lp) return;
+    if (it.deleteTempAfter) {
+      try {
+        if (fs.existsSync(lp)) fs.unlinkSync(lp);
+      } catch {
+        // ignore temp cleanup failure
+      }
+      return;
+    }
+    if (allowPersistentDelete && deleteLocal) {
+      try {
+        if (fs.existsSync(lp)) {
+          fs.unlinkSync(lp);
+          callbacks?.onDeletedLocal?.();
+          deletedLocalCnt += 1;
+        }
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  };
+
+  for (const [srcCid, groupItems] of forwardGroups.entries()) {
+    if (signal?.aborted) break;
+    const sampleMsg = groupItems[0]?.tgMsg;
+    let srcEnt: Api.TypeEntityLike | undefined =
+      groupItems[0]?.sourceEntity || sampleMsg?.inputChat || tgEntityMap.get(srcCid);
+    if (!srcEnt) {
+      try {
+        srcEnt = await client.getEntity(/^-?\d+$/.test(srcCid) ? Number(srcCid) : srcCid);
+        tgEntityMap.set(srcCid, srcEnt);
+      } catch {
+        srcEnt = undefined;
+      }
+    }
+    if (!srcEnt || Boolean((srcEnt as { noforwards?: boolean })?.noforwards)) {
+      uploadQueue.push(...groupItems);
+      continue;
+    }
+
+    for (let idx = 0; idx < groupItems.length; idx += batchCap) {
+      if (signal?.aborted) break;
+      if (batchCounter > 0) {
+        if (!(await sleepInterruptible(2000, signal))) break;
+      }
+      batchCounter += 1;
+      const chunk = groupItems.slice(idx, idx + batchCap);
+      const msgIds = chunk.map((c) => Number(c.tgMsgId || 0));
+      try {
+        const fwdRes = await callTgWithFloodwait(
+          () => client.forwardMessages(targetInfo.entity, { messages: msgIds, fromPeer: srcEnt! }),
+          logCb,
+          signal,
+        );
+        const sentArr = Array.isArray(fwdRes) ? fwdRes : [];
+        recordAiTgSentItems(
+          targetInfo.chatId,
+          chunk.map((it, iC) => ({
+            mediaKey: it.mediaKey,
+            presetId: it.presetId,
+            platform: it.platform,
+            sourceUrl: it.sourceUrl || '',
+            tgMsgId: String((sentArr[iC] as { id?: unknown })?.id || ''),
+            deliveryMode: 'forward',
+          })),
+        );
+        for (const it of chunk) {
+          cleanupItemLocal(it, it.allowDeleteLocal !== false);
+        }
+        forwardedCnt += chunk.length;
+        logCb?.(`[TG 转发] 已转发 ${chunk.length} 张到《${targetInfo.title}》`, 'success');
+      } catch (fwdErr) {
+        if (isTgForwardRestrictedError(fwdErr)) {
+          logCb?.(`[TG 同步] 源群禁止转发/保存内容，自动改用本地原图上传 ${chunk.length} 张`, 'warn');
+          uploadQueue.push(...chunk);
+        } else {
+          failedCnt += chunk.length;
+          logCb?.(
+            `[TG 转发失败] 到《${targetInfo.title}》失败: ${fwdErr instanceof Error ? fwdErr.message : String(fwdErr)}`,
+            'warn',
+          );
+        }
+      }
+    }
+  }
+
+  const resolvedUploads: TgDeliveryItem[] = [];
+  for (const it of uploadQueue) {
+    if (signal?.aborted) break;
+    if (it.localPath && fs.existsSync(it.localPath)) {
+      resolvedUploads.push(it);
+      continue;
+    }
+    if (it.lazyFileLoader) {
+      try {
+        const loadedPath = await it.lazyFileLoader();
+        if (loadedPath && fs.existsSync(loadedPath)) {
+          it.localPath = loadedPath;
+          it.deleteTempAfter = true;
+          resolvedUploads.push(it);
+          continue;
+        }
+      } catch (loadErr) {
+        failedCnt += 1;
+        logCb?.(
+          `[TG 上传跳过] 无法准备图片 (${it.mediaKey}): ${loadErr instanceof Error ? loadErr.message : String(loadErr)}`,
+          'warn',
+        );
+        continue;
+      }
+    }
+    failedCnt += 1;
+  }
+
+  for (let idx = 0; idx < resolvedUploads.length; idx += batchCap) {
+    if (signal?.aborted) break;
+    if (batchCounter > 0) {
+      if (!(await sleepInterruptible(2000, signal))) break;
+    }
+    batchCounter += 1;
+    const chunk = resolvedUploads.slice(idx, idx + batchCap);
+    const filePaths = chunk.map((c) => String(c.localPath));
+    const captionStr = buildTgUploadCaption(chunk, includeSource);
+    try {
+      const sentRes = await callTgWithFloodwait(
+        () =>
+          client.sendFile(targetInfo.entity, {
+            file: filePaths.length === 1 ? filePaths[0] : filePaths,
+            caption: captionStr || undefined,
+          }),
+        logCb,
+        signal,
+      );
+      const sentArr = Array.isArray(sentRes) ? sentRes : sentRes ? [sentRes] : [];
+      recordAiTgSentItems(
+        targetInfo.chatId,
+        chunk.map((it, iC) => ({
+          mediaKey: it.mediaKey,
+          presetId: it.presetId,
+          platform: it.platform,
+          sourceUrl: it.sourceUrl || '',
+          tgMsgId: String((sentArr[iC] as { id?: unknown })?.id || ''),
+          deliveryMode: 'upload',
+        })),
+      );
+      for (const it of chunk) {
+        cleanupItemLocal(it, it.allowDeleteLocal !== false);
+      }
+      uploadedCnt += chunk.length;
+      const modeLbl = chunk.length > 1 ? '相册' : '图片';
+      logCb?.(`[TG 上传] 已发送 ${chunk.length} 张${modeLbl}到《${targetInfo.title}》`, 'success');
+    } catch (upErr) {
+      failedCnt += chunk.length;
+      for (const it of chunk) {
+        if (it.deleteTempAfter && it.localPath) {
+          try {
+            if (fs.existsSync(it.localPath)) fs.unlinkSync(it.localPath);
+          } catch {
+            // ignore temp cleanup failure
+          }
+        }
+      }
+      logCb?.(
+        `[TG 上传失败] 到《${targetInfo.title}》失败: ${upErr instanceof Error ? upErr.message : String(upErr)}`,
+        'warn',
+      );
+    }
+  }
+
+  return {
+    sent: forwardedCnt + uploadedCnt,
+    forwarded: forwardedCnt,
+    uploaded: uploadedCnt,
+    skippedDup,
+    failed: failedCnt,
+    deletedLocal: deletedLocalCnt,
+  };
+}
+
+export async function deliverExternalItemsToTg(opts: {
+  presetId: string;
+  presetName: string;
+  pushOpts: TgPushOpts;
+  items: TgDeliveryItem[];
+  logCb?: (msg: string, level?: 'info' | 'warn' | 'success' | 'error') => void;
+  onDeletedLocal?: () => void;
+}) {
+  if (!opts.pushOpts.enabled || opts.items.length === 0) return null;
+  if (tgState.stage !== 'authorized' || !tgState.client) {
+    opts.logCb?.('[TG 同步跳过] 尚未登录 Telegram，已保留本地图片（可在 AI 通过库补推）', 'warn');
+    return null;
+  }
+  const client = tgState.client;
+  if (!client.connected) {
+    await client.connect();
+  }
+  const targetInfo = await ensureAiTgTargetEntity(
+    client,
+    opts.presetId,
+    opts.presetName,
+    opts.pushOpts,
+    opts.logCb,
+  );
+  return await deliverAiItemsToTg(client, opts.items, targetInfo, opts.pushOpts, {
+    logCb: opts.logCb,
+    onDeletedLocal: opts.onDeletedLocal,
+  });
+}
+
+export async function pushAiRecordsToTg(
+  payload: {
+    record_ids?: unknown[];
+    target_mode?: string;
+    target_chat_id?: string;
+    target_title?: string;
+    group_template?: string;
+    album_batch?: boolean;
+    include_source?: boolean;
+    output_dir?: string;
+  },
+  helpers: {
+    presetFolderMap: Map<string, string>;
+    defaultOpts: TgPushOpts;
+    findLocalFile: (opts: {
+      dir: string;
+      filename: string;
+      author: string;
+      presetFolder: string;
+      xPairKey: string;
+      xTweetId: string;
+    }) => string | null;
+    downloadRemoteUrl: (urls: string[]) => Promise<{ bytes: Buffer; ext: string }>;
+  },
+) {
+  if (tgState.stage !== 'authorized' || !tgState.client) {
+    throw new Error('请先登录 Telegram 后再推送到群组');
+  }
+  const client = tgState.client;
+  if (!client.connected) {
+    await client.connect();
+  }
+  const rawIds = Array.isArray(payload.record_ids) ? payload.record_ids : [];
+  const cleanIds = rawIds
+    .map((x) => Math.floor(Number(x)))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  if (cleanIds.length === 0) {
+    throw new Error('请先在 AI 通过库勾选至少一张图片');
+  }
+  const records = getAiFilterRecordsByIds(cleanIds);
+  if (records.length === 0) {
+    throw new Error('未找到选中的 AI 通过记录');
+  }
+
+  const effOpts: TgPushOpts = {
+    enabled: true,
+    targetMode:
+      (payload.target_mode || helpers.defaultOpts.targetMode) === 'existing' ? 'existing' : 'auto_preset',
+    targetChatId: normalizeAiTgTargetChatId(
+      payload.target_chat_id !== undefined ? payload.target_chat_id : helpers.defaultOpts.targetChatId,
+    ),
+    targetTitle: String(payload.target_title || helpers.defaultOpts.targetTitle || '').trim(),
+    groupTemplate: normalizeAiTgGroupTemplate(payload.group_template || helpers.defaultOpts.groupTemplate),
+    albumBatch: payload.album_batch !== undefined ? Boolean(payload.album_batch) : helpers.defaultOpts.albumBatch,
+    includeSource:
+      payload.include_source !== undefined ? Boolean(payload.include_source) : helpers.defaultOpts.includeSource,
+    deleteLocal: false, // manual push never deletes local user files
+  };
+
+  const { resolvedDir } = resolveConfinedOutputDir(payload.output_dir || './downloads');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdl-tg-push-'));
+  const buckets = new Map<string, { presetId: string; presetName: string; items: TgDeliveryItem[] }>();
+
+  try {
+    for (const rec of records) {
+      const pid = String(rec.preset_id || 'preset-default');
+      const pname = String(rec.preset_name || pid);
+      const pk = String(rec.x_pair_key || '').trim();
+      const tid = String(rec.x_tweet_id || '').trim();
+      const origU = String(rec.orig_url || '').trim();
+      const mediaU = String(rec.media_url || '').trim();
+      const author = String(rec.author || '').trim();
+      const fname = String(rec.filename || '').trim() || `ai_${rec.id}.jpg`;
+      const srcU = String(rec.source_url || '').trim();
+      const presetFolder = helpers.presetFolderMap.get(pid) || pname;
+
+      const localFile = helpers.findLocalFile({
+        dir: resolvedDir,
+        filename: fname,
+        author,
+        presetFolder,
+        xPairKey: pk,
+        xTweetId: tid,
+      });
+
+      const isTgRec = pk.startsWith('tg:') || origU.startsWith('tg://');
+      let tgCid = '';
+      let tgMid = 0;
+      if (isTgRec) {
+        const mUri = origU.match(/^tg:\/\/(-?\d+)\/(\d+)$/);
+        if (mUri) {
+          tgCid = mUri[1];
+          tgMid = Number(mUri[2]);
+        } else {
+          const mPk = pk.match(/^tg:(-?\d+)_(\d+)$/);
+          if (mPk) {
+            tgCid = mPk[1];
+            tgMid = Number(mPk[2]);
+          }
+        }
+      }
+
+      const mediaKey = pk || (tgCid && tgMid ? `tg:${tgCid}_${tgMid}` : `rec:${rec.id}`);
+      const itemObj: TgDeliveryItem = {
+        mediaKey,
+        platform: isTgRec ? 'telegram' : 'x',
+        presetId: pid,
+        presetName: pname,
+        localPath: localFile,
+        sourceUrl: srcU,
+        author,
+        sourceChatId: isTgRec ? tgCid : '',
+        tgMsgId: isTgRec ? tgMid : 0,
+        allowDeleteLocal: false,
+        lazyFileLoader: async () => {
+          if (isTgRec && tgCid && tgMid > 0) {
+            const dl = await downloadTgMessageOrigBytes(tgCid, tgMid);
+            const outP = path.join(tmpDir, `${rec.id}_${sanitizeFilenamePart(fname)}`);
+            fs.writeFileSync(outP, dl.bytes);
+            return outP;
+          }
+          const dlUrls = [origU, mediaU].filter((u) => /^https?:\/\//i.test(u));
+          if (dlUrls.length === 0) {
+            throw new Error('本地文件已移除且无可用原图链接');
+          }
+          const dl = await helpers.downloadRemoteUrl(dlUrls);
+          const stem = path.basename(sanitizeFilenamePart(fname), path.extname(fname)) || `x_${rec.id}`;
+          const outP = path.join(tmpDir, `${rec.id}_${stem}.${dl.ext}`);
+          fs.writeFileSync(outP, dl.bytes);
+          return outP;
+        },
+      };
+
+      const bKey = effOpts.targetMode === 'existing' ? '__existing__' : pid;
+      let bucket = buckets.get(bKey);
+      if (!bucket) {
+        bucket = { presetId: pid, presetName: pname, items: [] };
+        buckets.set(bKey, bucket);
+      }
+      bucket.items.push(itemObj);
+    }
+
+    const targetsOut: Array<Record<string, unknown>> = [];
+    let totalSent = 0;
+    let totalSkipped = 0;
+    let totalFailed = 0;
+
+    for (const bucket of buckets.values()) {
+      const targetInfo = await ensureAiTgTargetEntity(client, bucket.presetId, bucket.presetName, effOpts);
+      const res = await deliverAiItemsToTg(client, bucket.items, targetInfo, effOpts);
+      totalSent += res.sent;
+      totalSkipped += res.skippedDup;
+      totalFailed += res.failed;
+      targetsOut.push({
+        chat_id: targetInfo.chatId,
+        title: targetInfo.title,
+        created: targetInfo.created,
+        preset_id: bucket.presetId,
+        preset_name: bucket.presetName,
+        ...res,
+      });
+    }
+
+    return {
+      ok: true,
+      sentCount: totalSent,
+      skippedDupCount: totalSkipped,
+      failedCount: totalFailed,
+      targets: targetsOut,
+      failed: [],
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
 }

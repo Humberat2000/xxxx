@@ -57,7 +57,7 @@ from py_backend.files_service import (
 )
 from py_backend.translate_service import _is_proxy_tcp_reachable
 from py_backend.tasks import task_manager
-from py_backend.tg_service import start_tg_download_task, tg_mgr
+from py_backend.tg_service import push_ai_records_to_tg, start_tg_download_task, tg_mgr
 from py_backend.translate_service import (
     add_builtin_lexicon_category,
     add_builtin_lexicon_word,
@@ -1518,6 +1518,12 @@ async def api_tg_dialogs(refresh: str = Query("0")):
 async def api_tg_run(req: Request):
     payload = await req.json()
     return await start_tg_download_task(payload)
+
+
+@app.post("/api/tg/push-ai-items")
+async def api_tg_push_ai_items(req: Request):
+    payload = await req.json()
+    return await push_ai_records_to_tg(payload if isinstance(payload, dict) else {})
 
 
 if __name__ == "__main__":

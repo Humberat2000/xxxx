@@ -1172,6 +1172,41 @@ def start_x_ai_filtered_task(
     is_sim = bool(payload.get("simulate"))
     task_type = "simulate" if is_sim else "download"
 
+    raw_tag_hint = str(payload.get("query") or payload.get("tags") or "").strip()
+    tg_push_opts: Dict[str, Any] = {
+        "enabled": bool(
+            payload["ai_filter_tg_push_enabled"]
+            if "ai_filter_tg_push_enabled" in payload
+            else ai_cfg.get("ai_filter_tg_push_enabled", False)
+        ),
+        "target_mode": str(payload.get("ai_filter_tg_target_mode") or ai_cfg.get("ai_filter_tg_target_mode") or "auto_preset"),
+        "target_chat_id": config.normalize_ai_tg_target_chat_id(
+            payload.get("ai_filter_tg_target_chat_id")
+            if "ai_filter_tg_target_chat_id" in payload
+            else ai_cfg.get("ai_filter_tg_target_chat_id")
+        ),
+        "target_title": str(payload.get("ai_filter_tg_target_title") or ai_cfg.get("ai_filter_tg_target_title") or "").strip(),
+        "group_template": config.normalize_ai_tg_group_template(
+            payload.get("ai_filter_tg_group_template") or ai_cfg.get("ai_filter_tg_group_template")
+        ),
+        "album_batch": bool(
+            payload["ai_filter_tg_album_batch"]
+            if "ai_filter_tg_album_batch" in payload
+            else ai_cfg.get("ai_filter_tg_album_batch", True)
+        ),
+        "include_source": bool(
+            payload["ai_filter_tg_include_source"]
+            if "ai_filter_tg_include_source" in payload
+            else ai_cfg.get("ai_filter_tg_include_source", True)
+        ),
+        "delete_local": bool(
+            payload["ai_filter_tg_delete_local"]
+            if "ai_filter_tg_delete_local" in payload
+            else ai_cfg.get("ai_filter_tg_delete_local", False)
+        ),
+        "tag_hint": raw_tag_hint[:32],
+    }
+
     skip_by_name = bool(payload.get("skip_existing_by_name", True))
     no_skip = bool(payload.get("no_skip", False))
 
@@ -1399,6 +1434,21 @@ def start_x_ai_filtered_task(
                     task_manager.append_log(f"# [模拟送审] {c['filename']} -> {preset_folder_name}/ | {c['source_url'] or c['thumb_url']}", "simulate", "downloaded")
                 if len(candidates) > 30:
                     task_manager.append_log(f"... 以及其余 {len(candidates) - 30} 张待送审缩略图（模拟模式未调用视觉 API）。", "info")
+                if tg_push_opts.get("enabled"):
+                    try:
+                        from .tg_service import describe_ai_tg_target_preview
+
+                        preview_label = describe_ai_tg_target_preview(
+                            preset_id=active_preset_id,
+                            preset_name=active_preset_name,
+                            opts=tg_push_opts,
+                        )
+                        task_manager.append_log(
+                            f"[试跑预览] {preview_label}（将自动上传本地原图；预计同步通过图片）",
+                            "simulate",
+                        )
+                    except Exception:
+                        pass
                 return
 
             x_proxy = str(config.user_settings.get("proxy") or "").strip()
@@ -1461,6 +1511,66 @@ def start_x_ai_filtered_task(
             state["phase"] = "filtering"
             task_manager.set_ai_filter(state)
             downloaded_count = 0
+            tg_push_enabled = bool(tg_push_opts.get("enabled"))
+            pending_tg_deliveries: List[Dict[str, Any]] = []
+            tg_target_info: Optional[Dict[str, Any]] = None
+            tg_sent_total = 0
+            tg_skipped_dup = 0
+            tg_failed_total = 0
+            tg_deleted_local = 0
+            tg_push_aborted = False
+
+            async def _flush_tg_deliveries(force_all: bool = False) -> None:
+                nonlocal tg_target_info, tg_sent_total, tg_skipped_dup, tg_failed_total, tg_deleted_local, tg_push_aborted
+                if not tg_push_enabled or tg_push_aborted or not pending_tg_deliveries:
+                    return
+                flush_threshold = 10 if bool(tg_push_opts.get("album_batch", True)) else 1
+                if not force_all and len(pending_tg_deliveries) < flush_threshold:
+                    return
+                try:
+                    from .tg_service import tg_mgr, ensure_ai_tg_target_entity, deliver_ai_items_to_tg
+
+                    if tg_mgr.stage != "authorized" or not tg_mgr.client:
+                        tg_push_aborted = True
+                        pending_tg_deliveries.clear()
+                        task_manager.append_log(
+                            "[TG 同步跳过] 尚未登录 Telegram，已保留本地图片（可在 AI 通过库补推）",
+                            "warn",
+                        )
+                        return
+                    client = tg_mgr.client
+                    if not client.is_connected():
+                        await client.connect()
+                    if tg_target_info is None:
+                        tg_target_info = await ensure_ai_tg_target_entity(
+                            client,
+                            preset_id=active_preset_id,
+                            preset_name=active_preset_name,
+                            opts=tg_push_opts,
+                            log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
+                        )
+                    to_send = list(pending_tg_deliveries)
+                    pending_tg_deliveries.clear()
+                    summary = await deliver_ai_items_to_tg(
+                        client,
+                        items=to_send,
+                        target_info=tg_target_info,
+                        opts=tg_push_opts,
+                        log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
+                        stop_ev=stop_ev,
+                    )
+                    tg_sent_total += int(summary.get("sent", 0))
+                    tg_skipped_dup += int(summary.get("skipped_dup", 0))
+                    tg_failed_total += int(summary.get("failed", 0))
+                    tg_deleted_local += int(summary.get("deleted_local", 0))
+                except Exception as push_exc:
+                    tg_push_aborted = True
+                    tg_failed_total += len(pending_tg_deliveries)
+                    pending_tg_deliveries.clear()
+                    task_manager.append_log(
+                        f"[TG 同步异常] 已停止本轮推送（本地已保留文件）: {push_exc}",
+                        "warn",
+                    )
 
             for b_idx in range(total_batches):
                 if (stop_ev and stop_ev.is_set()) or downloaded_count >= max_images:
@@ -1676,6 +1786,19 @@ def start_x_ai_filtered_task(
                                         "success",
                                         "downloaded",
                                     )
+                                    if tg_push_enabled and not tg_push_aborted:
+                                        pending_tg_deliveries.append(
+                                            {
+                                                "media_key": f"x:{cand['pair_key']}",
+                                                "platform": "x",
+                                                "preset_id": active_preset_id,
+                                                "preset_name": active_preset_name,
+                                                "local_path": target_path,
+                                                "source_url": cand["source_url"],
+                                                "author": cand["author"],
+                                            }
+                                        )
+                                        await _flush_tg_deliveries(force_all=False)
                                 else:
                                     src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
                                     task_manager.append_log(
@@ -1692,10 +1815,20 @@ def start_x_ai_filtered_task(
                             )
                         task_manager.set_ai_filter(state)
 
+            if tg_push_enabled and pending_tg_deliveries and not (stop_ev and stop_ev.is_set()):
+                await _flush_tg_deliveries(force_all=True)
+
             state["phase"] = "done"
             task_manager.set_ai_filter(state)
+            tg_note = ""
+            if tg_push_enabled and (tg_sent_total or tg_skipped_dup or tg_failed_total):
+                tg_note = (
+                    f" · TG 同步 {tg_sent_total}（已发跳过 {tg_skipped_dup} / 失败 {tg_failed_total}"
+                    + (f" / 删本地 {tg_deleted_local}" if tg_deleted_local else "")
+                    + "）"
+                )
             task_manager.append_log(
-                f"[AI 完成] 保存 {downloaded_count}/{max_images} · 跳过 {state['skipped']} · 异常 {state['errors']}",
+                f"[AI 完成] 保存 {downloaded_count}/{max_images} · 跳过 {state['skipped']} · 异常 {state['errors']}{tg_note}",
                 "info",
             )
         finally:

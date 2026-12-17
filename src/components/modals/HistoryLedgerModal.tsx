@@ -10,6 +10,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   Trash2,
   X,
   ZoomIn,
@@ -20,6 +21,8 @@ import type {
   AiFilterPromptPreset,
   AiFilterRecord,
   HistoryEntry,
+  TgDialogItem,
+  TgStatus,
 } from '../../types/console';
 import { extractTweetIdFromText, openExternalSafe, resolveRecordJumpUrl } from '../../utils/xQuery';
 import { SelectField } from '../SelectField';
@@ -35,10 +38,16 @@ interface HistoryLedgerModalProps {
   onChanged: (newTotal: number) => void;
   onAiCountsChanged?: (counts: AiFilterCounts) => void;
   onAiRescued?: (msg: string) => void;
+  onAiPushedToTg?: (msg: string) => void;
   outputDir?: string;
   folderMode?: 'flat' | 'author';
   useArchive?: boolean;
   windowsFilenames?: boolean;
+  tgStatus?: TgStatus;
+  tgDialogs?: TgDialogItem[];
+  tgDialogsLoading?: boolean;
+  onRefreshTgDialogs?: () => void;
+  onOpenTgLogin?: () => void;
   onOpenUrl?: (url: string) => void;
 }
 
@@ -177,10 +186,16 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   onChanged,
   onAiCountsChanged,
   onAiRescued,
+  onAiPushedToTg,
   outputDir = './downloads',
   folderMode = 'author',
   useArchive = true,
   windowsFilenames = true,
+  tgStatus,
+  tgDialogs = [],
+  tgDialogsLoading = false,
+  onRefreshTgDialogs,
+  onOpenTgLogin,
   onOpenUrl,
 }) => {
   const openTargetUrl = onOpenUrl || openExternalSafe;
@@ -194,6 +209,9 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [rescuingId, setRescuingId] = useState<number | null>(null);
   const [rejectingId, setRejectingId] = useState<number | null>(null);
+  const [selectedPassedIds, setSelectedPassedIds] = useState<number[]>([]);
+  const [pushTargetValue, setPushTargetValue] = useState<string>('auto_preset');
+  const [pushingToTg, setPushingToTg] = useState(false);
   const [error, setError] = useState('');
   const [statusNotice, setStatusNotice] = useState('');
   const [armedClearAll, setArmedClearAll] = useState(false);
@@ -285,6 +303,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
     setSearch('');
     setArmedClearAll(false);
     setStatusNotice('');
+    setSelectedPassedIds([]);
     setPreviewItem(null);
     void reloadCurrentTab(initialTab, '', nextPreset);
     if (initialTab === 'history') {
@@ -351,6 +370,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
     setActiveTab(tab);
     setArmedClearAll(false);
     setStatusNotice('');
+    setSelectedPassedIds([]);
     void reloadCurrentTab(tab, search, selectedPresetFilter);
   };
 
@@ -464,6 +484,85 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
       setError(formatApiError(err, '移入淘汰失败'));
     } finally {
       setRejectingId(null);
+    }
+  };
+
+  const visiblePassedIds = activeTab === 'passed' ? aiRecords.map((r) => r.id) : [];
+  const selectedPassedSet = new Set(selectedPassedIds);
+  const selectedVisibleIds = visiblePassedIds.filter((id) => selectedPassedSet.has(id));
+  const allVisiblePassedSelected =
+    visiblePassedIds.length > 0 && selectedVisibleIds.length === visiblePassedIds.length;
+
+  const togglePassedSelection = (id: number, checked: boolean) => {
+    setSelectedPassedIds((prev) => {
+      if (checked) return prev.includes(id) ? prev : [...prev, id];
+      return prev.filter((item) => item !== id);
+    });
+  };
+
+  const toggleSelectAllVisiblePassed = () => {
+    if (allVisiblePassedSelected) {
+      setSelectedPassedIds([]);
+    } else {
+      setSelectedPassedIds(visiblePassedIds);
+    }
+  };
+
+  const handleBatchPushToTg = async () => {
+    if (pushingToTg) return;
+    if (!tgStatus?.isAuthorized) {
+      setError('请先登录 Telegram 账号后再推送图片');
+      onOpenTgLogin?.();
+      return;
+    }
+    if (selectedVisibleIds.length === 0) return;
+
+    setPushingToTg(true);
+    setError('');
+    setStatusNotice('');
+    try {
+      const isAutoPreset = pushTargetValue === 'auto_preset';
+      const matchedDialog = tgDialogs.find((d) => d.id === pushTargetValue);
+      const targetTitle = isAutoPreset
+        ? ''
+        : pushTargetValue === 'me'
+          ? 'Saved Messages'
+          : matchedDialog?.title || pushTargetValue;
+
+      const res = await consoleApi.pushAiItemsToTg({
+        record_ids: selectedVisibleIds,
+        target_mode: isAutoPreset ? 'auto_preset' : 'existing',
+        target_chat_id: isAutoPreset ? 'me' : pushTargetValue,
+        target_title: targetTitle,
+        output_dir: outputDir.trim() || './downloads',
+      });
+
+      const targetSummary =
+        res.targets && res.targets.length > 0
+          ? res.targets
+              .map((t) => `${t.title || t.preset_name}${t.created ? '(新建)' : ''}`)
+              .join('、')
+          : '';
+      const parts: string[] = [`TG 推送完成：发送 ${res.sentCount} 条`];
+      if (res.skippedDupCount > 0) parts.push(`跳过已发 ${res.skippedDupCount} 条`);
+      if (res.failedCount > 0) parts.push(`失败 ${res.failedCount} 条`);
+      if (targetSummary) parts.push(`目标：${targetSummary}`);
+      const msg = parts.join('，');
+
+      if (res.sentCount > 0) {
+        setStatusNotice(msg);
+        onAiPushedToTg?.(msg);
+      }
+      if (res.failedCount > 0) {
+        const firstErr = res.failed?.[0]?.error || '部分或全部条目推送失败';
+        setError(res.sentCount > 0 ? `部分推送失败（${res.failedCount} 条）：${firstErr}` : `推送失败：${firstErr}`);
+      } else {
+        setSelectedPassedIds([]);
+      }
+    } catch (err) {
+      setError(formatApiError(err, '推送到 Telegram 失败'));
+    } finally {
+      setPushingToTg(false);
     }
   };
 
@@ -673,6 +772,91 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         {statusNotice && (
           <div className="px-5 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300 border-b border-emerald-200 dark:border-emerald-900 shrink-0">
             {statusNotice}
+          </div>
+        )}
+
+        {activeTab === 'passed' && aiRecords.length > 0 && (
+          <div className="px-5 py-2.5 border-b border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[var(--ui-text)]">
+                <input
+                  id="opt-ledger-passed-select-all"
+                  type="checkbox"
+                  checked={allVisiblePassedSelected}
+                  onChange={toggleSelectAllVisiblePassed}
+                  className="rounded border-[var(--ui-border-strong)] ui-accent-checkbox"
+                />
+                <span className="tabular-nums">
+                  {allVisiblePassedSelected ? '取消全选' : '全选当前'}（已选 {selectedVisibleIds.length} / {visiblePassedIds.length}）
+                </span>
+              </label>
+              {selectedVisibleIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedPassedIds([])}
+                  className="text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  清空选择
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <SelectField
+                id="select-ledger-push-target"
+                ariaLabel="选择推送目标群组"
+                value={pushTargetValue}
+                options={[
+                  { value: 'auto_preset', label: '目标：跟随预设私人群' },
+                  { value: 'me', label: '目标：我的收藏 (Saved Messages)' },
+                  ...tgDialogs.map((d) => ({
+                    value: d.id,
+                    label: `目标：${d.title}`,
+                  })),
+                ]}
+                onChange={setPushTargetValue}
+                size="sm"
+                tone="card"
+              />
+              {tgStatus?.isAuthorized && onRefreshTgDialogs && (
+                <button
+                  type="button"
+                  disabled={tgDialogsLoading}
+                  onClick={onRefreshTgDialogs}
+                  title="刷新 Telegram 对话列表"
+                  aria-label="刷新 Telegram 对话列表"
+                  className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center w-7 h-7 rounded-md cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${tgDialogsLoading ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+              {!tgStatus?.isAuthorized && onOpenTgLogin ? (
+                <button
+                  id="btn-ledger-open-tg-login"
+                  type="button"
+                  onClick={onOpenTgLogin}
+                  className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>登录 TG 后推送</span>
+                </button>
+              ) : (
+                <button
+                  id="btn-ledger-batch-push-tg"
+                  type="button"
+                  disabled={selectedVisibleIds.length === 0 || pushingToTg}
+                  onClick={() => void handleBatchPushToTg()}
+                  className="ui-btn-tactile ui-btn-primary inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>
+                    {pushingToTg
+                      ? '推送中...'
+                      : `推送到 TG${selectedVisibleIds.length > 0 ? ` (${selectedVisibleIds.length})` : ''}`}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -903,12 +1087,24 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                     mediaUrl: rec.media_url,
                   });
               const displayTitle = rec.filename || rec.x_pair_key;
+              const isRowSelected = activeTab === 'passed' && selectedPassedSet.has(rec.id);
               return (
                 <div
                   key={rec.id}
-                  className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-[var(--ui-surface-hover)] transition-colors"
+                  className={`px-5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                    isRowSelected ? 'bg-[var(--ui-accent-soft)]/35' : 'hover:bg-[var(--ui-surface-hover)]'
+                  }`}
                 >
                   <div className="min-w-0 flex-1 flex items-center gap-3">
+                    {activeTab === 'passed' && (
+                      <input
+                        type="checkbox"
+                        aria-label={`选择 ${displayTitle}`}
+                        checked={isRowSelected}
+                        onChange={(e) => togglePassedSelection(rec.id, e.target.checked)}
+                        className="rounded border-[var(--ui-border-strong)] ui-accent-checkbox shrink-0 cursor-pointer"
+                      />
+                    )}
                     <LedgerThumbnail
                       src={thumbSrc}
                       alt={displayTitle}

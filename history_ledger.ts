@@ -356,6 +356,29 @@ function getDb(): DatabaseSync {
       UNIQUE(preset_id, verdict, x_pair_key)
     );
     CREATE INDEX IF NOT EXISTS idx_ai_filter_verdict_tid ON ai_filter_records(verdict, x_tweet_id);
+
+    CREATE TABLE IF NOT EXISTS ai_tg_preset_groups (
+      preset_id TEXT PRIMARY KEY,
+      group_title TEXT NOT NULL,
+      chat_id TEXT NOT NULL,
+      access_hash TEXT DEFAULT '',
+      is_megagroup INTEGER DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_tg_sent_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      target_chat_id TEXT NOT NULL,
+      media_key TEXT NOT NULL,
+      preset_id TEXT DEFAULT '',
+      platform TEXT DEFAULT '',
+      source_url TEXT DEFAULT '',
+      tg_msg_id TEXT DEFAULT '',
+      delivery_mode TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      UNIQUE(target_chat_id, media_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_tg_sent_chat ON ai_tg_sent_records(target_chat_id);
   `);
 
   migrateAiFilterRecordsTable(db);
@@ -1629,3 +1652,163 @@ export function syncDeletedFilesWithLedgers(relPaths: string[]): {
     counts: getAiFilterCounts(),
   };
 }
+
+export interface AiTgPresetGroupRow {
+  preset_id: string;
+  group_title: string;
+  chat_id: string;
+  access_hash: string;
+  is_megagroup: boolean;
+  updated_at: string;
+}
+
+export function getAiTgPresetGroup(presetId: string): AiTgPresetGroupRow | null {
+  const db = getDb();
+  const pid = normalizeRecordPresetId(presetId);
+  const row = db
+    .prepare(
+      'SELECT preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at FROM ai_tg_preset_groups WHERE preset_id = ?',
+    )
+    .get(pid) as
+    | {
+        preset_id: string;
+        group_title: string;
+        chat_id: string;
+        access_hash: string;
+        is_megagroup: number;
+        updated_at: string;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    preset_id: String(row.preset_id || ''),
+    group_title: String(row.group_title || ''),
+    chat_id: String(row.chat_id || ''),
+    access_hash: String(row.access_hash || ''),
+    is_megagroup: Boolean(row.is_megagroup),
+    updated_at: String(row.updated_at || ''),
+  };
+}
+
+export function upsertAiTgPresetGroup(params: {
+  presetId: string;
+  groupTitle: string;
+  chatId: string;
+  accessHash?: string;
+  isMegagroup?: boolean;
+}): void {
+  const db = getDb();
+  const pid = normalizeRecordPresetId(params.presetId);
+  const cleanTitle = String(params.groupTitle || '').trim().slice(0, 128) || pid;
+  const cleanChatId = String(params.chatId || '').trim().slice(0, 64);
+  if (!cleanChatId) return;
+  const cleanHash = String(params.accessHash || '').trim().slice(0, 64);
+  const megaFlag = params.isMegagroup !== false ? 1 : 0;
+  db.prepare(
+    `INSERT INTO ai_tg_preset_groups (preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(preset_id) DO UPDATE SET
+       group_title = excluded.group_title,
+       chat_id = excluded.chat_id,
+       access_hash = excluded.access_hash,
+       is_megagroup = excluded.is_megagroup,
+       updated_at = excluded.updated_at`,
+  ).run(pid, cleanTitle, cleanChatId, cleanHash, megaFlag, formatNowTimestamp());
+}
+
+export function deleteAiTgPresetGroup(presetId: string): void {
+  const db = getDb();
+  const pid = normalizeRecordPresetId(presetId);
+  db.prepare('DELETE FROM ai_tg_preset_groups WHERE preset_id = ?').run(pid);
+}
+
+export function loadAiTgSentKeys(targetChatId: string): Set<string> {
+  const db = getDb();
+  const cid = String(targetChatId || '').trim().slice(0, 64);
+  if (!cid) return new Set();
+  const rows = db
+    .prepare('SELECT media_key FROM ai_tg_sent_records WHERE target_chat_id = ?')
+    .all(cid) as Array<{ media_key: string }>;
+  const out = new Set<string>();
+  for (const r of rows) {
+    const k = String(r.media_key || '').trim();
+    if (k) out.add(k);
+  }
+  return out;
+}
+
+export function recordAiTgSentItems(
+  targetChatId: string,
+  items: Array<{
+    mediaKey: string;
+    presetId?: string;
+    platform?: string;
+    sourceUrl?: string;
+    tgMsgId?: string;
+    deliveryMode?: string;
+  }>,
+): number {
+  const db = getDb();
+  const cid = String(targetChatId || '').trim().slice(0, 64);
+  if (!cid || !Array.isArray(items) || items.length === 0) return 0;
+  const ts = formatNowTimestamp();
+  const stmt = db.prepare(
+    `INSERT INTO ai_tg_sent_records
+       (target_chat_id, media_key, preset_id, platform, source_url, tg_msg_id, delivery_mode, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(target_chat_id, media_key) DO UPDATE SET
+       preset_id = CASE WHEN excluded.preset_id != '' THEN excluded.preset_id ELSE ai_tg_sent_records.preset_id END,
+       tg_msg_id = CASE WHEN excluded.tg_msg_id != '' THEN excluded.tg_msg_id ELSE ai_tg_sent_records.tg_msg_id END,
+       delivery_mode = CASE WHEN excluded.delivery_mode != '' THEN excluded.delivery_mode ELSE ai_tg_sent_records.delivery_mode END,
+       created_at = excluded.created_at`,
+  );
+  let count = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const item of items) {
+      const mkey = String(item.mediaKey || '').trim().slice(0, 200);
+      if (!mkey) continue;
+      const pid = normalizeRecordPresetId(item.presetId || '');
+      const plat = String(item.platform || '').trim().slice(0, 32);
+      const srcUrl = String(item.sourceUrl || '').trim().slice(0, 500);
+      const tgMsgId = String(item.tgMsgId || '').trim().slice(0, 64);
+      const deliveryMode = String(item.deliveryMode || '').trim().slice(0, 32);
+      const r = stmt.run(cid, mkey, pid, plat, srcUrl, tgMsgId, deliveryMode, ts);
+      count += Number(r.changes || 0);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+  return count;
+}
+
+export function getAiFilterRecordsByIds(recordIds: number[]): AiFilterRecordRow[] {
+  const db = getDb();
+  const cleanIds: number[] = [];
+  const seen = new Set<number>();
+  for (const raw of recordIds || []) {
+    const rid = Math.floor(Number(raw));
+    if (Number.isFinite(rid) && rid > 0 && !seen.has(rid)) {
+      seen.add(rid);
+      cleanIds.push(rid);
+    }
+  }
+  if (cleanIds.length === 0) return [];
+  const placeholders = cleanIds.map(() => '?').join(',');
+  return db
+    .prepare(
+      `SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename,
+              media_url, thumb_url, orig_url, source_url, reason, model, created_at
+       FROM ai_filter_records
+       WHERE id IN (${placeholders})
+       ORDER BY id DESC`,
+    )
+    .all(...cleanIds) as unknown as AiFilterRecordRow[];
+}
+

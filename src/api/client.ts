@@ -536,6 +536,40 @@ export const consoleApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  pushAiItemsToTg: (payload: {
+    record_ids: number[];
+    target_mode?: 'auto_preset' | 'existing';
+    target_chat_id?: string;
+    target_title?: string;
+    group_template?: string;
+    album_batch?: boolean;
+    include_source?: boolean;
+    output_dir?: string;
+  }) =>
+    apiJson<{
+      ok: boolean;
+      sentCount: number;
+      skippedDupCount: number;
+      failedCount: number;
+      targets: Array<{
+        chat_id: string;
+        title: string;
+        created: boolean;
+        preset_id: string;
+        preset_name: string;
+        sent: number;
+        forwarded: number;
+        uploaded: number;
+        skipped_dup?: number;
+        skippedDup?: number;
+        failed: number;
+      }>;
+      failed: Array<{ id?: number; key?: string; error?: string }>;
+    }>('/api/tg/push-ai-items', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   pickFolder: (initialDir: string) =>
     apiJson<{ ok: boolean; cancelled?: boolean; unsupported?: boolean; path?: string; detail?: string }>(
       '/api/pick-folder',

@@ -94,6 +94,7 @@ DEFAULT_AI_FILTER_PROMPT_PRESETS = [
 ]
 DEFAULT_AI_FILTER_BATCH_SIZE = 5
 DEFAULT_AI_FILTER_MAX_IMAGES = 100
+DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE = "AI精选 · {preset}"
 DEFAULT_AI_FILTER_SETTINGS: Dict[str, Any] = {
     "ai_filter_enabled": False,
     "ai_filter_batch_size": DEFAULT_AI_FILTER_BATCH_SIZE,
@@ -113,6 +114,14 @@ DEFAULT_AI_FILTER_SETTINGS: Dict[str, Any] = {
     "ai_filter_skip_rejected_preset_ids": [DEFAULT_AI_FILTER_PRESET_ID],
     "ai_filter_skip_passed_preset_ids": [DEFAULT_AI_FILTER_PRESET_ID],
     "ai_filter_max_images": DEFAULT_AI_FILTER_MAX_IMAGES,
+    "ai_filter_tg_push_enabled": False,
+    "ai_filter_tg_target_mode": "auto_preset",
+    "ai_filter_tg_target_chat_id": "",
+    "ai_filter_tg_target_title": "",
+    "ai_filter_tg_group_template": DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
+    "ai_filter_tg_album_batch": True,
+    "ai_filter_tg_include_source": True,
+    "ai_filter_tg_delete_local": False,
 }
 
 MAX_GLOBAL_TOKENS = 393216
@@ -431,6 +440,37 @@ def normalize_ai_filter_prompt_presets(
     return out
 
 
+def normalize_ai_tg_target_chat_id(raw_val: Any) -> str:
+    clean = str(raw_val or "").strip()
+    if not clean:
+        return ""
+    if clean.lower() == "me":
+        return "me"
+    return clean if re.match(r"^-?\d{1,32}$", clean) else ""
+
+
+def normalize_ai_tg_group_template(raw_val: Any) -> str:
+    clean = re.sub(r"[\r\n\t\x00-\x1f]", " ", str(raw_val or ""))
+    clean = re.sub(r"\s+", " ", clean).strip()[:120]
+    return clean or DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE
+
+
+def render_ai_tg_group_title(
+    template: Any,
+    preset_name: Any = "",
+    fallback_tag: Any = "",
+) -> str:
+    clean_preset = re.sub(r"[\r\n\x00-\x1f]", " ", str(preset_name or "")).strip() or "默认预设"
+    clean_tag = re.sub(r"[\r\n\x00-\x1f]", " ", str(fallback_tag or "")).strip() or clean_preset
+    tpl = normalize_ai_tg_group_template(template)
+    rendered = re.sub(r"\{(?:preset|预设名)\}", clean_preset, tpl, flags=re.I)
+    rendered = re.sub(r"\{(?:tag|标签)\}", clean_tag, rendered, flags=re.I)
+    rendered = re.sub(r"\s+", " ", rendered).strip()
+    if not rendered:
+        rendered = f"AI精选 · {clean_preset}"
+    return (rendered[:128].strip() or f"AI精选 · {clean_preset}"[:128])
+
+
 def normalize_ai_filter_settings(
     raw: Optional[Dict[str, Any]],
     fallback: Optional[Dict[str, Any]] = None,
@@ -526,6 +566,32 @@ def normalize_ai_filter_settings(
     if skip_passed and not skip_passed_ids and active_preset_id and "ai_filter_skip_passed_preset_ids" not in src:
         skip_passed_ids = [active_preset_id]
 
+    raw_tg_mode = str(
+        src.get("ai_filter_tg_target_mode")
+        if "ai_filter_tg_target_mode" in src
+        else fb.get("ai_filter_tg_target_mode", "auto_preset")
+    ).strip().lower()
+    tg_target_mode = "existing" if raw_tg_mode == "existing" else "auto_preset"
+    tg_target_chat_id = (
+        normalize_ai_tg_target_chat_id(src.get("ai_filter_tg_target_chat_id"))
+        if "ai_filter_tg_target_chat_id" in src
+        else normalize_ai_tg_target_chat_id(fb.get("ai_filter_tg_target_chat_id"))
+    )
+    tg_target_title = re.sub(
+        r"[\r\n\x00-\x1f]",
+        " ",
+        str(
+            src.get("ai_filter_tg_target_title")
+            if "ai_filter_tg_target_title" in src
+            else fb.get("ai_filter_tg_target_title") or ""
+        ),
+    ).strip()[:128]
+    tg_group_template = (
+        normalize_ai_tg_group_template(src.get("ai_filter_tg_group_template"))
+        if "ai_filter_tg_group_template" in src
+        else normalize_ai_tg_group_template(fb.get("ai_filter_tg_group_template"))
+    )
+
     return {
         "ai_filter_enabled": bool(src.get("ai_filter_enabled")) if "ai_filter_enabled" in src else bool(fb.get("ai_filter_enabled", False)),
         "ai_filter_batch_size": (
@@ -545,6 +611,30 @@ def normalize_ai_filter_settings(
             normalize_ai_filter_max_images(src.get("ai_filter_max_images"))
             if "ai_filter_max_images" in src
             else normalize_ai_filter_max_images(fb.get("ai_filter_max_images"))
+        ),
+        "ai_filter_tg_push_enabled": (
+            bool(src.get("ai_filter_tg_push_enabled"))
+            if "ai_filter_tg_push_enabled" in src
+            else bool(fb.get("ai_filter_tg_push_enabled", False))
+        ),
+        "ai_filter_tg_target_mode": tg_target_mode,
+        "ai_filter_tg_target_chat_id": tg_target_chat_id,
+        "ai_filter_tg_target_title": tg_target_title,
+        "ai_filter_tg_group_template": tg_group_template,
+        "ai_filter_tg_album_batch": (
+            bool(src.get("ai_filter_tg_album_batch"))
+            if "ai_filter_tg_album_batch" in src
+            else bool(fb.get("ai_filter_tg_album_batch", True))
+        ),
+        "ai_filter_tg_include_source": (
+            bool(src.get("ai_filter_tg_include_source"))
+            if "ai_filter_tg_include_source" in src
+            else bool(fb.get("ai_filter_tg_include_source", True))
+        ),
+        "ai_filter_tg_delete_local": (
+            bool(src.get("ai_filter_tg_delete_local"))
+            if "ai_filter_tg_delete_local" in src
+            else bool(fb.get("ai_filter_tg_delete_local", False))
         ),
     }
 
@@ -618,6 +708,26 @@ def mask_secret_key(raw_key: str) -> str:
     return f"{val[:4]}{'•' * min(12, max(4, len(val) - 8))}{val[-4:]}"
 
 
+_FAKE_IP_V4_NET = ipaddress.ip_network("198.18.0.0/15")
+_FAKE_IP_V6_NET = ipaddress.ip_network("fc00::/18")
+
+
+def _is_blocked_api_ip(ip_obj: Any, allow_fake_ip: bool = False) -> bool:
+    if allow_fake_ip:
+        if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _FAKE_IP_V4_NET:
+            return False
+        if not IS_CLOUD_SANDBOX and isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in _FAKE_IP_V6_NET:
+            return False
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
 def _is_disallowed_api_host(hostname: str) -> bool:
     host = (hostname or "").strip().lower().rstrip(".")
     if not host:
@@ -626,14 +736,7 @@ def _is_disallowed_api_host(hostname: str) -> bool:
         return True
     try:
         ip_obj = ipaddress.ip_address(host)
-        return (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_multicast
-            or ip_obj.is_reserved
-            or ip_obj.is_unspecified
-        )
+        return _is_blocked_api_ip(ip_obj, allow_fake_ip=False)
     except ValueError:
         pass
     try:
@@ -641,14 +744,7 @@ def _is_disallowed_api_host(hostname: str) -> bool:
         for info in infos:
             addr = info[4][0]
             ip_obj = ipaddress.ip_address(addr.split("%", 1)[0])
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_multicast
-                or ip_obj.is_reserved
-                or ip_obj.is_unspecified
-            ):
+            if _is_blocked_api_ip(ip_obj, allow_fake_ip=True):
                 return True
     except Exception:
         # Allow domain resolution failures here (e.g. offline/proxy-only environments) as long as hostname itself isn't a blocked IP/local host.
@@ -1610,7 +1706,67 @@ def _parse_windows_proxy_server(raw_server: str) -> str:
     return normalize_proxy_url(raw)
 
 
-def read_windows_system_proxy() -> Dict[str, Any]:
+_LOCAL_PROXY_PROBE_CANDIDATES = (
+    ("127.0.0.1", 7897, "http://127.0.0.1:7897"),
+    ("127.0.0.1", 7890, "http://127.0.0.1:7890"),
+    ("127.0.0.1", 7891, "socks5://127.0.0.1:7891"),
+    ("127.0.0.1", 10809, "http://127.0.0.1:10809"),
+    ("127.0.0.1", 10808, "socks5://127.0.0.1:10808"),
+    ("127.0.0.1", 2081, "http://127.0.0.1:2081"),
+    ("127.0.0.1", 2080, "socks5://127.0.0.1:2080"),
+)
+_LOCAL_PROXY_PROBE_CACHE: Dict[str, Any] = {"ts": 0.0, "proxy": ""}
+
+
+def _is_local_port_listening(host: str, port: int, timeout_sec: float = 0.2) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout_sec):
+            return True
+    except Exception:
+        return False
+
+
+def _probe_active_local_proxy(preferred_proxy: str = "", force: bool = False) -> str:
+    if preferred_proxy:
+        try:
+            parsed = urlparse(normalize_proxy_url(preferred_proxy))
+            host = (parsed.hostname or "").strip().lower().strip("[]")
+            port = parsed.port or (1080 if "socks" in parsed.scheme.lower() else 8080)
+            if host in ("127.0.0.1", "localhost", "::1") and _is_local_port_listening(parsed.hostname or "127.0.0.1", port, 0.2):
+                return normalize_proxy_url(preferred_proxy)
+        except Exception:
+            pass
+
+    import time as _time
+    from concurrent.futures import ThreadPoolExecutor
+
+    now = _time.time()
+    if not force and now - float(_LOCAL_PROXY_PROBE_CACHE.get("ts") or 0.0) < 8.0:
+        return str(_LOCAL_PROXY_PROBE_CACHE.get("proxy") or "")
+
+    found = ""
+    try:
+        with ThreadPoolExecutor(max_workers=len(_LOCAL_PROXY_PROBE_CANDIDATES)) as pool:
+            futures = [
+                (url, pool.submit(_is_local_port_listening, host, port, 0.2))
+                for host, port, url in _LOCAL_PROXY_PROBE_CANDIDATES
+            ]
+            for url, fut in futures:
+                try:
+                    if fut.result(timeout=0.35):
+                        found = url
+                        break
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    _LOCAL_PROXY_PROBE_CACHE["ts"] = _time.time()
+    _LOCAL_PROXY_PROBE_CACHE["proxy"] = found
+    return found
+
+
+def read_windows_system_proxy(force_local_probe: bool = False) -> Dict[str, Any]:
     if sys.platform == "win32":
         try:
             import winreg  # type: ignore
@@ -1627,6 +1783,13 @@ def read_windows_system_proxy() -> Dict[str, Any]:
                 norm = _parse_windows_proxy_server(str(server_val))
                 if norm:
                     return {"enabled": True, "proxy": norm, "detail": f"已读取 Windows 系统代理: {norm}"}
+            local_proxy = _probe_active_local_proxy(str(user_settings.get("proxy") or ""), force=force_local_probe)
+            if local_proxy:
+                return {
+                    "enabled": True,
+                    "proxy": local_proxy,
+                    "detail": f"Windows 系统代理未开启，已探测到本机运行中的代理端口: {local_proxy}",
+                }
             return {"enabled": False, "proxy": "", "detail": "Windows 系统代理当前未开启"}
         except Exception as exc:
             return {"enabled": False, "proxy": "", "detail": f"读取系统代理失败: {exc}"}
@@ -1656,7 +1819,7 @@ def auto_sync_system_proxy(force_enable_auto: bool = False) -> Dict[str, Any]:
             "detail": proxy_sync_state["detail"],
         }
 
-    detected = read_windows_system_proxy()
+    detected = read_windows_system_proxy(force_local_probe=force_enable_auto)
     if detected.get("enabled") and detected.get("proxy"):
         new_proxy = str(detected["proxy"]).strip()
         changed = (user_settings.get("proxy", "") != new_proxy) or (user_settings.get("proxy_mode") != "auto")
@@ -1675,7 +1838,11 @@ def auto_sync_system_proxy(force_enable_auto: bool = False) -> Dict[str, Any]:
             "detail": proxy_sync_state["detail"],
         }
 
-    if force_enable_auto:
+    changed = False
+    if sys.platform == "win32" and detected.get("detail") == "Windows 系统代理当前未开启" and user_settings.get("proxy"):
+        user_settings["proxy"] = ""
+        changed = True
+    if force_enable_auto or changed:
         save_user_settings(user_settings)
     proxy_sync_state["auto_synced"] = False
     proxy_sync_state["detail"] = str(detected.get("detail") or "系统代理当前未开启")

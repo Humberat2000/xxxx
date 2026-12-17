@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -257,6 +258,86 @@ def _is_proxy_tcp_reachable(proxy_url: str, timeout_sec: float = PROXY_PRECHECK_
         return False
 
 
+def _curl_post_json_sync(
+    curl_bin: str,
+    url: str,
+    headers: Dict[str, str],
+    body_bytes: bytes,
+    proxy_url: str,
+    timeout_sec: float,
+    force_ipv4: bool = False,
+) -> Tuple[int, str]:
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+
+    def _esc_cfg(val: str) -> str:
+        return str(val).replace("\\", "\\\\").replace('"', '\\"')
+
+    max_sec = max(10, int(round(timeout_sec)))
+    config_lines = [
+        f'url = "{_esc_cfg(url)}"',
+        'request = "POST"',
+        "connect-timeout = 10",
+        f"max-time = {max_sec}",
+        'write-out = "\\n__HTTP_CODE__:%{http_code}"',
+        "silent",
+        "show-error",
+        f'user-agent = "{ua}"',
+    ]
+    if proxy_url:
+        config_lines.append(f'proxy = "{_esc_cfg(proxy_url)}"')
+    else:
+        config_lines.append('noproxy = "*"')
+    for hk, hv in headers.items():
+        config_lines.append(f'header = "{_esc_cfg(f"{hk}: {hv}")}"')
+    config_lines.append('header = "Content-Type: application/json"')
+    config_lines.append('header = "Accept: application/json"')
+
+    with tempfile.NamedTemporaryFile("wb", suffix=".json", delete=False) as tf:
+        tf.write(body_bytes)
+        tmp_body_path = tf.name
+    try:
+        config_lines.append(f'data-binary = "@{_esc_cfg(tmp_body_path)}"')
+        cmd = [curl_bin, "-K", "-"]
+        if force_ipv4:
+            cmd.insert(1, "-4")
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=("\n".join(config_lines) + "\n").encode("utf-8"),
+                capture_output=True,
+                timeout=timeout_sec + 5.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise GrokTimeoutError("请求超时（超过45秒未响应），请检查网络或稍后重试") from exc
+
+        raw_out = (proc.stdout or b"").decode("utf-8", errors="replace")
+        err_txt = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        marker = "\n__HTTP_CODE__:"
+        has_marker = marker in raw_out
+        status_code = 0
+        resp_body = raw_out
+        if has_marker:
+            resp_body, code_str = raw_out.rsplit(marker, 1)
+            try:
+                status_code = int(code_str.strip() or "0")
+            except ValueError:
+                status_code = 0
+
+        if proc.returncode == 28:
+            raise GrokTimeoutError("请求超时（超过45秒未响应），请检查网络或稍后重试")
+        if proc.returncode != 0 and (not has_marker or status_code == 0):
+            raise RuntimeError(err_txt or f"请求失败 (curl 退出码 {proc.returncode})")
+        if has_marker and status_code == 0:
+            raise RuntimeError(err_txt or "未收到有效的 HTTP 响应")
+        return (status_code if has_marker else 200), resp_body
+    finally:
+        try:
+            os.unlink(tmp_body_path)
+        except Exception:
+            pass
+
+
 def _http_post_json_sync(
     url: str,
     headers: Dict[str, str],
@@ -271,68 +352,7 @@ def _http_post_json_sync(
         curl_bin = shutil.which("curl.exe") or shutil.which("curl")
         if not curl_bin:
             raise RuntimeError("使用 SOCKS 代理需要系统可用 curl")
-
-        def _esc_cfg(val: str) -> str:
-            return str(val).replace("\\", "\\\\").replace('"', '\\"')
-
-        max_sec = max(10, int(round(timeout_sec)))
-        config_lines = [
-            f'url = "{_esc_cfg(url)}"',
-            f'proxy = "{_esc_cfg(proxy_url)}"',
-            'request = "POST"',
-            "connect-timeout = 10",
-            f"max-time = {max_sec}",
-            'write-out = "\\n__HTTP_CODE__:%{http_code}"',
-            "silent",
-            "show-error",
-            f'user-agent = "{ua}"',
-        ]
-        for hk, hv in headers.items():
-            config_lines.append(f'header = "{_esc_cfg(f"{hk}: {hv}")}"')
-        config_lines.append('header = "Content-Type: application/json"')
-        config_lines.append('header = "Accept: application/json"')
-
-        with tempfile.NamedTemporaryFile("wb", suffix=".json", delete=False) as tf:
-            tf.write(body_bytes)
-            tmp_body_path = tf.name
-        try:
-            config_lines.append(f'data-binary = "@{_esc_cfg(tmp_body_path)}"')
-            try:
-                proc = subprocess.run(
-                    [curl_bin, "-K", "-"],
-                    input=("\n".join(config_lines) + "\n").encode("utf-8"),
-                    capture_output=True,
-                    timeout=timeout_sec + 5.0,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise GrokTimeoutError("请求超时（超过45秒未响应），请检查网络或稍后重试") from exc
-
-            raw_out = (proc.stdout or b"").decode("utf-8", errors="replace")
-            err_txt = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
-            marker = "\n__HTTP_CODE__:"
-            has_marker = marker in raw_out
-            status_code = 0
-            resp_body = raw_out
-            if has_marker:
-                resp_body, code_str = raw_out.rsplit(marker, 1)
-                try:
-                    status_code = int(code_str.strip() or "0")
-                except ValueError:
-                    status_code = 0
-
-            if proc.returncode == 28:
-                raise GrokTimeoutError("请求超时（超过45秒未响应），请检查网络或稍后重试")
-            if proc.returncode != 0 and (not has_marker or status_code == 0):
-                raise RuntimeError(err_txt or f"代理请求失败 (curl 退出码 {proc.returncode})")
-            if has_marker and status_code == 0:
-                raise RuntimeError(err_txt or "代理未收到有效的 HTTP 响应")
-            return (status_code if has_marker else 200), resp_body
-        finally:
-            try:
-                os.unlink(tmp_body_path)
-            except Exception:
-                pass
+        return _curl_post_json_sync(curl_bin, url, headers, body_bytes, proxy_url, timeout_sec, force_ipv4=False)
 
     req_headers = {
         "Content-Type": "application/json",
@@ -360,6 +380,25 @@ def _http_post_json_sync(
             err_text = str(he)
         return int(he.code), err_text
     except Exception as exc:
+        err_low = f"{type(exc).__name__}: {exc}".lower()
+        is_handshake_or_connect = (
+            isinstance(exc, ssl.SSLError)
+            or (isinstance(exc, urllib.error.URLError) and isinstance(getattr(exc, "reason", None), ssl.SSLError))
+            or "handshake" in err_low
+            or "ssl" in err_low
+        )
+        if is_handshake_or_connect:
+            curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+            if curl_bin:
+                return _curl_post_json_sync(
+                    curl_bin,
+                    url,
+                    headers,
+                    body_bytes,
+                    proxy_url,
+                    timeout_sec,
+                    force_ipv4=not bool(proxy_url),
+                )
         if _is_timeout_exception(exc):
             raise GrokTimeoutError("请求超时（超过45秒未响应），请检查网络或稍后重试") from exc
         raise
