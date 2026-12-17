@@ -314,6 +314,7 @@ def find_local_thumbnail_file(
     preset_folder: str = "",
     x_pair_key: str = "",
     x_tweet_id: str = "",
+    allow_fuzzy: bool = True,
 ) -> Path | None:
     import time
 
@@ -329,14 +330,16 @@ def find_local_thumbnail_file(
     clean_preset = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(preset_folder or "").strip()).strip()
 
     if clean_fname:
-        rel_candidates: List[Path] = [root / clean_fname]
-        if clean_author:
-            rel_candidates.append(root / "twitter" / clean_author / clean_fname)
-            rel_candidates.append(root / clean_author / clean_fname)
+        rel_candidates: List[Path] = []
         if clean_preset:
-            rel_candidates.append(root / clean_preset / clean_fname)
             if clean_author:
                 rel_candidates.append(root / clean_preset / clean_author / clean_fname)
+            rel_candidates.append(root / clean_preset / clean_fname)
+        rel_candidates.append(root / clean_fname)
+        if clean_author:
+            rel_candidates.append(root / "twitter" / clean_author / clean_fname)
+            rel_candidates.append(root / "telegram" / clean_author / clean_fname)
+            rel_candidates.append(root / clean_author / clean_fname)
         for cand in rel_candidates:
             try:
                 resolved = cand.resolve()
@@ -345,6 +348,9 @@ def find_local_thumbnail_file(
                     return resolved
             except Exception:
                 continue
+
+    if not allow_fuzzy:
+        return None
 
     idx, built_ts = _get_cached_image_index(root)
     hit = _lookup_in_image_index(idx, clean_fname, x_pair_key, x_tweet_id, allow_tid_fallback=True)
@@ -382,12 +388,13 @@ def delete_local_media_for_ai_record(
     if clean_fname:
         rel_candidates: List[Path] = []
         if clean_preset:
-            rel_candidates.append(root / clean_preset / clean_fname)
             if clean_author:
                 rel_candidates.append(root / clean_preset / clean_author / clean_fname)
+            rel_candidates.append(root / clean_preset / clean_fname)
         rel_candidates.append(root / clean_fname)
         if clean_author:
             rel_candidates.append(root / "twitter" / clean_author / clean_fname)
+            rel_candidates.append(root / "telegram" / clean_author / clean_fname)
             rel_candidates.append(root / clean_author / clean_fname)
         for cand in rel_candidates:
             try:
@@ -399,6 +406,9 @@ def delete_local_media_for_ai_record(
                     return True
             except Exception:
                 continue
+
+    if str(x_pair_key or "").startswith("tg:"):
+        return False
 
     idx, _ = _get_cached_image_index(root, force_refresh=True)
     allow_tid = not bool(x_pair_key and "_" in str(x_pair_key))

@@ -919,7 +919,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                           title: displayTitle,
                           subtitle: [
                             rec.preset_name || '默认预设',
-                            rec.author ? `@${rec.author}` : '',
+                            rec.author ? (rec.x_pair_key?.startsWith('tg:') ? rec.author : `@${rec.author}`) : '',
                             rec.reason || '',
                           ]
                             .filter(Boolean)
@@ -938,7 +938,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                         </span>
                         {rec.author && (
                           <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
-                            @{rec.author}
+                            {rec.x_pair_key?.startsWith('tg:') ? rec.author : `@${rec.author}`}
                           </span>
                         )}
                         {rec.model && (

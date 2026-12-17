@@ -72,6 +72,7 @@ import {
   normalizeAdjacentHashtags,
   normalizeTokenKey,
   openExternalSafe,
+  parseCaptureLimitNumber,
   parseSynonymInputList,
   parseTgTagsList,
   reformatKeywordTokensByOrMode,
@@ -428,7 +429,6 @@ export function App() {
   modelParamsRef.current = modelParams;
   const tempSaveTimerRef = useRef<number | null>(null);
   const tempPendingRef = useRef<boolean>(false);
-
   const [aiVisionModelParams, setAiVisionModelParams] = useState<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
   const aiVisionParamsRef = useRef<AiModelParams>(DEFAULT_AI_MODEL_PARAMS);
   aiVisionParamsRef.current = aiVisionModelParams;
@@ -553,6 +553,8 @@ export function App() {
   allLogsRef.current = logs;
 
   const pollOffsetRef = useRef(0);
+  const pollInFlightRef = useRef(false);
+  const pollEpochRef = useRef(0);
   const statusTimerRef = useRef<number | null>(null);
   const startStatusPollingRef = useRef<() => void>(() => {});
   const healthRef = useRef(health);
@@ -760,22 +762,10 @@ export function App() {
           setModelParams((prev) => ({ ...prev, grok_temperature: data.grok_temperature! }));
         }
       }
-      if (!aiVisionPendingRef.current) {
-        if (data.ai_vision_model_params && typeof data.ai_vision_model_params === 'object') {
-          const syncedVision = normalizeAiModelParams(data.ai_vision_model_params, DEFAULT_AI_MODEL_PARAMS, false);
-          aiVisionParamsRef.current = syncedVision;
-          setAiVisionModelParams(syncedVision);
-        } else if (data.ai_vision_reasoning_effort) {
-          setAiVisionModelParams((prev) => {
-            const next = normalizeAiModelParams(
-              { ...prev, grok_reasoning_effort: data.ai_vision_reasoning_effort },
-              prev,
-              false,
-            );
-            aiVisionParamsRef.current = next;
-            return next;
-          });
-        }
+      if (!aiVisionPendingRef.current && data.ai_vision_model_params && typeof data.ai_vision_model_params === 'object') {
+        const syncedVision = normalizeAiModelParams(data.ai_vision_model_params, DEFAULT_AI_MODEL_PARAMS, false);
+        aiVisionParamsRef.current = syncedVision;
+        setAiVisionModelParams(syncedVision);
       }
       if (typeof data.history_count === 'number') {
         setHistoryCount(data.history_count);
@@ -1062,7 +1052,7 @@ export function App() {
           setModelParams(synced);
         }
       } catch (err) {
-        appendUiLog(formatApiError(err, '保存模型参数失败'), 'warn');
+        appendUiLog(formatApiError(err, '保存翻译模型参数失败'), 'warn');
       } finally {
         tempPendingRef.current = false;
       }
@@ -1156,9 +1146,9 @@ export function App() {
                 : ''
             }`
           : '未选模型';
-        appendUiLog(`当前调用模型已切换为: ${effLabel}`, 'info');
+        appendUiLog(`翻译模型已切换为: ${effLabel}`, 'info');
       } catch (err) {
-        appendUiLog(formatApiError(err, '切换当前调用模型失败'), 'warn');
+        appendUiLog(formatApiError(err, '切换翻译模型失败'), 'warn');
         refreshHealth();
       } finally {
         setMainModelSaving(false);
@@ -1176,21 +1166,21 @@ export function App() {
       aiVisionPendingRef.current = true;
       try {
         const res = await consoleApi.saveAiVisionSettings({
-          ai_vision_model_params: nextParams,
           ai_vision_reasoning_effort: nextParams.grok_reasoning_effort,
+          ai_vision_model_params: nextParams,
         });
-        const synced = res.ai_vision_model_params
-          ? normalizeAiModelParams(res.ai_vision_model_params, nextParams, false)
-          : nextParams;
-        aiVisionParamsRef.current = synced;
-        setAiVisionModelParams(synced);
-        setHealth((prev) => ({
-          ...prev,
-          ai_vision_model_params: synced,
-          ai_vision_reasoning_effort: res.ai_vision_reasoning_effort ?? synced.grok_reasoning_effort,
-        }));
+        if (res.ai_vision_model_params && typeof res.ai_vision_model_params === 'object') {
+          const synced = normalizeAiModelParams(res.ai_vision_model_params, nextParams, false);
+          aiVisionParamsRef.current = synced;
+          setAiVisionModelParams(synced);
+          setHealth((prev) => ({
+            ...prev,
+            ai_vision_reasoning_effort: synced.grok_reasoning_effort,
+            ai_vision_model_params: synced,
+          }));
+        }
       } catch (err) {
-        appendUiLog(formatApiError(err, '保存识图专用模型参数失败'), 'warn');
+        appendUiLog(formatApiError(err, '保存识图模型参数失败'), 'warn');
       } finally {
         aiVisionPendingRef.current = false;
       }
@@ -1207,9 +1197,6 @@ export function App() {
       );
       aiVisionParamsRef.current = next;
       setAiVisionModelParams(next);
-      if ('grok_reasoning_effort' in patch) {
-        setHealth((prev) => ({ ...prev, ai_vision_reasoning_effort: next.grok_reasoning_effort }));
-      }
       aiVisionPendingRef.current = true;
       if (aiVisionSaveTimerRef.current !== null) {
         window.clearTimeout(aiVisionSaveTimerRef.current);
@@ -1230,9 +1217,6 @@ export function App() {
       );
       aiVisionParamsRef.current = next;
       setAiVisionModelParams(next);
-      if ('grok_reasoning_effort' in patch) {
-        setHealth((prev) => ({ ...prev, ai_vision_reasoning_effort: next.grok_reasoning_effort }));
-      }
       void persistAiVisionModelParams(next);
     },
     [persistAiVisionModelParams],
@@ -1245,56 +1229,56 @@ export function App() {
     };
     aiVisionParamsRef.current = reset;
     setAiVisionModelParams(reset);
-    setHealth((prev) => ({ ...prev, ai_vision_reasoning_effort: reset.grok_reasoning_effort }));
     void persistAiVisionModelParams(reset);
   }, [persistAiVisionModelParams]);
 
   const handleSaveAiVisionConfig = useCallback(
-    async (nextModel: string, nextEffort: AiReasoningEffort) => {
-      const cleanModel = nextModel.trim();
+    async (nextVisionModel: string, nextEffort: AiReasoningEffort) => {
+      const cleanModel = nextVisionModel.trim();
       setVisionModelSaving(true);
-      const nextVisionParams = normalizeAiModelParams(
+      const nextParams = normalizeAiModelParams(
         { ...aiVisionParamsRef.current, grok_reasoning_effort: nextEffort },
         aiVisionParamsRef.current,
         false,
       );
-      aiVisionParamsRef.current = nextVisionParams;
-      setAiVisionModelParams(nextVisionParams);
+      aiVisionParamsRef.current = nextParams;
+      setAiVisionModelParams(nextParams);
       setHealth((prev) => ({
         ...prev,
         ai_vision_model: cleanModel,
         ai_vision_reasoning_effort: nextEffort,
-        ai_vision_model_params: nextVisionParams,
+        ai_vision_model_params: nextParams,
       }));
       try {
         const res = await consoleApi.saveAiVisionSettings({
           ai_vision_model: cleanModel,
           ai_vision_reasoning_effort: nextEffort,
+          ai_vision_model_params: nextParams,
         });
         const syncedParams = res.ai_vision_model_params
-          ? normalizeAiModelParams(res.ai_vision_model_params, nextVisionParams, false)
-          : nextVisionParams;
+          ? normalizeAiModelParams(res.ai_vision_model_params, nextParams, false)
+          : nextParams;
         aiVisionParamsRef.current = syncedParams;
         setAiVisionModelParams(syncedParams);
         setHealth((prev) => ({
           ...prev,
           ai_vision_model: res.ai_vision_model ?? cleanModel,
-          ai_vision_reasoning_effort: res.ai_vision_reasoning_effort ?? syncedParams.grok_reasoning_effort,
+          ai_vision_reasoning_effort: res.ai_vision_reasoning_effort ?? nextEffort,
           ai_vision_model_params: syncedParams,
           ...(Array.isArray(res.ai_vision_model_catalog)
             ? { ai_vision_model_catalog: res.ai_vision_model_catalog }
             : {}),
         }));
-        const effLabel = res.ai_vision_model
+        const label = res.ai_vision_model
           ? `${res.ai_vision_model}${
               res.ai_vision_reasoning_effort && res.ai_vision_reasoning_effort !== 'auto'
                 ? ` (${res.ai_vision_reasoning_effort})`
                 : ''
             }`
-          : `复用主模型${healthRef.current.grok_model ? ` · ${healthRef.current.grok_model}` : ''}`;
-        appendUiLog(`AI 识图模型已切换为: ${effLabel}`, 'info');
+          : '同翻译模型';
+        appendUiLog(`识图模型已切换为: ${label}`, 'info');
       } catch (err) {
-        appendUiLog(formatApiError(err, '保存识图专用模型失败'), 'warn');
+        appendUiLog(formatApiError(err, '切换识图模型失败'), 'warn');
         refreshHealth();
       } finally {
         setVisionModelSaving(false);
@@ -1315,6 +1299,8 @@ export function App() {
       setFailedRetryInfo(null);
       activeTaskMetaRef.current = { platform: spec.platform, basePayload: spec.payload };
       pollOffsetRef.current = 0;
+      pollEpochRef.current += 1;
+      pollInFlightRef.current = false;
       if (!spec.preserveLogs) {
         const initLogs: LogEntry[] = spec.bannerText
           ? [{ ts: nowHms(), level: 'info', text: spec.bannerText }]
@@ -1339,19 +1325,26 @@ export function App() {
 
   // Poll Task Status
   const pollStatusOnce = useCallback(async () => {
+    if (pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
+    const reqOffset = pollOffsetRef.current;
+    const reqEpoch = pollEpochRef.current;
     try {
-      const st = await consoleApi.getStatus(pollOffsetRef.current);
+      const st = await consoleApi.getStatus(reqOffset);
+      if (reqEpoch !== pollEpochRef.current) return;
       setBackendAvailable(true);
       setTaskStatus(st);
-      if (Array.isArray(st.logs) && st.logs.length > 0) {
-        const combined = [...allLogsRef.current, ...st.logs];
+      const deltaStart = Math.max(0, pollOffsetRef.current - reqOffset);
+      const freshLogs = Array.isArray(st.logs) ? st.logs.slice(deltaStart) : [];
+      if (freshLogs.length > 0) {
+        const combined = [...allLogsRef.current, ...freshLogs];
         allLogsRef.current = combined.length > 5000 ? combined.slice(-4000) : combined;
         setLogs((prev) => {
-          const next = [...prev, ...st.logs];
+          const next = [...prev, ...freshLogs];
           return next.length > 5000 ? next.slice(-4000) : next;
         });
       }
-      pollOffsetRef.current = st.next_offset;
+      pollOffsetRef.current = Math.max(pollOffsetRef.current, st.next_offset);
 
       if (st.status !== 'running') {
         if (statusTimerRef.current !== null) {
@@ -1443,6 +1436,8 @@ export function App() {
         window.clearInterval(statusTimerRef.current);
         statusTimerRef.current = null;
       }
+    } finally {
+      pollInFlightRef.current = false;
     }
   }, [appendUiLog, dispatchTaskSpec, refreshHealth, refreshRecentTasks, showToast]);
 
@@ -1669,7 +1664,9 @@ export function App() {
         if (st.status === 'running') {
           setTaskStatus(st);
           setLogs(st.logs || []);
+          pollEpochRef.current += 1;
           pollOffsetRef.current = st.next_offset || 0;
+          pollInFlightRef.current = false;
           startStatusPolling();
         }
       })
@@ -2888,6 +2885,151 @@ export function App() {
     });
   };
 
+  const resolveAiFilterRunConfig = ():
+    | {
+        ok: true;
+        resolvedPrompt: string;
+        resolvedActivePreset: AiFilterPromptPreset | null;
+        activePresetFolder: string;
+        resolvedPassedIds: string[];
+        resolvedRejectedIds: string[];
+      }
+    | { ok: false; error: string; recovery?: { label: string; run: () => void } } => {
+    let resolvedPresets = Array.isArray(saveOpts.aiFilterPromptPresets)
+      ? [...saveOpts.aiFilterPromptPresets]
+      : [];
+    let resolvedActivePreset =
+      resolvedPresets.find((p) => p.id === saveOpts.aiFilterActivePresetId) ||
+      resolvedPresets.find((p) => p.prompt.trim() === saveOpts.aiFilterPrompt.trim()) ||
+      resolvedPresets[0] ||
+      null;
+    const resolvedPrompt = saveOpts.aiFilterPrompt.replace(/\r\n/g, '\n').trim();
+    let resolvedPassedIds = saveOpts.aiFilterSkipPassedPresetIds || [];
+    let resolvedRejectedIds = saveOpts.aiFilterSkipRejectedPresetIds || [];
+
+    if (saveOpts.aiFilterEnabled && !resolvedPrompt) {
+      return {
+        ok: false,
+        error: '已开启 AI 识图，请先在「AI 识图」中填写筛选提示词。',
+        recovery: {
+          label: '去填写提示词',
+          run: () => setWorkspaceTab('ai'),
+        },
+      };
+    }
+
+    if (saveOpts.aiFilterEnabled && resolvedPrompt) {
+      if (!resolvedActivePreset) {
+        const newId = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const fallbackTitle =
+          resolvedPrompt.replace(/\s+/g, ' ').slice(0, 12) + (resolvedPrompt.length > 12 ? '…' : '');
+        const folderName = sanitizePresetFolderName(
+          fallbackTitle,
+          resolvedPresets.map((p) => p.folderName || p.name),
+          newId,
+        );
+        const created: AiFilterPromptPreset = {
+          id: newId,
+          name: fallbackTitle || `预设 ${resolvedPresets.length + 1}`,
+          prompt: resolvedPrompt,
+          folderName,
+          skipPassedPresetIds: [newId],
+          skipRejectedPresetIds: [newId],
+        };
+        resolvedPresets = [...resolvedPresets, created];
+        resolvedActivePreset = created;
+        resolvedPassedIds = [newId];
+        resolvedRejectedIds = [newId];
+        handleUpdateSaveOpts({
+          aiFilterPromptPresets: resolvedPresets,
+          aiFilterActivePresetId: created.id,
+          aiFilterPrompt: resolvedPrompt,
+          aiFilterSkipPassedPresetIds: resolvedPassedIds,
+          aiFilterSkipRejectedPresetIds: resolvedRejectedIds,
+          aiFilterSkipPassed: true,
+          aiFilterSkipRejected: true,
+        });
+      } else if (resolvedPrompt !== resolvedActivePreset.prompt.trim()) {
+        const isBlankStarter = !resolvedActivePreset.prompt.trim();
+        const diff = calculatePromptDiffRatio(resolvedActivePreset.prompt, resolvedPrompt);
+        const action =
+          aiPromptCommitMode === 'auto'
+            ? (isBlankStarter ? 'update' : diff.suggestedAction)
+            : aiPromptCommitMode;
+        if (action === 'create') {
+          const newId = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+          const fallbackTitle =
+            resolvedPrompt.replace(/\s+/g, ' ').slice(0, 12) + (resolvedPrompt.length > 12 ? '…' : '');
+          const folderName = sanitizePresetFolderName(
+            fallbackTitle,
+            resolvedPresets.map((p) => p.folderName || p.name),
+            newId,
+          );
+          const created: AiFilterPromptPreset = {
+            id: newId,
+            name: fallbackTitle || `预设 ${resolvedPresets.length + 1}`,
+            prompt: resolvedPrompt,
+            folderName,
+            skipPassedPresetIds: [newId],
+            skipRejectedPresetIds: [newId],
+          };
+          resolvedPresets = [...resolvedPresets, created];
+          resolvedActivePreset = created;
+          resolvedPassedIds = [newId];
+          resolvedRejectedIds = [newId];
+          setAiPromptCommitMode('auto');
+          handleUpdateSaveOpts({
+            aiFilterPromptPresets: resolvedPresets,
+            aiFilterActivePresetId: created.id,
+            aiFilterPrompt: resolvedPrompt,
+            aiFilterSkipPassedPresetIds: resolvedPassedIds,
+            aiFilterSkipRejectedPresetIds: resolvedRejectedIds,
+            aiFilterSkipPassed: true,
+            aiFilterSkipRejected: true,
+          });
+          appendUiLog(
+            `检测到提示词改动 ${diff.diffPct}%（超过 45%），已自动新建预设「${created.name}」与独立保存子目录 ${folderName}/`,
+            'info',
+          );
+        } else {
+          const targetId = resolvedActivePreset.id;
+          resolvedPresets = resolvedPresets.map((p) =>
+            p.id === targetId ? { ...p, prompt: resolvedPrompt } : p,
+          );
+          resolvedActivePreset = resolvedPresets.find((p) => p.id === targetId) || resolvedActivePreset;
+          setAiPromptCommitMode('auto');
+          handleUpdateSaveOpts({
+            aiFilterPromptPresets: resolvedPresets,
+            aiFilterPrompt: resolvedPrompt,
+          });
+        }
+      }
+    }
+
+    const activePresetFolder =
+      resolvedActivePreset?.folderName ||
+      (resolvedActivePreset
+        ? sanitizePresetFolderName(resolvedActivePreset.name, [], resolvedActivePreset.id)
+        : '');
+
+    if (saveOpts.aiFilterEnabled && resolvedActivePreset && activePresetFolder) {
+      void handleEnsurePresetFolder({
+        folderName: activePresetFolder,
+        presetId: resolvedActivePreset.id,
+        presetName: resolvedActivePreset.name,
+      });
+    }
+
+    return {
+      ok: true,
+      resolvedPrompt,
+      resolvedActivePreset,
+      activePresetFolder,
+      resolvedPassedIds,
+      resolvedRejectedIds,
+    };
+  };
+
   const buildCurrentTaskSpec = (
     simulate: boolean,
   ):
@@ -2933,6 +3075,9 @@ export function App() {
         };
       }
 
+      const aiRes = resolveAiFilterRunConfig();
+      if (!aiRes.ok) return aiRes;
+
       const filenameTpl =
         saveOpts.advFilenameSelect === 'custom'
           ? saveOpts.advFilenameCustom.trim() || '{tweet_id}_{num}.{extension}'
@@ -2946,134 +3091,6 @@ export function App() {
             ? 'videos'
             : 'all';
       const abortVal = saveOpts.advAbortAfter ? Number(saveOpts.advAbortAfter) : 0;
-
-      let resolvedPresets = Array.isArray(saveOpts.aiFilterPromptPresets)
-        ? [...saveOpts.aiFilterPromptPresets]
-        : [];
-      let resolvedActivePreset =
-        resolvedPresets.find((p) => p.id === saveOpts.aiFilterActivePresetId) ||
-        resolvedPresets.find((p) => p.prompt.trim() === saveOpts.aiFilterPrompt.trim()) ||
-        resolvedPresets[0] ||
-        null;
-      let resolvedPrompt = saveOpts.aiFilterPrompt.replace(/\r\n/g, '\n').trim();
-      let resolvedPassedIds = saveOpts.aiFilterSkipPassedPresetIds || [];
-      let resolvedRejectedIds = saveOpts.aiFilterSkipRejectedPresetIds || [];
-
-      if (saveOpts.aiFilterEnabled && !resolvedPrompt) {
-        return {
-          ok: false,
-          error: '已开启 AI 识图，请先在「AI 识图」中填写筛选提示词。',
-          recovery: {
-            label: '去填写提示词',
-            run: () => {
-              setActivePlatform('x');
-              setWorkspaceTab('ai');
-            },
-          },
-        };
-      }
-
-      if (saveOpts.aiFilterEnabled && resolvedPrompt) {
-        if (!resolvedActivePreset) {
-          const newId = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-          const fallbackTitle =
-            resolvedPrompt.replace(/\s+/g, ' ').slice(0, 12) + (resolvedPrompt.length > 12 ? '…' : '');
-          const folderName = sanitizePresetFolderName(
-            fallbackTitle,
-            resolvedPresets.map((p) => p.folderName || p.name),
-            newId,
-          );
-          const created: AiFilterPromptPreset = {
-            id: newId,
-            name: fallbackTitle || `预设 ${resolvedPresets.length + 1}`,
-            prompt: resolvedPrompt,
-            folderName,
-            skipPassedPresetIds: [newId],
-            skipRejectedPresetIds: [newId],
-          };
-          resolvedPresets = [...resolvedPresets, created];
-          resolvedActivePreset = created;
-          resolvedPassedIds = [newId];
-          resolvedRejectedIds = [newId];
-          handleUpdateSaveOpts({
-            aiFilterPromptPresets: resolvedPresets,
-            aiFilterActivePresetId: created.id,
-            aiFilterPrompt: resolvedPrompt,
-            aiFilterSkipPassedPresetIds: resolvedPassedIds,
-            aiFilterSkipRejectedPresetIds: resolvedRejectedIds,
-            aiFilterSkipPassed: true,
-            aiFilterSkipRejected: true,
-          });
-        } else if (resolvedPrompt !== resolvedActivePreset.prompt.trim()) {
-          const isBlankStarter = !resolvedActivePreset.prompt.trim();
-          const diff = calculatePromptDiffRatio(resolvedActivePreset.prompt, resolvedPrompt);
-          const action =
-            aiPromptCommitMode === 'auto'
-              ? (isBlankStarter ? 'update' : diff.suggestedAction)
-              : aiPromptCommitMode;
-          if (action === 'create') {
-            const newId = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-            const fallbackTitle =
-              resolvedPrompt.replace(/\s+/g, ' ').slice(0, 12) + (resolvedPrompt.length > 12 ? '…' : '');
-            const folderName = sanitizePresetFolderName(
-              fallbackTitle,
-              resolvedPresets.map((p) => p.folderName || p.name),
-              newId,
-            );
-            const created: AiFilterPromptPreset = {
-              id: newId,
-              name: fallbackTitle || `预设 ${resolvedPresets.length + 1}`,
-              prompt: resolvedPrompt,
-              folderName,
-              skipPassedPresetIds: [newId],
-              skipRejectedPresetIds: [newId],
-            };
-            resolvedPresets = [...resolvedPresets, created];
-            resolvedActivePreset = created;
-            resolvedPassedIds = [newId];
-            resolvedRejectedIds = [newId];
-            setAiPromptCommitMode('auto');
-            handleUpdateSaveOpts({
-              aiFilterPromptPresets: resolvedPresets,
-              aiFilterActivePresetId: created.id,
-              aiFilterPrompt: resolvedPrompt,
-              aiFilterSkipPassedPresetIds: resolvedPassedIds,
-              aiFilterSkipRejectedPresetIds: resolvedRejectedIds,
-              aiFilterSkipPassed: true,
-              aiFilterSkipRejected: true,
-            });
-            appendUiLog(
-              `检测到提示词改动 ${diff.diffPct}%（超过 45%），已自动新建预设「${created.name}」与独立保存子目录 ${folderName}/`,
-              'info',
-            );
-          } else {
-            const targetId = resolvedActivePreset.id;
-            resolvedPresets = resolvedPresets.map((p) =>
-              p.id === targetId ? { ...p, prompt: resolvedPrompt } : p,
-            );
-            resolvedActivePreset = resolvedPresets.find((p) => p.id === targetId) || resolvedActivePreset;
-            setAiPromptCommitMode('auto');
-            handleUpdateSaveOpts({
-              aiFilterPromptPresets: resolvedPresets,
-              aiFilterPrompt: resolvedPrompt,
-            });
-          }
-        }
-      }
-
-      const activePresetFolder =
-        resolvedActivePreset?.folderName ||
-        (resolvedActivePreset
-          ? sanitizePresetFolderName(resolvedActivePreset.name, [], resolvedActivePreset.id)
-          : '');
-
-      if (saveOpts.aiFilterEnabled && resolvedActivePreset && activePresetFolder) {
-        void handleEnsurePresetFolder({
-          folderName: activePresetFolder,
-          presetId: resolvedActivePreset.id,
-          presetName: resolvedActivePreset.name,
-        });
-      }
 
       const payload: Record<string, unknown> = {
         mode: xMode,
@@ -3115,8 +3132,8 @@ export function App() {
         custom_filter: saveOpts.advCustomFilter,
         filesize_min: saveOpts.advFilesizeMin,
         filesize_max: saveOpts.advFilesizeMax,
-        range: saveOpts.advRange,
-        range_limit: saveOpts.advRange,
+        range: saveOpts.advRange.trim() === '0' ? '' : saveOpts.advRange.trim(),
+        range_limit: saveOpts.advRange.trim() === '0' ? '' : saveOpts.advRange.trim(),
         filename_template: filenameTpl,
         abort_after: abortVal,
         abort_after_skips: abortVal,
@@ -3129,18 +3146,18 @@ export function App() {
         no_skip: saveOpts.advNoSkip,
         ai_filter_enabled: saveOpts.aiFilterEnabled,
         ai_filter_batch_size: saveOpts.aiFilterBatchSize,
-        ai_filter_prompt: resolvedPrompt || saveOpts.aiFilterPrompt,
-        ai_filter_active_preset_id: resolvedActivePreset?.id || '',
-        ai_filter_active_preset_name: resolvedActivePreset?.name || '',
-        ai_filter_active_preset_folder: activePresetFolder,
+        ai_filter_prompt: aiRes.resolvedPrompt || saveOpts.aiFilterPrompt,
+        ai_filter_active_preset_id: aiRes.resolvedActivePreset?.id || '',
+        ai_filter_active_preset_name: aiRes.resolvedActivePreset?.name || '',
+        ai_filter_active_preset_folder: aiRes.activePresetFolder,
         ai_filter_error_policy: saveOpts.aiFilterErrorPolicy,
         ai_filter_skip_rejected: saveOpts.aiFilterSkipRejected,
         ai_filter_skip_passed: saveOpts.aiFilterSkipPassed,
-        ai_filter_skip_rejected_preset_ids: resolvedRejectedIds,
-        ai_filter_skip_passed_preset_ids: resolvedPassedIds,
+        ai_filter_skip_rejected_preset_ids: aiRes.resolvedRejectedIds,
+        ai_filter_skip_passed_preset_ids: aiRes.resolvedPassedIds,
         ai_filter_max_images: saveOpts.aiFilterMaxImages,
-        ai_vision_model: health.ai_vision_model || '',
-        ai_vision_reasoning_effort: aiVisionParamsRef.current.grok_reasoning_effort || health.ai_vision_reasoning_effort || 'auto',
+        ai_vision_model: (health.ai_vision_model || '').trim(),
+        ai_vision_reasoning_effort: health.ai_vision_reasoning_effort || 'auto',
         ai_vision_model_params: aiVisionParamsRef.current,
       };
 
@@ -3177,12 +3194,28 @@ export function App() {
     ) {
       return { ok: false, error: '多选模式下请至少勾选 1 个 Telegram 群组或频道。' };
     }
+    if (saveOpts.aiFilterEnabled && tgForm.mediaType === 'videos') {
+      return {
+        ok: false,
+        error: '已开启 AI 识图（仅支持图片筛查），当前 TG 媒体类型为「仅视频」，请切换为「仅照片」或「全部」。',
+        recovery: {
+          label: '切换为仅照片',
+          run: () => {
+            setTgForm((prev) => ({ ...prev, mediaType: 'photos' }));
+            setWorkspaceTab('target');
+          },
+        },
+      };
+    }
+
+    const aiRes = resolveAiFilterRunConfig();
+    if (!aiRes.ok) return aiRes;
 
     const tgTpl =
       saveOpts.tgFilenameSelect === 'custom'
         ? saveOpts.tgFilenameCustom.trim() || '{msg_id}_{file_name}'
         : saveOpts.tgFilenameSelect;
-    const limitVal = tgForm.messageLimit ? Number(tgForm.messageLimit) : 0;
+    const limitVal = saveOpts.aiFilterEnabled ? 0 : parseCaptureLimitNumber(tgForm.messageLimit);
     const tagModeVal = tgForm.tagOr ? 'or' : 'and';
 
     const payload: Record<string, unknown> = {
@@ -3213,8 +3246,24 @@ export function App() {
       caption_mode: saveOpts.captionMode,
       use_archive: saveOpts.useArchive,
       skip_existing_by_name: saveOpts.skipExistingByName,
+      no_skip: saveOpts.advNoSkip,
       filename_template: tgTpl,
       tg_filename_template: tgTpl,
+      ai_filter_enabled: saveOpts.aiFilterEnabled,
+      ai_filter_batch_size: saveOpts.aiFilterBatchSize,
+      ai_filter_prompt: aiRes.resolvedPrompt || saveOpts.aiFilterPrompt,
+      ai_filter_active_preset_id: aiRes.resolvedActivePreset?.id || '',
+      ai_filter_active_preset_name: aiRes.resolvedActivePreset?.name || '',
+      ai_filter_active_preset_folder: aiRes.activePresetFolder,
+      ai_filter_error_policy: saveOpts.aiFilterErrorPolicy,
+      ai_filter_skip_rejected: saveOpts.aiFilterSkipRejected,
+      ai_filter_skip_passed: saveOpts.aiFilterSkipPassed,
+      ai_filter_skip_rejected_preset_ids: aiRes.resolvedRejectedIds,
+      ai_filter_skip_passed_preset_ids: aiRes.resolvedPassedIds,
+      ai_filter_max_images: saveOpts.aiFilterMaxImages,
+      ai_vision_model: (health.ai_vision_model || '').trim(),
+      ai_vision_reasoning_effort: health.ai_vision_reasoning_effort || 'auto',
+      ai_vision_model_params: aiVisionParamsRef.current,
     };
 
     const tgLabelBase =
@@ -3383,6 +3432,8 @@ export function App() {
     if (taskStatus.status === 'running') return;
     try {
       pollOffsetRef.current = 0;
+      pollEpochRef.current += 1;
+      pollInFlightRef.current = false;
       setLogs([]);
       await consoleApi.updateCore();
       startStatusPolling();
@@ -3416,8 +3467,7 @@ export function App() {
     }
   };
 
-  const effectiveWorkspaceTab: WorkspaceTab =
-    activePlatform === 'telegram' && workspaceTab === 'ai' ? 'target' : workspaceTab;
+  const effectiveWorkspaceTab: WorkspaceTab = workspaceTab;
 
   const hasBoundVisionModel = (health.ai_vision_model_catalog || []).some(
     (it) => it.bound && it.available,
@@ -3464,7 +3514,7 @@ export function App() {
         },
       });
     }
-    if (activePlatform === 'x' && saveOpts.aiFilterEnabled && effectiveWorkspaceTab !== 'ai') {
+    if (saveOpts.aiFilterEnabled && effectiveWorkspaceTab !== 'ai') {
       if (!hasBoundVisionModel) {
         readinessBlockers.push({
           id: 'missing-ai-model',
@@ -3483,11 +3533,21 @@ export function App() {
           text: '已开启 AI 识图，但筛选提示词为空。',
           actionLabel: '填写提示词',
           onAction: () => {
-            setActivePlatform('x');
             setWorkspaceTab('ai');
           },
         });
       }
+    }
+    if (activePlatform === 'telegram' && saveOpts.aiFilterEnabled && tgForm.mediaType === 'videos') {
+      readinessBlockers.push({
+        id: 'tg-ai-videos-conflict',
+        tone: 'warning',
+        text: '已开启 AI 识图，当前 TG 媒体类型为「仅视频」无法进行图片筛选。',
+        actionLabel: '改为仅照片',
+        onAction: () => {
+          setTgForm((prev) => ({ ...prev, mediaType: 'photos' }));
+        },
+      });
     }
     if (activePlatform === 'telegram' && !tgStatus.isAuthorized) {
       readinessBlockers.push({
@@ -3509,6 +3569,26 @@ export function App() {
         onOpenTgLogin={() => setTgAuthOpen(true)}
         darkMode={darkMode}
         onToggleTheme={() => setDarkMode((d) => !d)}
+        activeModel={(health.grok_model || '').trim()}
+        modelParams={modelParams}
+        modelCatalog={health.ai_vision_model_catalog || []}
+        mainModelSaving={mainModelSaving}
+        onChangeMainModel={handleSaveMainModelConfig}
+        onChangeModelParams={handleChangeModelParams}
+        onCommitModelParams={handleCommitModelParams}
+        onResetModelParams={handleResetModelParams}
+        aiVisionModel={(health.ai_vision_model || '').trim()}
+        aiVisionReasoningEffort={health.ai_vision_reasoning_effort || 'auto'}
+        aiVisionModelParams={aiVisionModelParams}
+        visionModelSaving={visionModelSaving}
+        onChangeVisionConfig={handleSaveAiVisionConfig}
+        onChangeVisionModelParams={handleChangeVisionModelParams}
+        onCommitVisionModelParams={handleCommitVisionModelParams}
+        onResetVisionModelParams={handleResetVisionModelParams}
+        onOpenModelSettings={() => {
+          setSettingsInitialTab('models');
+          setSettingsModalOpen(true);
+        }}
       />
 
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
@@ -3517,13 +3597,9 @@ export function App() {
           activePlatform={activePlatform}
           onSwitchPlatform={(p) => {
             setActivePlatform(p);
-            if (p === 'telegram' && workspaceTab === 'ai') {
-              setWorkspaceTab('target');
-            }
           }}
           workspaceTab={effectiveWorkspaceTab}
           onSelectWorkspaceTab={(tab) => {
-            if (tab === 'ai') setActivePlatform('x');
             setWorkspaceTab(tab);
           }}
           saveOpts={saveOpts}
@@ -3701,104 +3777,72 @@ export function App() {
                 linksLexiconOpen={lexiconPanels.links}
                 onToggleLinksLexicon={() => handleToggleLexicon('links')}
                 onCloseLinksLexicon={() => handleCloseLexicon('links')}
-                activeModel={health.grok_model || ''}
-                modelParams={modelParams}
-                modelCatalog={health.ai_vision_model_catalog || []}
-                mainModelSaving={mainModelSaving}
-                onChangeMainModel={handleSaveMainModelConfig}
-                onOpenModelSettings={() => {
-                  setSettingsInitialTab('models');
-                  setSettingsModalOpen(true);
-                }}
-                onChangeModelParams={handleChangeModelParams}
-                onCommitModelParams={handleCommitModelParams}
-                onResetModelParams={handleResetModelParams}
+                advRange={saveOpts.advRange}
+                aiFilterEnabled={saveOpts.aiFilterEnabled}
+                onChangeAdvRange={(advRange) => handleUpdateSaveOpts({ advRange })}
               />
-            ) : (
-              <TelegramWorkspace
-                tgStatus={tgStatus}
-                dialogs={tgDialogs}
-                dialogsLoading={tgDialogsLoading}
-                folders={tgFolders}
-                form={tgForm}
-                onUpdateForm={(patch) => {
-                  setTgForm((prev) => ({ ...prev, ...patch }));
-                  if (typeof patch.tagsInput === 'string') {
-                    scheduleTranslatorSync('tg', patch.tagsInput);
-                  }
-                }}
-                onToggleTagOr={handleToggleTgTagOr}
-                translator={translators.tg}
-                onToggleTranslator={() => handleToggleTranslator('tg')}
-                lexiconOpen={lexiconPanels.tg}
-                onToggleLexicon={() => handleToggleLexicon('tg')}
-                onCloseLexicon={() => handleCloseLexicon('tg')}
-                onTranslatorAction={(action) => handleTranslatorAction('tg', action)}
-                lexiconWords={lexiconWords}
-                lexiconEntries={lexiconEntries}
-                lexiconCategories={lexiconCategories}
-                onAddLexiconWord={handleAddLexiconWord}
-                onUpdateLexiconEntry={handleUpdateLexiconEntry}
-                onDeleteLexiconWord={handleDeleteLexiconWord}
-                onRecordLexiconClick={handleRecordLexiconClick}
-                onMoveLexiconWord={handleMoveLexiconWord}
-                onReorderLexiconWord={handleReorderLexiconWord}
-                onAddLexiconCategory={handleAddLexiconCategory}
-                onDeleteLexiconCategory={handleDeleteLexiconCategory}
-                onReorderLexiconCategories={handleReorderLexiconCategories}
-                onOpenTgLogin={() => setTgAuthOpen(true)}
-                onRefreshDialogs={() => refreshTgDialogs(true)}
-                activeModel={health.grok_model || ''}
-                modelParams={modelParams}
-                modelCatalog={health.ai_vision_model_catalog || []}
-                mainModelSaving={mainModelSaving}
-                onChangeMainModel={handleSaveMainModelConfig}
-                onOpenModelSettings={() => {
-                  setSettingsInitialTab('models');
-                  setSettingsModalOpen(true);
-                }}
-                onChangeModelParams={handleChangeModelParams}
-                onCommitModelParams={handleCommitModelParams}
-                onResetModelParams={handleResetModelParams}
+                ) : (
+                  <TelegramWorkspace
+                    tgStatus={tgStatus}
+                    dialogs={tgDialogs}
+                    dialogsLoading={tgDialogsLoading}
+                    folders={tgFolders}
+                    form={tgForm}
+                    onUpdateForm={(patch) => {
+                      setTgForm((prev) => ({ ...prev, ...patch }));
+                      if (typeof patch.tagsInput === 'string') {
+                        scheduleTranslatorSync('tg', patch.tagsInput);
+                      }
+                    }}
+                    onToggleTagOr={handleToggleTgTagOr}
+                    translator={translators.tg}
+                    onToggleTranslator={() => handleToggleTranslator('tg')}
+                    lexiconOpen={lexiconPanels.tg}
+                    onToggleLexicon={() => handleToggleLexicon('tg')}
+                    onCloseLexicon={() => handleCloseLexicon('tg')}
+                    onTranslatorAction={(action) => handleTranslatorAction('tg', action)}
+                    lexiconWords={lexiconWords}
+                    lexiconEntries={lexiconEntries}
+                    lexiconCategories={lexiconCategories}
+                    onAddLexiconWord={handleAddLexiconWord}
+                    onUpdateLexiconEntry={handleUpdateLexiconEntry}
+                    onDeleteLexiconWord={handleDeleteLexiconWord}
+                    onRecordLexiconClick={handleRecordLexiconClick}
+                    onMoveLexiconWord={handleMoveLexiconWord}
+                    onReorderLexiconWord={handleReorderLexiconWord}
+                    onAddLexiconCategory={handleAddLexiconCategory}
+                    onDeleteLexiconCategory={handleDeleteLexiconCategory}
+                    onReorderLexiconCategories={handleReorderLexiconCategories}
+                    onOpenTgLogin={() => setTgAuthOpen(true)}
+                    onRefreshDialogs={() => refreshTgDialogs(true)}
+                    aiFilterEnabled={saveOpts.aiFilterEnabled}
                   />
                 )}
               </div>
-
-              {activePlatform === 'x' && (
-                <div className={effectiveWorkspaceTab === 'ai' ? 'ui-view-switch block' : 'hidden'}>
-                  <AiVisionFilterPanel
-                    saveOpts={saveOpts}
-                    onUpdateSaveOpts={handleUpdateSaveOpts}
-                    activeModel={health.grok_model || ''}
-                    aiVisionModel={health.ai_vision_model || ''}
-                    aiVisionReasoningEffort={aiVisionModelParams.grok_reasoning_effort || health.ai_vision_reasoning_effort || 'auto'}
-                    aiVisionModelParams={aiVisionModelParams}
-                    visionModelCatalog={health.ai_vision_model_catalog || []}
-                    visionModelSaving={visionModelSaving}
-                    onChangeVisionConfig={handleSaveAiVisionConfig}
-                    onChangeVisionModelParams={handleChangeVisionModelParams}
-                    onCommitVisionModelParams={handleCommitVisionModelParams}
-                    onResetVisionModelParams={handleResetVisionModelParams}
-                    onOpenModelSettings={() => {
-                      setSettingsInitialTab('models');
-                      setSettingsModalOpen(true);
-                    }}
-                    healthLoaded={healthLoaded}
-                    aiRejectedCount={aiFilterCounts.rejected}
-                    aiPassedCount={aiFilterCounts.passed}
-                    aiFilterCounts={aiFilterCounts}
-                    promptCommitMode={aiPromptCommitMode}
-                    onChangePromptCommitMode={setAiPromptCommitMode}
-                    onEnsurePresetFolder={handleEnsurePresetFolder}
-                    onOpenAiFilterHistory={(tab, presetId) => {
-                      setHistoryModalTab(tab);
-                      setHistoryModalPresetId(presetId || 'all');
-                      setHistoryModalOpen(true);
-                    }}
-                    isActive={effectiveWorkspaceTab === 'ai'}
-                  />
-                </div>
-              )}
+              <div className={effectiveWorkspaceTab === 'ai' ? 'ui-view-switch block' : 'hidden'}>
+                <AiVisionFilterPanel
+                  saveOpts={saveOpts}
+                  onUpdateSaveOpts={handleUpdateSaveOpts}
+                  visionModelCatalog={health.ai_vision_model_catalog || []}
+                  onOpenModelSettings={() => {
+                    setSettingsInitialTab('models');
+                    setSettingsModalOpen(true);
+                  }}
+                  healthLoaded={healthLoaded}
+                  aiRejectedCount={aiFilterCounts.rejected}
+                  aiPassedCount={aiFilterCounts.passed}
+                  aiFilterCounts={aiFilterCounts}
+                  promptCommitMode={aiPromptCommitMode}
+                  onChangePromptCommitMode={setAiPromptCommitMode}
+                  onEnsurePresetFolder={handleEnsurePresetFolder}
+                  onOpenAiFilterHistory={(tab, presetId) => {
+                    setHistoryModalTab(tab);
+                    setHistoryModalPresetId(presetId || 'all');
+                    setHistoryModalOpen(true);
+                  }}
+                  isActive={effectiveWorkspaceTab === 'ai'}
+                />
+              </div>
             </div>
           </main>
 
@@ -3881,6 +3925,7 @@ export function App() {
         onClose={() => setSettingsModalOpen(false)}
         onSaved={() => {
           tempPendingRef.current = false;
+          aiVisionPendingRef.current = false;
           refreshHealth();
           appendUiLog('设置与模型已保存生效。', 'success');
           showToast({ tone: 'success', message: '设置已保存生效' });

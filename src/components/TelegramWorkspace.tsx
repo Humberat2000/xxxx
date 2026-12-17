@@ -15,10 +15,7 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import type { AiReasoningEffort } from '../../ai_model_params';
 import type {
-  AiModelParams,
-  AiVisionModelCatalogItem,
   BuiltinLexiconEntry,
   BuiltinLexiconMutationResult,
   BuiltinLexiconUpdatePayload,
@@ -29,13 +26,14 @@ import type {
   TranslateLangCode,
   TranslatorState,
 } from '../types/console';
-import { getAllChatsScopeLabel } from '../utils/xQuery';
+import {
+  getAllChatsScopeLabel,
+  parseCaptureLimitNumber,
+} from '../utils/xQuery';
 import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
 import { KeywordSuggestInput } from './KeywordSuggestInput';
 import { KeywordTranslator } from './KeywordTranslator';
-import { ModelParamsPopoverButton } from './ModelParamsControl';
 import { SelectField } from './SelectField';
-import { ModelCascadingPicker } from './VisionModelCascadingPicker';
 
 interface TelegramWorkspaceProps {
   tgStatus: TgStatus;
@@ -87,15 +85,7 @@ interface TelegramWorkspaceProps {
   onReorderLexiconCategories: (categories: string[]) => Promise<BuiltinLexiconMutationResult>;
   onOpenTgLogin: () => void;
   onRefreshDialogs?: () => void;
-  activeModel: string;
-  modelParams: AiModelParams;
-  modelCatalog?: AiVisionModelCatalogItem[];
-  mainModelSaving?: boolean;
-  onChangeMainModel?: (nextModel: string, nextEffort: AiReasoningEffort) => Promise<void> | void;
-  onOpenModelSettings?: () => void;
-  onChangeModelParams: (patch: Partial<AiModelParams>) => void;
-  onCommitModelParams: (patch: Partial<AiModelParams>) => void;
-  onResetModelParams: () => void;
+  aiFilterEnabled: boolean;
 }
 
 export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
@@ -126,15 +116,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   onReorderLexiconCategories,
   onOpenTgLogin,
   onRefreshDialogs,
-  activeModel,
-  modelParams,
-  modelCatalog = [],
-  mainModelSaving = false,
-  onChangeMainModel,
-  onOpenModelSettings,
-  onChangeModelParams,
-  onCommitModelParams,
-  onResetModelParams,
+  aiFilterEnabled,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
 
@@ -210,10 +192,10 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
   return (
     <section
       id="tg-workspace-section"
-      className="p-5 sm:p-6 space-y-5"
+      className="p-5 sm:p-7 space-y-6"
     >
       {/* Workspace Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-100 dark:border-zinc-800/80">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-200/70 dark:border-zinc-800/75">
         <div className="min-w-0">
           <h2 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
             TG 抓取
@@ -224,33 +206,12 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {onChangeMainModel && (
-            <ModelCascadingPicker
-              mode="main"
-              idPrefix="tg-main"
-              activeModel={activeModel}
-              reasoningEffort={modelParams.grok_reasoning_effort}
-              catalog={modelCatalog}
-              saving={mainModelSaving}
-              onChangeModel={onChangeMainModel}
-              onOpenModelSettings={() => onOpenModelSettings?.()}
-            />
-          )}
-          <ModelParamsPopoverButton
-            idPrefix="tg"
-            scopeLabel="翻译模型"
-            model={activeModel}
-            value={modelParams}
-            onChange={onChangeModelParams}
-            onCommit={onCommitModelParams}
-            onReset={onResetModelParams}
-          />
-          <div className="inline-flex p-0.5 rounded-lg bg-zinc-100/90 dark:bg-[#09090B] border border-zinc-200/80 dark:border-zinc-800">
+          <div className="inline-flex p-1 rounded-lg bg-zinc-100/90 dark:bg-[#0B0B0E] border border-zinc-200/70 dark:border-zinc-800/80">
             <button
               id="tg-src-btn-dialog"
               type="button"
               onClick={() => onUpdateForm({ sourceMode: 'dialog' })}
-              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 form.sourceMode === 'dialog'
                   ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
@@ -263,7 +224,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               id="tg-src-btn-link"
               type="button"
               onClick={() => onUpdateForm({ sourceMode: 'link' })}
-              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 form.sourceMode === 'link'
                   ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
@@ -353,8 +314,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                     }}
                     className={`ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap shrink-0 ${
                       isMultiMode
-                        ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-                        : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                        ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
+                        : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0B0B0E] text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
                     }`}
                   >
                     <CheckSquare className="w-3.5 h-3.5" />
@@ -694,19 +655,13 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                     ? '当前：OR（点击切换 AND）'
                     : '当前：AND（点击切换 OR）'
                 }
-                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
+                className={`ui-btn-tactile inline-flex items-center justify-center h-10 px-3 rounded-lg text-xs font-mono font-semibold border whitespace-nowrap cursor-pointer shrink-0 ${
                   form.tagOr
-                    ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-                    : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                    ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
+                    : 'bg-white dark:bg-[#0B0B0E] border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
                 }`}
               >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    form.tagOr ? 'bg-blue-400 dark:bg-blue-600' : 'bg-zinc-300 dark:bg-zinc-600'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>OR</span>
+                <span>{form.tagOr ? 'OR' : 'AND'}</span>
               </button>
               <button
                 id="btn-toggle-tg-lexicon"
@@ -715,8 +670,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 aria-expanded={lexiconOpen}
                 className={`ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                   lexiconOpen
-                    ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-                    : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                    ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
+                    : 'bg-white dark:bg-[#0B0B0E] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
                 }`}
               >
                 <BookOpen className="w-3.5 h-3.5 shrink-0" />
@@ -730,8 +685,8 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                 onClick={onToggleTranslator}
                 className={`ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                   translator.open
-                    ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-                    : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                    ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
+                    : 'bg-white dark:bg-[#0B0B0E] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
                 }`}
               >
                 <Languages className="w-3.5 h-3.5" />
@@ -744,7 +699,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
                   onClick={() => onUpdateForm({ tagsInput: '' })}
                   title="清空"
                   aria-label="清空"
-                  className="ui-btn-tactile inline-flex items-center justify-center w-10 h-10 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
+                  className="ui-btn-tactile inline-flex items-center justify-center w-10 h-10 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0B0B0E] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer shrink-0"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                 </button>
@@ -794,7 +749,7 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className={`grid grid-cols-1 ${!aiFilterEnabled ? 'sm:grid-cols-2' : ''} gap-4 items-end`}>
             <div>
               <label htmlFor="tg-media-type" className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
                 媒体筛选
@@ -813,20 +768,35 @@ export const TelegramWorkspace: React.FC<TelegramWorkspaceProps> = ({
               />
             </div>
 
-            <div>
-              <label htmlFor="tg-message-limit" className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                扫描上限
-              </label>
-              <input
-                id="tg-message-limit"
-                type="number"
-                min={0}
-                value={form.messageLimit}
-                onChange={(e) => onUpdateForm({ messageLimit: e.target.value })}
-                placeholder="例如 200"
-                className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-[13px] tabular-nums text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
-              />
-            </div>
+            {!aiFilterEnabled && (
+              <div>
+                <label
+                  htmlFor="tg-capture-limit"
+                  className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                >
+                  单次抓图上限
+                </label>
+                <input
+                  id="tg-capture-limit"
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={form.messageLimit}
+                  onChange={(e) => {
+                    const digitsOnly = e.target.value.replace(/[^\d]/g, '');
+                    onUpdateForm({ messageLimit: digitsOnly });
+                  }}
+                  onBlur={() => {
+                    const trimmed = form.messageLimit.trim();
+                    if (!trimmed) return;
+                    const parsed = parseCaptureLimitNumber(trimmed);
+                    onUpdateForm({ messageLimit: parsed > 0 ? String(parsed) : '0' });
+                  }}
+                  placeholder="不限（留空或填 0）"
+                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-[13px] font-mono tabular-nums text-zinc-900 dark:text-zinc-100 placeholder:font-sans placeholder:text-xs placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
+                />
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

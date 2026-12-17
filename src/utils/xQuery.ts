@@ -35,6 +35,29 @@ export const SEARCH_TAB_LABELS: Record<SearchTab, string> = {
   list: '列表',
 };
 
+export const CAPTURE_LIMIT_PRESETS: Array<{ label: string; value: string }> = [
+  { label: '不限数量', value: '' },
+  { label: '1-50', value: '1-50' },
+  { label: '1-100', value: '1-100' },
+  { label: '1-200', value: '1-200' },
+  { label: '1-500', value: '1-500' },
+];
+
+export function parseCaptureLimitNumber(raw: string | number | undefined | null): number {
+  const s = String(raw ?? '').trim();
+  if (!s || s === '0') return 0;
+  const rangeMatch = s.match(/^\d+\s*-\s*(\d+)$/);
+  const num = rangeMatch ? Number(rangeMatch[1]) : Number(s);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0;
+}
+
+export function normalizeCaptureLimitPreset(raw: string | number | undefined | null): string {
+  const n = parseCaptureLimitNumber(raw);
+  if (n <= 0) return '';
+  if (n === 50 || n === 100 || n === 200 || n === 500) return `1-${n}`;
+  return String(raw ?? '').trim();
+}
+
 export function createInitialTranslatorState(): TranslatorState {
   return {
     open: false,

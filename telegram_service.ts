@@ -13,16 +13,61 @@ import {
 } from './boolean_query.ts';
 import {
   appendHistoryEntry,
+  loadAiFilterIndex,
   loadHistoryIndex,
   scanFolderMediaIndex,
+  upsertAiFilterRecord,
 } from './history_ledger.ts';
-import type { DownloadedFileItem, TaskManager } from './task_manager.ts';
+import type { AiFilterLiveItemState, AiFilterLiveState, DownloadedFileItem, TaskManager } from './task_manager.ts';
 
 const { StringSession } = sessions;
 
 let activeTgProxyProvider: (() => string) | null = null;
 export function configureTgProxyProvider(provider: () => string): void {
   activeTgProxyProvider = provider;
+}
+
+export interface TgAiVisionResolvedContext {
+  activePresetId: string;
+  activePresetName: string;
+  presetFolderName: string;
+  presetDir: string;
+  skipPassedPresetIds: string[];
+  skipRejectedPresetIds: string[];
+  batchSize: number;
+  filterPrompt: string;
+  errorPolicy: 'skip' | 'download';
+  skipPassed: boolean;
+  skipRejected: boolean;
+  maxImages: number;
+  visionModel: string;
+  visionReasoningEffort: string;
+  visionEffortEffective: string;
+  visionParams: Record<string, unknown>;
+  apiBase: string;
+  apiKey: string;
+  unboundMultiKey: boolean;
+}
+
+export interface TgAiVisionProvider {
+  resolveAiContext: (payload: TgRunPayload, resolvedDir: string) => TgAiVisionResolvedContext;
+  analyzeVisionImage: (opts: {
+    bytes: Buffer;
+    mimeHint?: string;
+    filterPrompt: string;
+    chatTitle: string;
+    text: string;
+    visionModel?: string;
+    visionReasoningEffort?: string;
+    visionParams?: Record<string, unknown>;
+  }) => Promise<{ match: boolean; reason: string; model: string; thumbJpegBytes?: Buffer }>;
+  saveTgThumbCache: (chatIdStr: string, msgId: number, jpgBytes: Buffer) => string;
+  invalidateThumbCache: () => void;
+}
+
+let activeTgAiVisionProvider: TgAiVisionProvider | null = null;
+export function configureTgAiVisionProvider(provider: TgAiVisionProvider): void {
+  activeTgAiVisionProvider = provider;
 }
 
 export const IS_CLOUD_SANDBOX =
@@ -81,11 +126,27 @@ export interface TgRunPayload {
   caption_mode?: 'none' | 'txt' | 'json';
   use_archive?: boolean;
   skip_existing_by_name?: boolean;
+  no_skip?: boolean;
   filename_template?: string;
   tg_filename_template?: string;
   simulate?: boolean;
   retry_targets?: TgRetryTarget[];
   message_ids?: number[];
+  ai_filter_enabled?: boolean;
+  ai_filter_batch_size?: number;
+  ai_filter_prompt?: string;
+  ai_filter_error_policy?: 'skip' | 'download';
+  ai_filter_skip_rejected?: boolean;
+  ai_filter_skip_passed?: boolean;
+  ai_filter_active_preset_id?: string;
+  ai_filter_active_preset_name?: string;
+  ai_filter_active_preset_folder?: string;
+  ai_filter_skip_rejected_preset_ids?: string[];
+  ai_filter_skip_passed_preset_ids?: string[];
+  ai_filter_max_images?: number;
+  ai_vision_model?: string;
+  ai_vision_reasoning_effort?: string;
+  ai_vision_model_params?: Record<string, unknown>;
 }
 
 interface TgAuthState {
@@ -1065,6 +1126,110 @@ function buildTgMessageLink(chatUsername: string, chatIdStr: string, msgId: numb
   return '';
 }
 
+async function downloadTgMediaBufferWithRetry(
+  client: TelegramClient,
+  msg: Api.Message,
+  thumbOpt?: Api.TypePhotoSize | number,
+  signal?: AbortSignal,
+): Promise<Buffer | null> {
+  const attempt = async () => {
+    const opts: { thumb?: Api.TypePhotoSize | number } = {};
+    if (thumbOpt !== undefined) opts.thumb = thumbOpt;
+    const res = await client.downloadMedia(msg, opts);
+    return Buffer.isBuffer(res) && res.length > 0 ? res : null;
+  };
+  try {
+    return await attempt();
+  } catch (err) {
+    const waitSec =
+      err && typeof err === 'object' && 'seconds' in err
+        ? Number((err as { seconds?: unknown }).seconds || 0)
+        : 0;
+    if (waitSec > 0 && waitSec <= 60 && !signal?.aborted) {
+      await new Promise((resolve) => setTimeout(resolve, (waitSec + 1) * 1000));
+      if (!signal?.aborted) {
+        return await attempt();
+      }
+    }
+    throw err;
+  }
+}
+
+async function fetchTgThumbBufferFromMsg(
+  client: TelegramClient,
+  msg: Api.Message,
+  signal?: AbortSignal,
+): Promise<Buffer | null> {
+  if (msg.media instanceof Api.MessageMediaPhoto && msg.media.photo instanceof Api.Photo) {
+    const sizes = msg.media.photo.sizes || [];
+    const prefX = sizes.find((s) => 'type' in s && (s as { type?: string }).type === 'x');
+    const prefM = sizes.find((s) => 'type' in s && (s as { type?: string }).type === 'm');
+    for (const sz of [prefX, prefM]) {
+      if (!sz) continue;
+      try {
+        const b = await downloadTgMediaBufferWithRetry(client, msg, sz, signal);
+        if (b) return b;
+      } catch {
+        // fallback to next size or full photo
+      }
+    }
+  } else if (msg.media instanceof Api.MessageMediaDocument && msg.media.document instanceof Api.Document) {
+    const thumbs = msg.media.document.thumbs || [];
+    if (thumbs.length > 0) {
+      const largestThumb = thumbs[thumbs.length - 1];
+      try {
+        const b = await downloadTgMediaBufferWithRetry(client, msg, largestThumb, signal);
+        if (b) return b;
+      } catch {
+        // fallback to full doc
+      }
+    }
+  }
+  return await downloadTgMediaBufferWithRetry(client, msg, undefined, signal);
+}
+
+export async function fetchTgMessageThumbBytes(chatIdStr: string, msgId: number): Promise<Buffer | null> {
+  if (tgState.stage !== 'authorized' || !tgState.client) return null;
+  const client = tgState.client;
+  if (!client.connected) {
+    await client.connect();
+  }
+  const ent =
+    tgEntityMap.get(chatIdStr) ||
+    (await client.getEntity(/^-?\d+$/.test(chatIdStr) ? Number(chatIdStr) : chatIdStr));
+  const list = await client.getMessages(ent, { ids: [msgId] });
+  const msg = Array.isArray(list) ? list[0] : list;
+  if (!msg) return null;
+  return await fetchTgThumbBufferFromMsg(client, msg);
+}
+
+export async function downloadTgMessageOrigBytes(
+  chatIdStr: string,
+  msgId: number,
+): Promise<{ bytes: Buffer; ext: string }> {
+  if (tgState.stage !== 'authorized' || !tgState.client) {
+    throw new Error('请先登录 Telegram 后再补下载 TG 图片');
+  }
+  const client = tgState.client;
+  if (!client.connected) {
+    await client.connect();
+  }
+  const ent =
+    tgEntityMap.get(chatIdStr) ||
+    (await client.getEntity(/^-?\d+$/.test(chatIdStr) ? Number(chatIdStr) : chatIdStr));
+  const list = await client.getMessages(ent, { ids: [msgId] });
+  const msg = Array.isArray(list) ? list[0] : list;
+  if (!msg) {
+    throw new Error(`未找到 Telegram 消息 #${msgId}`);
+  }
+  const buf = await downloadTgMediaBufferWithRetry(client, msg);
+  if (!buf || buf.length === 0) {
+    throw new Error('Telegram 未返回有效图片数据');
+  }
+  const classified = classifyMessageMedia(msg);
+  return { bytes: buf, ext: classified.ext || 'jpg' };
+}
+
 function runSandboxTgTask(
   taskManager: TaskManager,
   payload: TgRunPayload,
@@ -1073,16 +1238,18 @@ function runSandboxTgTask(
   tagLogic: 'and' | 'or',
   mediaType: 'all' | 'photos' | 'videos',
   displayDir: string,
+  resolvedDir: string,
+  aiCtx: TgAiVisionResolvedContext | null,
 ) {
   const folderMode = payload.folder_mode === 'chat' || payload.folder_mode === 'author' ? 'chat' : 'flat';
-  const captionMode = payload.caption_mode || 'txt';
   const tpl = (payload.filename_template || payload.tg_filename_template || '').trim() || '{msg_id}_{num}.{extension}';
   const tagText = tags.length ? tags.join(tagLogic === 'or' ? ' OR ' : ' ') : '全部内容';
   const mediaLabel = mediaType === 'photos' ? '仅照片' : mediaType === 'videos' ? '仅视频' : '照片 + 视频';
 
-  const rawLimit = payload.message_limit ?? payload.limit ?? 200;
-  const limitArg = rawLimit === 0 ? 'all' : String(rawLimit);
-  const headerCmd = `telegram-dl --target "${targetLabel}" --media ${mediaType} --tags "${tagText}" --limit ${limitArg} --simulate`;
+  const rawLimit = payload.message_limit !== undefined ? payload.message_limit : payload.limit;
+  const parsedSimLimit = parseTgCaptureLimit(rawLimit);
+  const limitArg = aiCtx ? 'ai' : parsedSimLimit === 0 ? 'all' : String(parsedSimLimit);
+  const headerCmd = `telegram-dl --target "${targetLabel}" --media ${mediaType} --tags "${tagText}" --limit ${limitArg}${aiCtx ? ' --ai-vision' : ''} --simulate`;
   const sampleMsgs = [
     { id: 4821, ext: mediaType === 'videos' ? 'mp4' : 'jpg', type: mediaType === 'videos' ? '视频' : '照片', kind: (mediaType === 'videos' ? 'video' : 'photo') as 'photo' | 'video' },
     { id: 4819, ext: mediaType === 'photos' ? 'jpg' : 'mp4', type: mediaType === 'photos' ? '照片' : '视频', kind: (mediaType === 'photos' ? 'photo' : 'video') as 'photo' | 'video' },
@@ -1094,6 +1261,7 @@ function runSandboxTgTask(
     text: string;
     level: 'cmd' | 'success' | 'skip' | 'simulate' | 'warn' | 'error' | 'info';
     statDelta?: 'downloaded' | 'skipped' | 'errors' | 'none';
+    onTrigger?: (mgr: TaskManager) => void;
   }> = [
     {
       delayMs: 120,
@@ -1106,6 +1274,81 @@ function runSandboxTgTask(
       level: 'info',
     },
   ];
+
+  if (aiCtx) {
+    const simCands = [
+      { id: 4821, ext: 'jpg' },
+      { id: 4819, ext: 'jpg' },
+      { id: 4812, ext: 'jpg' },
+    ];
+    const totalBatches = Math.ceil(simCands.length / Math.max(1, aiCtx.batchSize));
+    steps.push({
+      delayMs: 360,
+      text: `[AI 筛选] ${aiCtx.activePresetName} · ${aiCtx.visionModel || '未选模型'} (${aiCtx.visionEffortEffective}) · 并发 ${aiCtx.batchSize} · 候选 ${simCands.length}（目标 ${aiCtx.maxImages}）`,
+      level: 'info',
+      onTrigger: (mgr) => {
+        mgr.setAiFilter({
+          enabled: true,
+          phase: 'collecting',
+          model: aiCtx.visionModel || '未选模型',
+          preset_id: aiCtx.activePresetId,
+          preset_name: aiCtx.activePresetName,
+          preset_folder: aiCtx.presetFolderName,
+          batch_index: 0,
+          total_batches: totalBatches,
+          batch_size: aiCtx.batchSize,
+          total_candidates: simCands.length + 1,
+          queued_images: simCands.length,
+          processed: 0,
+          matched: 0,
+          skipped: 0,
+          dedup_skipped: 0,
+          videos_filtered: 1,
+          errors: 0,
+          recent_items: [],
+        });
+      },
+    });
+    simCands.forEach((m, idx) => {
+      const fileName = buildTgFilename(tpl, m.id, 1, m.ext, targetLabel, 'group_member', 1764840000, '', 'photo');
+      const msgUrl = targetLabel.startsWith('@')
+        ? `https://t.me/${targetLabel.slice(1)}/${m.id}`
+        : `https://t.me/c/1984201024/${m.id}`;
+      steps.push({
+        delayMs: 520 + idx * 240,
+        text: `# [模拟送审] ${fileName} -> ${aiCtx.presetFolderName}/ | ${msgUrl}`,
+        level: 'simulate',
+        statDelta: 'downloaded',
+        onTrigger:
+          idx === simCands.length - 1
+            ? (mgr) => {
+                mgr.setAiFilter({
+                  enabled: true,
+                  phase: 'done',
+                  model: aiCtx.visionModel || '未选模型',
+                  preset_id: aiCtx.activePresetId,
+                  preset_name: aiCtx.activePresetName,
+                  preset_folder: aiCtx.presetFolderName,
+                  batch_index: 0,
+                  total_batches: totalBatches,
+                  batch_size: aiCtx.batchSize,
+                  total_candidates: simCands.length + 1,
+                  queued_images: simCands.length,
+                  processed: 0,
+                  matched: 0,
+                  skipped: 0,
+                  dedup_skipped: 0,
+                  videos_filtered: 1,
+                  errors: 0,
+                  recent_items: [],
+                });
+              }
+            : undefined,
+      });
+    });
+    taskManager.startSimulatedTask('simulate', headerCmd, steps, 'telegram', targetLabel, resolvedDir);
+    return;
+  }
 
   sampleMsgs.forEach((m, idx) => {
     const fileName = buildTgFilename(tpl, m.id, 1, m.ext, targetLabel, 'group_member', 1764840000, '', m.kind);
@@ -1140,6 +1383,22 @@ function parseMbToBytes(raw: unknown): number {
   if (raw === undefined || raw === null || raw === '') return 0;
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? Math.floor(n * 1024 * 1024) : 0;
+}
+
+function parseTgCaptureLimit(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') return 200;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return 200;
+    if (raw <= 0) return 0;
+    return Math.min(Math.floor(raw), 50000);
+  }
+  const s = String(raw).trim();
+  if (!s || s === '0') return 0;
+  const rangeMatch = s.match(/^\d+\s*-\s*(\d+)$/);
+  const num = rangeMatch ? Number(rangeMatch[1]) : Number(s);
+  if (!Number.isFinite(num)) return 200;
+  if (num <= 0) return 0;
+  return Math.min(Math.floor(num), 50000);
 }
 
 export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayload): {
@@ -1192,15 +1451,10 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
   const mediaType: 'all' | 'photos' | 'videos' =
     payload.media_type === 'photos' || payload.media_type === 'videos' ? payload.media_type : 'all';
 
+  const isAiFilter = Boolean(payload.ai_filter_enabled);
   const rawLimitVal = payload.message_limit !== undefined ? payload.message_limit : payload.limit;
-  const limitRaw = rawLimitVal !== undefined ? Number(rawLimitVal) : 200;
-  const messageLimit =
-    Number.isFinite(limitRaw) && limitRaw === 0
-      ? 0
-      : Number.isFinite(limitRaw) && limitRaw > 0
-        ? Math.min(Math.floor(limitRaw), 50000)
-        : 200;
-  const iterLimit = messageLimit === 0 ? undefined : messageLimit;
+  const parsedLimit = parseTgCaptureLimit(rawLimitVal);
+  const messageLimit = isAiFilter ? 0 : parsedLimit;
 
   const sinceSec = parseDateBoundSec(payload.since_date, false);
   const untilSec = parseDateBoundSec(payload.until_date, true);
@@ -1213,6 +1467,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
     payload.caption_mode === 'none' || payload.caption_mode === 'json' ? payload.caption_mode : 'txt';
   const useArchive = payload.use_archive ?? true;
   const skipExistingByName = payload.skip_existing_by_name ?? true;
+  const noSkip = Boolean(payload.no_skip);
   const filenameTemplate = (payload.filename_template || payload.tg_filename_template || '').trim() || '{msg_id}_{num}.{extension}';
 
   let targetQuery: string | number = '';
@@ -1293,20 +1548,54 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
 
   const { resolvedDir, displayDir } = resolveConfinedOutputDir(payload.output_dir);
 
+  let aiCtx: TgAiVisionResolvedContext | null = null;
+  if (isAiFilter) {
+    if (mediaType === 'videos') {
+      throw new Error('AI 识图仅支持图片筛选，请将 TG 媒体类型设为「全部」或「仅照片」');
+    }
+    if (!activeTgAiVisionProvider) {
+      throw new Error('AI 识图服务尚未初始化');
+    }
+    aiCtx = activeTgAiVisionProvider.resolveAiContext(payload, resolvedDir);
+    if (!aiCtx.filterPrompt) {
+      throw new Error('请先填写 AI 识图筛选提示词');
+    }
+    if (tgState.stage === 'authorized') {
+      if (aiCtx.unboundMultiKey) {
+        throw new Error(`AI 识图模型「${aiCtx.visionModel}」尚未在设置中绑定 API Key`);
+      }
+      if (!aiCtx.apiBase) {
+        throw new Error('请先在「系统与代理设置 -> 模型与 API 密钥」中配置 API Base URL');
+      }
+      if (!aiCtx.apiKey) {
+        throw new Error('请先在「系统与代理设置 -> 模型与 API 密钥」中配置 API Key');
+      }
+      if (!aiCtx.visionModel) {
+        throw new Error('请先选择主模型或 AI 识图专用模型');
+      }
+    }
+  }
+
   if (tgState.stage !== 'authorized' || !tgState.client) {
     if (!simulate) {
       throw new Error('尚未登录 Telegram 账号：请点击上方「手机号登录」授权后再下载，或先点「试运行预览」体验。');
     }
-    runSandboxTgTask(taskManager, payload, targetLabel, tags, tagLogic, mediaType, displayDir);
+    runSandboxTgTask(taskManager, payload, targetLabel, tags, tagLogic, mediaType, displayDir, resolvedDir, aiCtx);
     return {
       ok: true,
       task_type: 'simulate',
-      command: `telegram-dl --target "${targetLabel}" --simulate`,
+      command: `telegram-dl --target "${targetLabel}"${aiCtx ? ' --ai-vision' : ''} --simulate`,
     };
   }
 
+  const scanLimit: number | undefined = isAiFilter
+    ? Math.min(5000, Math.max((aiCtx?.maxImages || 100) * 15, 500))
+    : messageLimit > 0
+      ? Math.min(50000, Math.max(messageLimit * 4, messageLimit + 100))
+      : undefined;
+
   const client = tgState.client;
-  const headerCmd = `telegram-dl --target "${targetLabel}" --media ${mediaType} --tags "${rawTagsInput || 'ALL'}" --limit ${messageLimit === 0 ? 'all' : messageLimit}${simulate ? ' --simulate' : ''}`;
+  const headerCmd = `telegram-dl --target "${targetLabel}" --media ${mediaType} --tags "${rawTagsInput || 'ALL'}" --limit ${isAiFilter ? 'ai' : messageLimit === 0 ? 'all' : messageLimit}${isAiFilter ? ' --ai-vision' : ''}${simulate ? ' --simulate' : ''}`;
 
   taskManager.startAsyncTask(
     simulate ? 'simulate' : 'download',
@@ -1318,11 +1607,66 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         await client.connect();
       }
 
+      let aiState: AiFilterLiveState | null = null;
+      let aiIdx: ReturnType<typeof loadAiFilterIndex> | null = null;
+      if (aiCtx) {
+        if (!simulate) {
+          fs.mkdirSync(aiCtx.presetDir, { recursive: true });
+        }
+        const effPassedIds = aiCtx.skipPassed && !noSkip ? aiCtx.skipPassedPresetIds : [];
+        const effRejectedIds = aiCtx.skipRejected && !noSkip ? aiCtx.skipRejectedPresetIds : [];
+        aiIdx = loadAiFilterIndex({
+          passedPresetIds: effPassedIds,
+          rejectedPresetIds: effRejectedIds,
+        });
+        const folderIdx =
+          skipExistingByName && !noSkip
+            ? scanFolderMediaIndex(aiCtx.presetDir)
+            : { count: 0, stems: new Set<string>(), xPairKeys: new Set<string>(), xTweetIds: new Set<string>() };
+        aiState = {
+          enabled: true,
+          phase: 'collecting',
+          model: aiCtx.visionModel,
+          preset_id: aiCtx.activePresetId,
+          preset_name: aiCtx.activePresetName,
+          preset_folder: aiCtx.presetFolderName,
+          batch_index: 0,
+          total_batches: 0,
+          batch_size: aiCtx.batchSize,
+          total_candidates: 0,
+          queued_images: 0,
+          processed: 0,
+          matched: 0,
+          skipped: 0,
+          errors: 0,
+          dedup_skipped: 0,
+          videos_filtered: 0,
+          recent_items: [],
+        };
+        taskManager.setAiFilter(aiState);
+        log(
+          `[AI 筛选] ${aiCtx.activePresetName} · ${aiCtx.visionModel} (${aiCtx.visionEffortEffective}) · 并发 ${aiCtx.batchSize} · 目标 ${aiCtx.maxImages}`,
+          'info',
+        );
+        if (!noSkip && (skipExistingByName || aiCtx.skipPassed || aiCtx.skipRejected)) {
+          const pCnt = aiIdx.passedPairs.size + aiIdx.passedIds.size;
+          const rCnt = aiIdx.rejectedPairs.size + aiIdx.rejectedIds.size;
+          log(
+            `去重: 预设「${aiCtx.activePresetName}」通过 ${pCnt} / 淘汰 ${rCnt} / 目录 ${folderIdx.count}`,
+            'info',
+          );
+        }
+      }
+
       let tlFilter: Api.TypeMessagesFilter = new Api.InputMessagesFilterPhotoVideo();
       if (mediaType === 'photos') tlFilter = new Api.InputMessagesFilterPhotos();
       else if (mediaType === 'videos') tlFilter = new Api.InputMessagesFilterVideo();
 
-      const limitDesc = messageLimit === 0 ? '不限数量' : `最多获取 ${messageLimit} 条`;
+      const limitDesc = isAiFilter
+        ? `AI 筛选目标 ${aiCtx?.maxImages || 100} 张`
+        : messageLimit === 0
+          ? '不限数量'
+          : `最多保存 ${messageLimit} 个媒体`;
 
       interface CollectedTgItem {
         msg: Api.Message;
@@ -1541,7 +1885,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           for (const q of searchQueries) {
             if (signal.aborted) break;
             let qCount = 0;
-            for await (const msg of client.iterMessages(undefined, { search: q, limit: iterLimit, filter: tlFilter })) {
+            for await (const msg of client.iterMessages(undefined, { search: q, limit: scanLimit, filter: tlFilter })) {
               if (signal.aborted) break;
               const mts = Number(msg.date || 0);
               if (untilSec && mts && mts > untilSec) continue;
@@ -1574,7 +1918,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
                   globalAlbumAnchors.push({ entity: peerEntity, chatIdStr, id: idNum, gidKey, chatTitle, chatUsername });
                 }
               }
-              if (messageLimit > 0 && qCount >= messageLimit) break;
+              if (scanLimit && qCount >= scanLimit) break;
             }
           }
 
@@ -1631,8 +1975,8 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           for (let idx = 0; idx < targetDialogIds.length; idx++) {
             const dId = targetDialogIds[idx];
             if (signal.aborted) break;
-            if (messageLimit > 0 && collectedMap.size >= messageLimit) break;
-            const remaining = messageLimit > 0 ? messageLimit - collectedMap.size : undefined;
+            if (scanLimit && collectedMap.size >= scanLimit) break;
+            const remaining = scanLimit ? scanLimit - collectedMap.size : undefined;
             const remainingDialogs = Math.max(1, targetDialogIds.length - idx);
             const perDialogQuota =
               remaining !== undefined ? Math.max(1, Math.ceil(remaining / remainingDialogs)) : undefined;
@@ -1652,8 +1996,8 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         for (let idx = 0; idx < targetDialogIds.length; idx++) {
           const dId = targetDialogIds[idx];
           if (signal.aborted) break;
-          if (messageLimit > 0 && collectedMap.size >= messageLimit) break;
-          const remaining = messageLimit > 0 ? messageLimit - collectedMap.size : undefined;
+          if (scanLimit && collectedMap.size >= scanLimit) break;
+          const remaining = scanLimit ? scanLimit - collectedMap.size : undefined;
           const remainingDialogs = Math.max(1, targetDialogIds.length - idx);
           const perDialogQuota =
             remaining !== undefined ? Math.max(1, Math.ceil(remaining / remainingDialogs)) : undefined;
@@ -1693,14 +2037,425 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
           } else {
             log(`开始拉取群组「${chatTitle}」最新媒体消息（${limitDesc}）...`);
           }
-          await expandAndRecordForEntity(entity, chatIdStr, chatTitle, chatUsername, iterLimit);
+          await expandAndRecordForEntity(entity, chatIdStr, chatTitle, chatUsername, scanLimit);
         }
       }
 
       const scannedItems = [...collectedMap.values()].sort((a, b) => Number(b.msg.date || 0) - Number(a.msg.date || 0) || Number(b.msg.id) - Number(a.msg.id));
       const scannedCount = scannedItems.length;
       if (!signal.aborted && tags.length > 0 && linkMsgId === undefined && retryTargets.length === 0) {
-        log(`服务端直搜完成，共命中 ${scannedCount} 条候选媒体消息。`, 'info');
+        log(`命中 ${scannedCount} 条候选消息`, 'info');
+      }
+
+      const isSingleTargeted = retryTargets.length > 0 || linkMsgId !== undefined;
+
+      if (aiCtx && aiState && aiIdx && activeTgAiVisionProvider) {
+        const provider = activeTgAiVisionProvider;
+        const aiDirStemsCache = new Map<string, Set<string>>();
+        interface TgAiCandidate {
+          msg: Api.Message;
+          cid: string;
+          mid: number;
+          akey: string;
+          pairKey: string;
+          author: string;
+          chatTitle: string;
+          chatUsername: string;
+          filename: string;
+          fileStemOrig: string;
+          fileStem: string;
+          ts: number;
+          text: string;
+          mediaUrl: string;
+          thumbUrl: string;
+          origUrl: string;
+          sourceUrl: string;
+          ext: string;
+        }
+        const aiCandidates: TgAiCandidate[] = [];
+        let videosFiltered = 0;
+        let dedupSkipped = 0;
+        let totalEligible = 0;
+        const candCap = Math.min(1500, Math.max(aiCtx.maxImages * 8, aiCtx.maxImages + 80));
+
+        for (const item of scannedItems) {
+          if (signal.aborted) break;
+          const { msg, chatIdStr, chatTitle, chatUsername } = item;
+          if (!isSingleTargeted && !msgInDateRange(msg)) continue;
+          const ownText = String(msg.message || '');
+          const gidKey = msg.groupedId != null ? `${chatIdStr}_${String(msg.groupedId)}` : '';
+          const text = ownText.trim() ? ownText : gidKey ? albumCaptions.get(gidKey) || '' : '';
+          if (!isSingleTargeted && !(tagAst ? evalTgBooleanAst(text, tagAst) : matchesTagFilter(text, tags, tagLogic))) {
+            continue;
+          }
+          const classified = classifyMessageMedia(msg);
+          if (!classified.kind) continue;
+          const mediaSizeBytes = getTgMediaSize(msg);
+          if (!isSingleTargeted) {
+            if (minSizeBytes > 0 && mediaSizeBytes < minSizeBytes) continue;
+            if (maxSizeBytes > 0 && mediaSizeBytes > maxSizeBytes) continue;
+          }
+          totalEligible += 1;
+          if (classified.kind !== 'photo') {
+            videosFiltered += 1;
+            continue;
+          }
+
+          const mid = Number(msg.id);
+          const akey = `${chatIdStr}_${mid}`;
+          const pairKey = `tg:${akey}`;
+          const murl = buildTgMessageLink(chatUsername, chatIdStr, mid);
+          const origUri = `tg://${chatIdStr}/${mid}`;
+          const cleanAuthor = sanitizeFilenamePart(chatTitle) || chatIdStr;
+          const senderLabel = msg.senderId ? String(msg.senderId) : chatUsername || chatTitle;
+          const origFn = extractOrigFilename(msg);
+          const fileName = buildTgFilename(
+            filenameTemplate,
+            mid,
+            1,
+            classified.ext,
+            chatTitle,
+            senderLabel,
+            Number(msg.date || 0),
+            origFn,
+            'photo',
+          );
+          const fileStemOrig = path.basename(fileName, path.extname(fileName));
+          const fileStem = fileStemOrig.toLowerCase();
+
+          const targetSaveDir = folderMode === 'chat' ? path.resolve(aiCtx.presetDir, cleanAuthor) : aiCtx.presetDir;
+          let dirStems = aiDirStemsCache.get(targetSaveDir);
+          if (!dirStems) {
+            dirStems = skipExistingByName && !noSkip ? scanExistingStems(targetSaveDir) : new Set<string>();
+            aiDirStemsCache.set(targetSaveDir, dirStems);
+          }
+
+          let isDup = false;
+          if (!noSkip) {
+            if (skipExistingByName && fileStem && dirStems.has(fileStem)) isDup = true;
+            else if (aiCtx.skipPassed && aiIdx.passedPairs.has(pairKey)) isDup = true;
+            else if (aiCtx.skipRejected && aiIdx.rejectedPairs.has(pairKey)) isDup = true;
+          }
+          if (isDup) {
+            dedupSkipped += 1;
+            continue;
+          }
+
+          const safeKey = `tg_${chatIdStr}_${mid}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+          aiCandidates.push({
+            msg,
+            cid: chatIdStr,
+            mid,
+            akey,
+            pairKey,
+            author: cleanAuthor,
+            chatTitle,
+            chatUsername,
+            filename: fileName,
+            fileStemOrig,
+            fileStem,
+            ts: Number(msg.date || 0),
+            text,
+            mediaUrl: murl || origUri,
+            thumbUrl: `tg-thumb://${safeKey}.jpg`,
+            origUrl: origUri,
+            sourceUrl: murl,
+            ext: classified.ext || 'jpg',
+          });
+          if (aiCandidates.length >= candCap) break;
+        }
+
+        const totalBatches = aiCandidates.length > 0 ? Math.ceil(aiCandidates.length / Math.max(1, aiCtx.batchSize)) : 0;
+        aiState.total_candidates = totalEligible;
+        aiState.videos_filtered = videosFiltered;
+        aiState.dedup_skipped = dedupSkipped;
+        aiState.queued_images = aiCandidates.length;
+        aiState.total_batches = totalBatches;
+        taskManager.setAiFilter(aiState);
+
+        const extraStats: string[] = [];
+        if (videosFiltered > 0) extraStats.push(`过滤视频 ${videosFiltered}`);
+        if (dedupSkipped > 0) extraStats.push(`去重跳过 ${dedupSkipped}`);
+        const suffixNote = extraStats.length ? ` · ${extraStats.join(' / ')}` : '';
+        log(`[AI 筛选] 候选 ${aiCandidates.length} 张 · ${totalBatches} 批${suffixNote}`, 'info');
+
+        if (aiCandidates.length === 0) {
+          aiState.phase = 'done';
+          taskManager.setAiFilter(aiState);
+          return;
+        }
+
+        if (simulate) {
+          aiState.phase = 'done';
+          taskManager.setAiFilter(aiState);
+          for (const c of aiCandidates.slice(0, 30)) {
+            log(`# [模拟送审] ${c.filename} -> ${aiCtx.presetFolderName}/ | ${c.sourceUrl || c.origUrl}`, 'simulate', 'downloaded');
+          }
+          if (aiCandidates.length > 30) {
+            log(`... 以及其余 ${aiCandidates.length - 30} 张待送审缩略图（模拟模式未调用视觉 API）。`, 'info');
+          }
+          return;
+        }
+
+        const recentItems: AiFilterLiveItemState[] = [];
+        const pushRecent = (entry: AiFilterLiveItemState) => {
+          recentItems.push(entry);
+          if (recentItems.length > 80) recentItems.splice(0, recentItems.length - 80);
+          aiState!.recent_items = [...recentItems];
+        };
+
+        let activeDl = 0;
+        const dlWaiters: Array<() => void> = [];
+        const withDlSem = async <T>(fn: () => Promise<T>): Promise<T> => {
+          if (activeDl >= 3) {
+            await new Promise<void>((res) => dlWaiters.push(res));
+          }
+          activeDl += 1;
+          try {
+            return await fn();
+          } finally {
+            activeDl = Math.max(0, activeDl - 1);
+            const nxt = dlWaiters.shift();
+            if (nxt) nxt();
+          }
+        };
+
+        const recognizeOne = async (cand: TgAiCandidate) => {
+          if (signal.aborted) return { cand, status: 'stopped' as const };
+          try {
+            const thumbBuf = await withDlSem(() => fetchTgThumbBufferFromMsg(client, cand.msg, signal));
+            if (!thumbBuf) throw new Error('Telegram 未返回缩略图数据');
+            const aiRes = await provider.analyzeVisionImage({
+              bytes: thumbBuf,
+              mimeHint: cand.ext === 'png' ? 'image/png' : cand.ext === 'webp' ? 'image/webp' : 'image/jpeg',
+              filterPrompt: aiCtx!.filterPrompt,
+              chatTitle: cand.chatTitle,
+              text: cand.text,
+              visionModel: aiCtx!.visionModel,
+              visionReasoningEffort: aiCtx!.visionReasoningEffort,
+              visionParams: aiCtx!.visionParams,
+            });
+            const thumbSaveBytes = aiRes.thumbJpegBytes || thumbBuf;
+            const savedUri = provider.saveTgThumbCache(cand.cid, cand.mid, thumbSaveBytes);
+            if (savedUri) cand.thumbUrl = savedUri;
+            return {
+              cand,
+              status: 'ok' as const,
+              match: aiRes.match,
+              reason: aiRes.reason,
+              model: aiRes.model || aiCtx!.visionModel,
+            };
+          } catch (err) {
+            return {
+              cand,
+              status: 'error' as const,
+              error: err instanceof Error ? err.message : String(err),
+              model: aiCtx!.visionModel,
+            };
+          }
+        };
+
+        aiState.phase = 'filtering';
+        taskManager.setAiFilter(aiState);
+        let downloadedCount = 0;
+
+        for (let bIdx = 0; bIdx < totalBatches; bIdx += 1) {
+          if (signal.aborted || downloadedCount >= aiCtx.maxImages) break;
+          const start = bIdx * aiCtx.batchSize;
+          const batch = aiCandidates.slice(start, start + aiCtx.batchSize);
+          aiState.batch_index = bIdx + 1;
+          taskManager.setAiFilter(aiState);
+          log(`[AI 批次 ${bIdx + 1}/${totalBatches}] ${batch.length} 张（已保存 ${downloadedCount}/${aiCtx.maxImages}）`, 'info');
+
+          const results = await Promise.all(batch.map((c) => recognizeOne(c)));
+          if (signal.aborted) break;
+
+          for (const itemRes of results) {
+            if (signal.aborted || downloadedCount >= aiCtx.maxImages) break;
+            if (itemRes.status === 'stopped') continue;
+            const cand = itemRes.cand;
+            const srcSuffix = cand.sourceUrl ? ` | ${cand.sourceUrl}` : '';
+            let shouldDownload = false;
+            let verdictClean = false;
+            let reasonText = '';
+            const modelUsed = itemRes.model || aiCtx.visionModel;
+
+            if (itemRes.status === 'ok') {
+              aiState.processed += 1;
+              reasonText = itemRes.reason || '';
+              if (itemRes.match) {
+                shouldDownload = true;
+                verdictClean = true;
+              } else {
+                aiState.skipped += 1;
+                upsertAiFilterRecord({
+                  preset_id: aiCtx.activePresetId,
+                  preset_name: aiCtx.activePresetName,
+                  verdict: 'rejected',
+                  x_pair_key: cand.pairKey,
+                  x_tweet_id: '',
+                  author: cand.author,
+                  filename: cand.filename,
+                  media_url: cand.mediaUrl,
+                  thumb_url: cand.thumbUrl,
+                  orig_url: cand.origUrl,
+                  source_url: cand.sourceUrl,
+                  reason: reasonText,
+                  model: modelUsed,
+                });
+                pushRecent({
+                  preset_id: aiCtx.activePresetId,
+                  preset_name: aiCtx.activePresetName,
+                  x_pair_key: cand.pairKey,
+                  x_tweet_id: '',
+                  author: cand.author,
+                  filename: cand.filename,
+                  media_url: cand.mediaUrl,
+                  thumb_url: cand.thumbUrl,
+                  orig_url: cand.origUrl,
+                  source_url: cand.sourceUrl,
+                  verdict: 'skip',
+                  reason: reasonText,
+                });
+                log(`# [AI 跳过] ${cand.filename} | ${reasonText}${srcSuffix}`, 'skip', 'skipped');
+                taskManager.setAiFilter(aiState);
+                continue;
+              }
+            } else {
+              aiState.processed += 1;
+              aiState.errors += 1;
+              const errMsg = itemRes.error || '未知错误';
+              reasonText = `识别异常: ${errMsg.slice(0, 36)}`;
+              if (aiCtx.errorPolicy === 'download') {
+                shouldDownload = true;
+                log(`[AI 兜底保存] ${cand.filename} (${errMsg})${srcSuffix}`, 'warn', 'errors');
+              } else {
+                pushRecent({
+                  preset_id: aiCtx.activePresetId,
+                  preset_name: aiCtx.activePresetName,
+                  x_pair_key: cand.pairKey,
+                  x_tweet_id: '',
+                  author: cand.author,
+                  filename: cand.filename,
+                  media_url: cand.mediaUrl,
+                  thumb_url: cand.thumbUrl,
+                  orig_url: cand.origUrl,
+                  source_url: cand.sourceUrl,
+                  verdict: 'error_skip',
+                  reason: reasonText,
+                });
+                log(`[错误] [AI 异常跳过] ${cand.filename} | ${errMsg}${srcSuffix}`, 'error', 'errors');
+                taskManager.setAiFilter(aiState);
+                continue;
+              }
+            }
+
+            if (shouldDownload) {
+              if (downloadedCount >= aiCtx.maxImages) break;
+              try {
+                const hdBuf = await downloadTgMediaBufferWithRetry(client, cand.msg, undefined, signal);
+                if (!hdBuf || hdBuf.length === 0) throw new Error('Telegram 未返回原图数据');
+                const targetSaveDir = folderMode === 'chat' ? path.resolve(aiCtx.presetDir, cand.author) : aiCtx.presetDir;
+                if (!targetSaveDir.startsWith(resolvedDir + path.sep) && targetSaveDir !== resolvedDir) {
+                  throw new Error('目标保存路径非法');
+                }
+                fs.mkdirSync(targetSaveDir, { recursive: true });
+                const destPath = path.resolve(targetSaveDir, cand.filename);
+                if (!destPath.startsWith(targetSaveDir + path.sep)) {
+                  throw new Error('生成文件名超出安全目录边界');
+                }
+                if (fs.existsSync(destPath) && !noSkip && skipExistingByName) {
+                  aiState.skipped += 1;
+                  log(`# [已存在跳过] ${aiCtx.presetFolderName}/${cand.filename}${srcSuffix}`, 'skip', 'skipped');
+                } else {
+                  const partPath = path.join(targetSaveDir, `.${cand.filename}.part`);
+                  fs.writeFileSync(partPath, hdBuf);
+                  fs.renameSync(partPath, destPath);
+                  provider.invalidateThumbCache();
+                  const artifactRoot = IS_CLOUD_SANDBOX ? SANDBOX_DOWNLOADS_ROOT : resolvedDir;
+                  const rel = path.relative(artifactRoot, destPath).replace(/\\/g, '/');
+                  addArtifact({ name: cand.filename, relPath: rel, size: hdBuf.length, kind: 'image' });
+
+                  if (captionMode === 'txt') {
+                    const txtName = `${cand.fileStemOrig}.txt`;
+                    const txtPath = path.resolve(targetSaveDir, txtName);
+                    const dateIso = cand.ts ? new Date(cand.ts * 1000).toISOString() : '';
+                    const txtBody = [`群组: ${cand.chatTitle}`, `消息ID: ${cand.mid}`, `时间: ${dateIso}`, `链接: ${cand.sourceUrl}`, '', cand.text].join('\n');
+                    fs.writeFileSync(txtPath, txtBody, 'utf-8');
+                    addArtifact({ name: txtName, relPath: path.relative(artifactRoot, txtPath).replace(/\\/g, '/'), size: Buffer.byteLength(txtBody, 'utf-8'), kind: 'text' });
+                  } else if (captionMode === 'json') {
+                    const jsonName = `${cand.fileStemOrig}.json`;
+                    const jsonPath = path.resolve(targetSaveDir, jsonName);
+                    const jsonBody = JSON.stringify(
+                      {
+                        chat_id: cand.cid,
+                        chat_title: cand.chatTitle,
+                        chat_username: cand.chatUsername,
+                        message_id: cand.mid,
+                        date: cand.ts,
+                        link: cand.sourceUrl,
+                        media_kind: 'photo',
+                        text: cand.text,
+                      },
+                      null,
+                      2,
+                    );
+                    fs.writeFileSync(jsonPath, jsonBody, 'utf-8');
+                    addArtifact({ name: jsonName, relPath: path.relative(artifactRoot, jsonPath).replace(/\\/g, '/'), size: Buffer.byteLength(jsonBody, 'utf-8'), kind: 'json' });
+                  }
+
+                  appendHistoryEntry({ filename: cand.filename, platformId: cand.pairKey, url: cand.sourceUrl });
+
+                  if (verdictClean) {
+                    downloadedCount += 1;
+                    aiState.matched = downloadedCount;
+                    upsertAiFilterRecord({
+                      preset_id: aiCtx.activePresetId,
+                      preset_name: aiCtx.activePresetName,
+                      verdict: 'passed',
+                      x_pair_key: cand.pairKey,
+                      x_tweet_id: '',
+                      author: cand.author,
+                      filename: cand.filename,
+                      media_url: cand.mediaUrl,
+                      thumb_url: cand.thumbUrl,
+                      orig_url: cand.origUrl,
+                      source_url: cand.sourceUrl,
+                      reason: reasonText,
+                      model: modelUsed,
+                    });
+                    pushRecent({
+                      preset_id: aiCtx.activePresetId,
+                      preset_name: aiCtx.activePresetName,
+                      x_pair_key: cand.pairKey,
+                      x_tweet_id: '',
+                      author: cand.author,
+                      filename: cand.filename,
+                      media_url: cand.mediaUrl,
+                      thumb_url: cand.thumbUrl,
+                      orig_url: cand.origUrl,
+                      source_url: cand.sourceUrl,
+                      verdict: 'match',
+                      reason: reasonText,
+                    });
+                    log(`[AI 命中] ${rel} | ${reasonText}${srcSuffix}`, 'success', 'downloaded');
+                  } else {
+                    log(`[AI 兜底保存] ${rel}${srcSuffix}`, 'success', 'downloaded');
+                  }
+                }
+              } catch (dlErr) {
+                aiState.errors += 1;
+                log(`[错误] 原图失败 (${cand.filename}): ${dlErr instanceof Error ? dlErr.message : String(dlErr)}`, 'error', 'errors');
+              }
+              taskManager.setAiFilter(aiState);
+            }
+          }
+        }
+
+        aiState.phase = 'done';
+        taskManager.setAiFilter(aiState);
+        log(`[AI 完成] 保存 ${downloadedCount}/${aiCtx.maxImages} · 跳过 ${aiState.skipped} · 异常 ${aiState.errors}`, 'info');
+        return;
       }
 
       const archiveCache = new Map<string, { filePath: string; keys: Set<string> }>();
@@ -1743,10 +2498,17 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         return { targetSaveDir, archiveCtx, existingStems };
       };
 
-      const isSingleTargeted = retryTargets.length > 0 || linkMsgId !== undefined;
       let savedCount = 0;
+      let simHitCount = 0;
       for (const item of scannedItems) {
         if (signal.aborted) break;
+        if (!isSingleTargeted && messageLimit > 0) {
+          const doneCount = simulate ? simHitCount : savedCount;
+          if (doneCount >= messageLimit) {
+            log(`已达单次抓图上限（${messageLimit} 个），停止继续抓取。`, 'info');
+            break;
+          }
+        }
         const { msg, chatIdStr, chatTitle, chatUsername } = item;
 
         if (!isSingleTargeted && !msgInDateRange(msg)) {
@@ -1820,6 +2582,7 @@ export function startTelegramTask(taskManager: TaskManager, payload: TgRunPayloa
         if (simulate) {
           const kindLabel = classified.kind === 'photo' ? '照片' : '视频';
           log(`# [命中${kindLabel}] [${chatTitle}] ${msgUrl || `#${msgId}`} -> ${displayOutPath}`, 'simulate', 'downloaded');
+          simHitCount += 1;
           continue;
         }
 

@@ -59,7 +59,10 @@ import {
   type AiResponseFormatMode,
 } from './ai_model_params.ts';
 import {
+  configureTgAiVisionProvider,
   configureTgProxyProvider,
+  downloadTgMessageOrigBytes,
+  fetchTgMessageThumbBytes,
   getTgDialogsCached,
   getTgFoldersCached,
   getTgStatus,
@@ -73,6 +76,7 @@ import {
   restoreTgSessionFromDisk,
   sendTgLoginCode,
   startTelegramTask,
+  type TgAiVisionResolvedContext,
   type TgRunPayload,
   verifyTgLoginCode,
   verifyTgPassword,
@@ -117,7 +121,7 @@ const DEFAULT_GROK_SYSTEM_PROMPT = `你是一个多语言社交平台内容识�
 【输出格式死规定】
 1. 必须只输出一个合法的纯 JSON 对象，严禁输出 Markdown 代码块、严禁输出任何解释文字。
 2. 严禁在标签中添加任何括号、缩写注释、平假名注音或罗马音。
-3. 只输出目标语言的 key（从 zh、en、ja、ko 中排除源语言，共 3 个 key）。
+3. 严格按「目标语言」列表中的所有语言 key 输出；若「目标语言」中包含源语言（用于补充外语同义标签），也必须一并输出该语言的其他高频 X 同义词。
 4. 每个数组放 1~4 个词，按 X 平台搜索热度从高到低排列；若包含 zh，zh 数组固定只保留 1 个最常用的中文词。
 
 【选词规则】
@@ -125,7 +129,7 @@ const DEFAULT_GROK_SYSTEM_PROMPT = `你是一个多语言社交平台内容识�
 2. 英文优先使用完整常见短语，避开容易与日常/IT/商业撞车的 2~3 位冷门字母缩写（仅 NTR、BDSM、JOI、POV、3P、ATM 这类公认无歧义词除外）。
 3. 若源词是英文驼峰或粘连词（如 FootWorship），先拆解理解后再翻译。
 4. 严禁机械字面直译（如 black silk、original flavor），避开日常电商/新闻噪音词和纯男同向高频词；原味与鞋袜类词条以袜子和鞋子表达优先。
-5. 不要照抄原词作为译文（公认国际缩写除外）。
+5. 不要在译文中原样照抄源词（公认国际缩写除外）；若目标语言包含源语言，请补充该语言下其他常用的 X 同义标签。
 
 【参考示例】
 示例1输入：源词: 黑丝 | 源语言: zh | 目标语言: en, ja, ko
@@ -135,7 +139,10 @@ const DEFAULT_GROK_SYSTEM_PROMPT = `你是一个多语言社交平台内容识�
 示例2输出：{"zh": ["舔脚"], "ja": ["足舐め"], "ko": ["발핥기", "발 핥기"]}
 
 示例3输入：源词: 圣水 | 源语言: zh | 目标语言: en, ja, ko
-示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}`;
+示例3输出：{"en": ["golden shower", "watersports", "pee fetish", "piss fetish"], "ja": ["聖水", "聖水プレイ", "飲尿", "おしっこ"], "ko": ["성수", "성수플", "골든샤워", "음뇨"]}
+
+示例4输入：源词: 호구 | 源语言: ko | 目标语言: zh, en, ja, ko
+示例4输出：{"zh": ["财奴"], "en": ["paypig", "cash slave", "findom", "wallet slave"], "ja": ["貢ぎマゾ", "財布奴隷", "ATM奴隷", "貢ぎ奴隷"], "ko": ["금융노예", "페이피그", "ATM노예"]}`;
 
 interface UserSettings extends AiModelParams, AiFilterSettings {
   auth_token: string;
@@ -1642,6 +1649,55 @@ const localThumbIndexCache = new Map<
 function invalidateLocalThumbIndexCache(): void {
   localThumbIndexCache.clear();
 }
+
+const AI_TG_THUMBS_DIR = IS_CLOUD_SANDBOX
+  ? path.resolve(os.tmpdir(), 'gdl-ai-tg-thumbs')
+  : path.resolve(__dirname, 'ai_tg_thumbs');
+
+function tgThumbSafeKey(chatIdStr: string, msgId: number): string {
+  const safeCid = String(chatIdStr || '0').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `tg_${safeCid}_${Number(msgId) || 0}.jpg`;
+}
+
+function saveTgThumbCache(chatIdStr: string, msgId: number, jpgBytes: Buffer): string {
+  const fname = tgThumbSafeKey(chatIdStr, msgId);
+  const uri = `tg-thumb://${fname}`;
+  if (!jpgBytes || jpgBytes.length === 0) return uri;
+  try {
+    fs.mkdirSync(AI_TG_THUMBS_DIR, { recursive: true });
+    const target = path.resolve(AI_TG_THUMBS_DIR, fname);
+    if (target.startsWith(AI_TG_THUMBS_DIR + path.sep)) {
+      fs.writeFileSync(target, jpgBytes);
+    }
+  } catch {
+    // ignore cache write failure
+  }
+  return uri;
+}
+
+function resolveTgThumbCacheFile(thumbUrl: string): string | null {
+  const raw = String(thumbUrl || '').trim();
+  if (!raw.startsWith('tg-thumb://')) return null;
+  const fname = path.basename(raw.slice('tg-thumb://'.length).trim());
+  if (!fname || !/^[a-zA-Z0-9_.-]+\.(?:jpg|jpeg|png|webp)$/i.test(fname)) return null;
+  const target = path.resolve(AI_TG_THUMBS_DIR, fname);
+  if (!target.startsWith(AI_TG_THUMBS_DIR + path.sep)) return null;
+  try {
+    const st = fs.lstatSync(target);
+    if (st.isFile() && !st.isSymbolicLink() && st.size > 0) return target;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+const AI_VISION_SYSTEM_PROMPT = `你是一个精准的图像内容分类审核助手。请严格依据用户提供的【筛选规则】判断图片是否符合要求。
+
+【输出规范】
+1. 必须只输出一个合法纯 JSON 对象，严禁输出 Markdown 代码块（不要 \`\`\`json）或额外解释。
+2. JSON 结构严格固定为：{"match": true或false, "reason": "15字以内简明中文理由"}
+3. match 为 true 表示图片严格符合筛选规则应当保留下载；match 为 false 表示不符合筛选规则应当跳过。
+4. 只在画面或关联上下文确实明确符合【筛选规则】时才返回 true；模糊、无关、画质糊到无法辨认主体时一律返回 false。`;
 
 function buildSimulatedSteps(
   payload: RunTaskPayload,
@@ -3429,7 +3485,10 @@ async function createServer() {
 
     const apiBase = await assertSafeGrokApiBase(cfg.apiBase);
     const endpoint = `${apiBase}/chat/completions`;
-    const userPrompt = `源词: ${word} | 源语言: ${sourceLang} | 目标语言: ${targetLangs.join(', ')}`;
+    const includesSelf = targetLangs.includes(sourceLang);
+    const userPrompt = includesSelf
+      ? `源词: ${word} | 源语言: ${sourceLang} | 目标语言: ${targetLangs.join(', ')}（其中 zh 仅保留 1 个最常用中文词；其余各语言包括同语种 ${sourceLang} 请各输出 1~4 个高频 X 同义标签，不要照抄原词）`
+      : `源词: ${word} | 源语言: ${sourceLang} | 目标语言: ${targetLangs.join(', ')}`;
 
     const systemPrompt = String(cfg.systemPrompt || '').trim() || GROK_SYSTEM_PROMPT;
     const basePayload = buildChatCompletionsPayload({
@@ -4029,13 +4088,27 @@ async function createServer() {
     };
     newEntry[srcLang] = [rawWord];
 
-    const otherLangs = TRANSLATE_LANG_ORDER.filter((l) => l !== srcLang);
+    const queryLangs: TranslateLangCode[] =
+      srcLang === 'zh'
+        ? TRANSLATE_LANG_ORDER.filter((l) => l !== 'zh')
+        : [...TRANSLATE_LANG_ORDER];
     const warnings: string[] = [];
     try {
-      const translatedMap = await translateBatchWithGrok(rawWord, srcLang, otherLangs, userSettings.proxy);
-      for (const tl of otherLangs) {
+      const translatedMap = await translateBatchWithGrok(rawWord, srcLang, queryLangs, userSettings.proxy);
+      for (const tl of queryLangs) {
         const vals = translatedMap[tl] || [];
-        if (vals.length > 0) {
+        if (tl === srcLang) {
+          const mergedSrc: string[] = [rawWord];
+          const seenSrc = new Set<string>([rawWord.toLowerCase()]);
+          for (const item of vals) {
+            const low = item.toLowerCase();
+            if (seenSrc.has(low)) continue;
+            seenSrc.add(low);
+            mergedSrc.push(item);
+            if (mergedSrc.length >= 4) break;
+          }
+          newEntry[tl] = mergedSrc;
+        } else if (vals.length > 0) {
           newEntry[tl] = vals;
         } else {
           warnings.push(`${TRANSLATE_LANG_META[tl].label}: 未返回有效译词`);
@@ -5340,15 +5413,18 @@ async function createServer() {
       if (String(rec.verdict || '').toLowerCase() === 'passed' && fs.existsSync(resolvedDir)) {
         const cleanFname = rec.filename ? path.basename(String(rec.filename).trim()) : '';
         const cleanAuthor = String(rec.author || '').trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+        const pairKey = String(rec.x_pair_key || '').trim();
+        const isTgRecord = pairKey.toLowerCase().startsWith('tg:');
         const candidates: string[] = [];
         if (cleanFname) {
           if (presetFolder) {
-            candidates.push(path.resolve(resolvedDir, presetFolder, cleanFname));
             if (cleanAuthor) candidates.push(path.resolve(resolvedDir, presetFolder, cleanAuthor, cleanFname));
+            candidates.push(path.resolve(resolvedDir, presetFolder, cleanFname));
           }
           candidates.push(path.resolve(resolvedDir, cleanFname));
           if (cleanAuthor) {
             candidates.push(path.resolve(resolvedDir, 'twitter', cleanAuthor, cleanFname));
+            candidates.push(path.resolve(resolvedDir, 'telegram', cleanAuthor, cleanFname));
             candidates.push(path.resolve(resolvedDir, cleanAuthor, cleanFname));
           }
         }
@@ -5361,9 +5437,8 @@ async function createServer() {
             return false;
           }
         });
-        if (!targetToDelete) {
+        if (!targetToDelete && !isTgRecord) {
           const idx = buildLocalThumbIndex(resolvedDir, true);
-          const pairKey = String(rec.x_pair_key || '').trim();
           const tweetId = String(rec.x_tweet_id || '').trim();
           const stem = cleanFname ? path.basename(cleanFname, path.extname(cleanFname)).toLowerCase() : '';
           const indexedHit =
@@ -5436,6 +5511,62 @@ async function createServer() {
       const presetDir = path.resolve(resolvedDir, safePresetFolder);
       if (presetDir !== resolvedDir && !presetDir.startsWith(resolvedDir + path.sep)) {
         failed.push({ x_pair_key: pairKey, error: '预设子目录路径无效' });
+        continue;
+      }
+
+      const tgLinkM = origUrl.match(/^tg:\/\/(-?\d+)\/(\d+)$/i);
+      const tgPairM = pairKey.match(/^tg:(-?\d+)_(\d+)$/i);
+      const isTg = Boolean(tgLinkM || tgPairM);
+
+      if (isTg) {
+        try {
+          const tgChatId = (tgLinkM ? tgLinkM[1] : tgPairM?.[1]) || '';
+          const tgMsgId = Number((tgLinkM ? tgLinkM[2] : tgPairM?.[2]) || 0);
+          if (!tgChatId || !Number.isFinite(tgMsgId) || tgMsgId <= 0) {
+            throw new Error('缺少有效的 Telegram 消息标识');
+          }
+          const dl = await downloadTgMessageOrigBytes(tgChatId, tgMsgId);
+          const author = String(item.author || 'Telegram').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || 'Telegram';
+          const fname = path.basename(
+            String(item.filename || `${tgMsgId}_1.${dl.ext || 'jpg'}`).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_'),
+          );
+          const targetDir = folderMode !== 'flat' ? path.join(presetDir, author) : presetDir;
+          fs.mkdirSync(targetDir, { recursive: true });
+          const relTarget = folderMode !== 'flat' ? `${safePresetFolder}/${author}/${fname}` : `${safePresetFolder}/${fname}`;
+          const targetPath = resolveConfinedFilePath(relTarget, rawOutputDir);
+          fs.writeFileSync(targetPath, dl.bytes);
+          let sourceUrl = String(item.source_url || '').trim();
+          if (!sourceUrl && /^https?:\/\//i.test(String(item.media_url || '').trim())) {
+            sourceUrl = String(item.media_url || '').trim();
+          }
+          const effectivePair = pairKey || `tg:${tgChatId}_${tgMsgId}`;
+          appendHistoryEntry({ filename: fname, platformId: effectivePair, url: sourceUrl });
+          upsertAiFilterRecord({
+            preset_id: itemPresetId,
+            preset_name: itemPresetName,
+            verdict: 'passed',
+            x_pair_key: effectivePair,
+            x_tweet_id: '',
+            author,
+            filename: fname,
+            media_url: String(item.media_url || origUrl),
+            thumb_url: String(item.thumb_url || ''),
+            orig_url: origUrl || `tg://${tgChatId}/${tgMsgId}`,
+            source_url: sourceUrl,
+            reason: '人工复核补下载',
+            model: 'manual_rescue',
+          });
+          invalidateLocalThumbIndexCache();
+          saved.push({
+            preset_id: itemPresetId,
+            x_pair_key: effectivePair,
+            filename: fname,
+            relPath: path.relative(resolvedDir, targetPath).replace(/\\/g, '/'),
+            size: dl.bytes.length,
+          });
+        } catch (err) {
+          failed.push({ x_pair_key: pairKey, error: err instanceof Error ? err.message : String(err) });
+        }
         continue;
       }
 
@@ -5604,6 +5735,7 @@ async function createServer() {
     presetFolder: string;
     xPairKey: string;
     xTweetId: string;
+    allowFuzzy?: boolean;
   }): string | null => {
     let root = '';
     try {
@@ -5617,15 +5749,17 @@ async function createServer() {
     const cleanPreset = opts.presetFolder.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
 
     if (cleanFname) {
-      const cands: string[] = [path.resolve(root, cleanFname)];
+      const cands: string[] = [];
+      if (cleanPreset) {
+        if (cleanAuthor) cands.push(path.resolve(root, cleanPreset, cleanAuthor, cleanFname));
+        cands.push(path.resolve(root, cleanPreset, cleanFname));
+      }
       if (cleanAuthor) {
         cands.push(path.resolve(root, 'twitter', cleanAuthor, cleanFname));
+        cands.push(path.resolve(root, 'telegram', cleanAuthor, cleanFname));
         cands.push(path.resolve(root, cleanAuthor, cleanFname));
       }
-      if (cleanPreset) {
-        cands.push(path.resolve(root, cleanPreset, cleanFname));
-        if (cleanAuthor) cands.push(path.resolve(root, cleanPreset, cleanAuthor, cleanFname));
-      }
+      cands.push(path.resolve(root, cleanFname));
       for (const c of cands) {
         if (c !== root && !c.startsWith(root + path.sep)) continue;
         try {
@@ -5640,6 +5774,8 @@ async function createServer() {
         }
       }
     }
+
+    if (opts.allowFuzzy === false) return null;
 
     const idx = buildLocalThumbIndex(root, false);
     const firstHit = lookupLocalThumbInIndex(idx, cleanFname, opts.xPairKey, opts.xTweetId);
@@ -5866,6 +6002,291 @@ async function createServer() {
     return urls;
   };
 
+  const parseAiVisionResponseText = (rawText: string): { match: boolean; reason: string } => {
+    let cleaned = String(rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const jsonM = cleaned.match(/\{[\s\S]*\}/);
+    if (jsonM) {
+      try {
+        const obj = JSON.parse(jsonM[0]) as { match?: unknown; reason?: unknown };
+        if (obj && typeof obj === 'object' && !Array.isArray(obj) && obj.match !== undefined) {
+          const mv = obj.match;
+          let isMatch = false;
+          if (typeof mv === 'boolean') isMatch = mv;
+          else if (typeof mv === 'number') isMatch = mv !== 0;
+          else isMatch = ['true', '1', 'yes', '符合', '通过', '命中'].includes(String(mv).trim().toLowerCase());
+          const reason = String(obj.reason || '').replace(/\s+/g, ' ').trim().slice(0, 60) || (isMatch ? '符合筛选条件' : '不符合筛选条件');
+          return { match: isMatch, reason };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    const boolM = cleaned.match(/"match"\s*:\s*(true|false|1|0|"true"|"false")/i);
+    if (boolM) {
+      const tok = boolM[1].replace(/"/g, '').trim().toLowerCase();
+      const isMatch = tok === 'true' || tok === '1';
+      return { match: isMatch, reason: isMatch ? '符合筛选条件' : '不符合筛选条件' };
+    }
+    const low = cleaned.toLowerCase();
+    if (low.includes('不符合') || low.includes('不满足') || low.includes('false')) {
+      return { match: false, reason: cleaned.slice(0, 40) || '不符合筛选条件' };
+    }
+    if (low.includes('符合') || low.includes('满足') || low.includes('true')) {
+      return { match: true, reason: cleaned.slice(0, 40) || '符合筛选条件' };
+    }
+    return { match: false, reason: 'AI 返回格式无法解析，判定跳过' };
+  };
+
+  const extractAssistantContentFromApiResp = (rawBody: string): string => {
+    const data = JSON.parse(rawBody) as {
+      choices?: Array<{ message?: { content?: unknown }; text?: unknown }>;
+    };
+    const choices = Array.isArray(data?.choices) ? data.choices : [];
+    if (choices.length === 0) throw new Error('API 响应缺少 choices 字段');
+    const msg = choices[0]?.message;
+    const content = msg?.content ?? choices[0]?.text;
+    if (Array.isArray(content)) {
+      const joined = content
+        .map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text?: unknown }).text || '') : String(part || '')))
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+      if (!joined) throw new Error('API 响应 content 为空');
+      return joined;
+    }
+    const text = String(content || '').trim();
+    if (!text) throw new Error('API 响应内容为空');
+    return text;
+  };
+
+  const buildVisionJsonSchemaResponseFormat = () => ({
+    type: 'json_schema',
+    json_schema: {
+      name: 'ai_vision_filter_verdict',
+      strict: true,
+      schema: {
+        type: 'object',
+        properties: {
+          match: { type: 'boolean' },
+          reason: { type: 'string' },
+        },
+        required: ['match', 'reason'],
+        additionalProperties: false,
+      },
+    },
+  });
+
+  const stripVisionPayloadFor400 = (payload: Record<string, unknown>, stripDetail: boolean): Record<string, unknown> => {
+    const out: Record<string, unknown> = { model: payload.model };
+    const msgs = Array.isArray(payload.messages) ? payload.messages : [];
+    out.messages = msgs.map((m) => {
+      if (!m || typeof m !== 'object') return m;
+      const msg = m as Record<string, unknown>;
+      if (!stripDetail || !Array.isArray(msg.content)) return { ...msg };
+      const cleanedParts = msg.content.map((part) => {
+        if (part && typeof part === 'object' && (part as { type?: string }).type === 'image_url') {
+          const img = ((part as { image_url?: Record<string, unknown> }).image_url) || {};
+          return { type: 'image_url', image_url: { url: img.url } };
+        }
+        return part;
+      });
+      return { ...msg, content: cleanedParts };
+    });
+    return out;
+  };
+
+  const resolveTgPayloadAiContext = (payload: TgRunPayload, resolvedDir: string): TgAiVisionResolvedContext => {
+    const presetCtx = resolveAiPresetContext(payload as unknown as Partial<RunTaskPayload>, resolvedDir, userSettings);
+    const targetVisionModel = String(
+      payload.ai_vision_model || userSettings.ai_vision_model || userSettings.grok_model || '',
+    ).trim();
+    const effCfg = getEffectiveGrokConfig(targetVisionModel);
+    const fallbackEffort = normalizeAiVisionReasoningEffort(
+      payload.ai_vision_reasoning_effort ?? userSettings.ai_vision_reasoning_effort ?? 'auto',
+    );
+    const visionParams = normalizeAiModelParams(
+      payload.ai_vision_model_params || effCfg.visionModelParams || {},
+      { ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: fallbackEffort },
+      false,
+    );
+    const requestedEffort = normalizeAiVisionReasoningEffort(
+      payload.ai_vision_reasoning_effort || visionParams.grok_reasoning_effort || 'auto',
+    );
+    const profile = getModelParamProfile(effCfg.model, requestedEffort, visionParams.grok_response_format);
+    const rawPolicy = String(payload.ai_filter_error_policy || presetCtx.aiCfg.ai_filter_error_policy || 'skip').trim().toLowerCase();
+    return {
+      activePresetId: presetCtx.activePresetId,
+      activePresetName: presetCtx.activePresetName,
+      presetFolderName: presetCtx.presetFolderName,
+      presetDir: presetCtx.presetDir,
+      skipPassedPresetIds: presetCtx.skipPassedPresetIds,
+      skipRejectedPresetIds: presetCtx.skipRejectedPresetIds,
+      batchSize: presetCtx.aiCfg.ai_filter_batch_size,
+      filterPrompt: String(payload.ai_filter_prompt ?? presetCtx.aiCfg.ai_filter_prompt ?? '').trim(),
+      errorPolicy: rawPolicy === 'download' ? 'download' : 'skip',
+      skipPassed: payload.ai_filter_skip_passed ?? presetCtx.aiCfg.ai_filter_skip_passed,
+      skipRejected: payload.ai_filter_skip_rejected ?? presetCtx.aiCfg.ai_filter_skip_rejected,
+      maxImages: Number(payload.ai_filter_max_images ?? presetCtx.aiCfg.ai_filter_max_images ?? 0) || 0,
+      visionModel: effCfg.model,
+      visionReasoningEffort: requestedEffort,
+      visionEffortEffective: profile.reasoningEffort.effective,
+      visionParams: visionParams as unknown as Record<string, unknown>,
+      apiBase: effCfg.apiBase,
+      apiKey: effCfg.apiKey,
+      unboundMultiKey: effCfg.unboundMultiKey,
+    };
+  };
+
+  const analyzeTgImageWithAi = async (opts: {
+    bytes: Buffer;
+    mimeHint?: string;
+    filterPrompt: string;
+    chatTitle: string;
+    text: string;
+    visionModel?: string;
+    visionReasoningEffort?: string;
+    visionParams?: Record<string, unknown>;
+  }): Promise<{ match: boolean; reason: string; model: string; thumbJpegBytes?: Buffer }> => {
+    const targetModel = String(opts.visionModel || userSettings.ai_vision_model || '').trim();
+    const cfg = getEffectiveGrokConfig(targetModel);
+    if (cfg.unboundMultiKey) {
+      throw new Error(`识图模型「${cfg.model}」尚未在多 Key 设置中绑定专属分组与 API Key`);
+    }
+    if (!cfg.apiBase) throw new Error('尚未配置 AI API Base URL');
+    if (!cfg.apiKey) throw new Error('尚未配置 AI API Key');
+    if (!cfg.model) throw new Error('尚未选择识图使用的模型');
+
+    const mime = detectImageMimeBuf(opts.bytes, opts.mimeHint || '') || 'image/jpeg';
+    const dataUri = `data:${mime};base64,${opts.bytes.toString('base64')}`;
+    let cleanText = String(opts.text || '').replace(/\s+/g, ' ').trim();
+    if (cleanText.length > 260) cleanText = `${cleanText.slice(0, 259)}…`;
+    const userPrompt = [
+      `【筛选规则】\n${String(opts.filterPrompt || '').trim()}`,
+      `【Telegram 消息上下文】\n来源对话: ${String(opts.chatTitle || 'Telegram').trim() || 'Telegram'}\n文案: ${cleanText || '(无)'}`,
+      '请判断附图是否严格符合上述筛选规则，仅输出 JSON。',
+    ].join('\n\n');
+
+    const baseVisionParams = opts.visionParams && typeof opts.visionParams === 'object' ? opts.visionParams : cfg.visionModelParams;
+    const fallbackEffort = normalizeAiVisionReasoningEffort(
+      opts.visionReasoningEffort || userSettings.ai_vision_reasoning_effort || 'auto',
+    );
+    const vp = normalizeAiModelParams(
+      baseVisionParams,
+      { ...DEFAULT_AI_MODEL_PARAMS, grok_reasoning_effort: fallbackEffort },
+      false,
+    );
+    const requestedEffort = normalizeAiVisionReasoningEffort(opts.visionReasoningEffort || vp.grok_reasoning_effort || 'auto');
+    const profile = getModelParamProfile(cfg.model, requestedEffort, vp.grok_response_format);
+
+    const requestPayload: Record<string, unknown> = {
+      model: cfg.model,
+      messages: [
+        { role: 'system', content: AI_VISION_SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userPrompt },
+            { type: 'image_url', image_url: { url: dataUri, detail: 'low' } },
+          ],
+        },
+      ],
+    };
+    if (profile.temperature.visible) {
+      const clampedT = Math.min(profile.temperature.max, Math.max(profile.temperature.min, Number(vp.grok_temperature)));
+      if (!(profile.vendor === 'anthropic' && profile.topP.visible && vp.grok_top_p !== null && vp.grok_top_p !== undefined)) {
+        requestPayload.temperature = Number(clampedT.toFixed(2));
+      }
+    }
+    if (profile.topP.visible && vp.grok_top_p !== null && vp.grok_top_p !== undefined) {
+      requestPayload.top_p = Number(Math.min(profile.topP.max, Math.max(profile.topP.min, Number(vp.grok_top_p))).toFixed(2));
+    }
+    if (profile.presencePenalty.visible && vp.grok_presence_penalty !== null && vp.grok_presence_penalty !== undefined) {
+      requestPayload.presence_penalty = Number(vp.grok_presence_penalty);
+    }
+    if (profile.frequencyPenalty.visible && vp.grok_frequency_penalty !== null && vp.grok_frequency_penalty !== undefined) {
+      requestPayload.frequency_penalty = Number(vp.grok_frequency_penalty);
+    }
+    const isDefaultReasoning =
+      requestedEffort === 'auto' ||
+      (profile.reasoningEffort.defaultValue !== undefined &&
+        profile.reasoningEffort.effective === profile.reasoningEffort.defaultValue);
+    if (profile.reasoningEffort.effective !== 'auto' && !isDefaultReasoning) {
+      requestPayload.reasoning_effort = profile.reasoningEffort.effective;
+    }
+    if (vp.grok_max_tokens !== null && vp.grok_max_tokens !== undefined) {
+      requestPayload[profile.maxTokens.field] = Math.min(profile.maxTokens.max, Math.max(16, Math.round(Number(vp.grok_max_tokens))));
+    }
+    if (profile.seed.visible && vp.grok_seed !== null && vp.grok_seed !== undefined) {
+      requestPayload.seed = Math.round(Number(vp.grok_seed));
+    }
+    if (profile.responseFormat.effective === 'json_schema') {
+      requestPayload.response_format = buildVisionJsonSchemaResponseFormat();
+    } else if (profile.responseFormat.effective === 'json_object') {
+      requestPayload.response_format = { type: 'json_object' };
+    }
+
+    const apiBase = await assertSafeGrokApiBase(cfg.apiBase);
+    const endpoint = `${apiBase}/chat/completions`;
+    const headers = { Authorization: `Bearer ${cfg.apiKey}` };
+    const proxyUrl = String(userSettings.proxy || '').trim();
+    const routes = cfg.useProxy ? (proxyUrl ? [proxyUrl, ''] : ['']) : (proxyUrl ? ['', proxyUrl] : ['']);
+
+    const callWithFallback = async (routeProxy: string): Promise<{ status: number; text: string }> => {
+      let activePayload = { ...requestPayload };
+      let resp = await httpPostJsonWithOptionalProxy(endpoint, headers, activePayload, routeProxy, GROK_API_TIMEOUT_MS);
+      for (let i = 0; i < 2; i++) {
+        if (resp.status !== 400 && resp.status !== 422) break;
+        const compat = buildNextCompatiblePayload(activePayload, resp.status, resp.text);
+        if (!compat) break;
+        activePayload = compat.nextPayload;
+        resp = await httpPostJsonWithOptionalProxy(endpoint, headers, activePayload, routeProxy, GROK_API_TIMEOUT_MS);
+      }
+      if (resp.status === 400 || resp.status === 422) {
+        const hasExtra = ['temperature', 'top_p', 'reasoning_effort', 'response_format', 'seed', 'presence_penalty', 'frequency_penalty', 'max_tokens', 'max_completion_tokens']
+          .some((k) => k in activePayload);
+        if (hasExtra) {
+          const bare = stripVisionPayloadFor400(activePayload, false);
+          resp = await httpPostJsonWithOptionalProxy(endpoint, headers, bare, routeProxy, GROK_API_TIMEOUT_MS);
+        }
+        if ((resp.status === 400 || resp.status === 422) && resp.text.toLowerCase().includes('detail')) {
+          const bareNoDetail = stripVisionPayloadFor400(activePayload, true);
+          resp = await httpPostJsonWithOptionalProxy(endpoint, headers, bareNoDetail, routeProxy, GROK_API_TIMEOUT_MS);
+        }
+      }
+      return resp;
+    };
+
+    let lastErr: Error | null = null;
+    for (let i = 0; i < routes.length; i++) {
+      const route = routes[i];
+      if (route && !(await isProxyTcpReachable(route, PROXY_PRECHECK_TIMEOUT_MS))) {
+        if (i + 1 < routes.length) continue;
+        throw new Error(`AI 请求代理不可达: ${route}`);
+      }
+      try {
+        const resp = await callWithFallback(route);
+        if (resp.status >= 400) {
+          throw new Error(extractApiErrorDetail(resp.status, resp.text));
+        }
+        const assistantText = extractAssistantContentFromApiResp(resp.text);
+        const parsed = parseAiVisionResponseText(assistantText);
+        return {
+          match: parsed.match,
+          reason: parsed.reason,
+          model: cfg.model,
+          thumbJpegBytes: opts.bytes,
+        };
+      } catch (err) {
+        if (isTimeoutOrAbortError(err)) {
+          throw new GrokTimeoutError('AI 识图请求超时（超过45秒未响应），已中止重试避免重复计费');
+        }
+        lastErr = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+    throw lastErr || new Error('AI 识图请求失败');
+  };
+
   app.get('/api/media/thumbnail', async (req: Request, res: Response) => {
     const dir = String(req.query.dir || '').trim();
     const filename = String(req.query.filename || '').trim();
@@ -5879,37 +6300,49 @@ async function createServer() {
     const qMediaUrl = String(req.query.media_url || '').trim();
 
     let effPair = rawPair;
-    if (!effPair && platformId.startsWith('x:')) {
+    const pidLow = platformId.toLowerCase();
+    if (!effPair && pidLow.startsWith('tg:')) {
+      effPair = platformId.trim();
+    } else if (!effPair && pidLow.startsWith('x:')) {
       const sub = platformId.slice(2).trim();
       if (sub.includes('_')) effPair = sub;
     }
-    if (!effPair && filename) {
+    const isTgRef =
+      effPair.toLowerCase().startsWith('tg:') ||
+      pidLow.startsWith('tg:') ||
+      qThumbUrl.toLowerCase().startsWith('tg-thumb://') ||
+      qOrigUrl.toLowerCase().startsWith('tg://');
+
+    if (!effPair && !isTgRef && filename) {
       const m = filename.match(/(\d{15,20})_(\d{1,3})(?=[._\s-]|$)/);
       if (m) effPair = `${m[1]}_${m[2]}`;
     }
-    let effTid = rawTid;
-    if (!effTid && effPair.includes('_')) effTid = effPair.split('_')[0];
-    if (!effTid && platformId.startsWith('x:')) {
-      const m = platformId.match(/(\d{15,20})/);
-      if (m) effTid = m[1];
-    }
-    if (!effTid && filename) {
-      const m = filename.match(/(\d{15,20})/);
-      if (m) effTid = m[1];
+    let effTid = isTgRef ? '' : rawTid;
+    if (!isTgRef) {
+      if (!effTid && effPair.includes('_')) effTid = effPair.split('_')[0];
+      if (!effTid && pidLow.startsWith('x:')) {
+        const m = platformId.match(/(\d{15,20})/);
+        if (m) effTid = m[1];
+      }
+      if (!effTid && filename) {
+        const m = filename.match(/(\d{15,20})/);
+        if (m) effTid = m[1];
+      }
     }
 
-    const localHit = findLocalThumbFile({
+    const exactLocalHit = findLocalThumbFile({
       dir,
       filename,
       author,
       presetFolder,
       xPairKey: effPair,
       xTweetId: effTid,
+      allowFuzzy: false,
     });
-    if (localHit) {
+    if (exactLocalHit) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=300');
-      res.sendFile(localHit);
+      res.sendFile(exactLocalHit);
       return;
     }
 
@@ -5920,6 +6353,81 @@ async function createServer() {
         if (dbHit.thumb_url) rawUrls.push(dbHit.thumb_url);
         if (dbHit.orig_url) rawUrls.push(dbHit.orig_url);
         if (dbHit.media_url) rawUrls.push(dbHit.media_url);
+      }
+    }
+
+    for (const rawU of rawUrls) {
+      if (rawU.toLowerCase().startsWith('tg-thumb://')) {
+        const cachedTgFile = resolveTgThumbCacheFile(rawU);
+        if (cachedTgFile) {
+          res.setHeader('Content-Type', 'image/jpeg');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=300');
+          res.sendFile(cachedTgFile);
+          return;
+        }
+      }
+    }
+
+    if (!isTgRef) {
+      const fuzzyLocalHit = findLocalThumbFile({
+        dir,
+        filename,
+        author,
+        presetFolder,
+        xPairKey: effPair,
+        xTweetId: effTid,
+        allowFuzzy: true,
+      });
+      if (fuzzyLocalHit) {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.sendFile(fuzzyLocalHit);
+        return;
+      }
+    }
+
+    if (isTgRef || effPair.toLowerCase().startsWith('tg:') || rawUrls.some((u) => u.toLowerCase().startsWith('tg://'))) {
+      let tgChatId = '';
+      let tgMsgId = 0;
+      for (const rawU of rawUrls) {
+        const m = rawU.match(/^tg:\/\/(-?\d+)\/(\d+)$/i);
+        if (m) {
+          tgChatId = m[1];
+          tgMsgId = Number(m[2]);
+          break;
+        }
+      }
+      if (!tgChatId) {
+        const pm = (effPair || platformId).match(/^tg:(-?\d+)_(\d+)$/i);
+        if (pm) {
+          tgChatId = pm[1];
+          tgMsgId = Number(pm[2]);
+        }
+      }
+      if (tgChatId && tgMsgId > 0) {
+        const directCached = resolveTgThumbCacheFile(`tg-thumb://${tgThumbSafeKey(tgChatId, tgMsgId)}`);
+        if (directCached) {
+          res.setHeader('Content-Type', 'image/jpeg');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=300');
+          res.sendFile(directCached);
+          return;
+        }
+        try {
+          const thumbBuf = await fetchTgMessageThumbBytes(tgChatId, tgMsgId);
+          if (thumbBuf && thumbBuf.length > 0) {
+            const mime = detectImageMimeBuf(thumbBuf) || 'image/jpeg';
+            saveTgThumbCache(tgChatId, tgMsgId, thumbBuf);
+            res.setHeader('Content-Type', mime);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Cache-Control', 'public, max-age=300');
+            res.send(thumbBuf);
+            return;
+          }
+        } catch {
+          // fall through to 404
+        }
       }
     }
 
@@ -6034,6 +6542,12 @@ async function createServer() {
   }
 
   configureTgProxyProvider(() => userSettings.proxy);
+  configureTgAiVisionProvider({
+    resolveAiContext: resolveTgPayloadAiContext,
+    analyzeVisionImage: analyzeTgImageWithAi,
+    saveTgThumbCache,
+    invalidateThumbCache: invalidateLocalThumbIndexCache,
+  });
   autoSyncSystemProxy({ forceProbe: true });
   await restoreTgSessionFromDisk();
   app.listen(PORT, HOST, () => {

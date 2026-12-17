@@ -10,6 +10,10 @@
 }
 
 :root {
+  --studio-bg: #F3F4F6;
+  --studio-rail: #FAFAFB;
+  --studio-canvas: #FFFFFF;
+  --studio-hairline: rgba(24, 24, 27, 0.08);
   --studio-accent: #2563EB;
   --studio-track-bg: #E4E4E7;
   --studio-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -17,12 +21,33 @@
 }
 
 .dark {
+  --studio-bg: #08080A;
+  --studio-rail: #0C0C0F;
+  --studio-canvas: #111113;
+  --studio-hairline: rgba(255, 255, 255, 0.08);
   --studio-accent: #60A5FA;
   --studio-track-bg: #27272A;
 }
 
 html {
   scroll-behavior: smooth;
+}
+
+.dark body {
+  letter-spacing: 0.005em;
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
+}
+
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--studio-accent) 55%, transparent);
+  outline-offset: 1px;
 }
 
 .tabular-nums {

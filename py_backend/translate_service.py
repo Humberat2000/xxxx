@@ -822,7 +822,13 @@ def _translate_batch_with_grok_sync(
 
     endpoint = f"{api_base}/chat/completions"
     system_prompt = str(cfg.get("system_prompt") or "").strip() or DEFAULT_GROK_SYSTEM_PROMPT
-    user_prompt = f"源词: {word} | 源语言: {source_lang} | 目标语言: {', '.join(target_langs)}"
+    if source_lang in target_langs:
+        user_prompt = (
+            f"源词: {word} | 源语言: {source_lang} | 目标语言: {', '.join(target_langs)}"
+            f"（其中 zh 仅保留 1 个最常用中文词；其余各语言包括同语种 {source_lang} 请各输出 1~4 个高频 X 同义标签，不要照抄原词）"
+        )
+    else:
+        user_prompt = f"源词: {word} | 源语言: {source_lang} | 目标语言: {', '.join(target_langs)}"
     model_params = normalize_ai_model_params(
         cfg.get("model_params") if isinstance(cfg.get("model_params"), dict) else {"grok_temperature": cfg.get("temperature")},
         DEFAULT_AI_MODEL_PARAMS,
@@ -1388,7 +1394,7 @@ async def add_builtin_lexicon_word(
         "clicks": 0,
     }
     new_entry[src_lang] = [clean_word]
-    other_langs = [lc for lc in TRANSLATE_LANG_ORDER if lc != src_lang]
+    query_langs = [lc for lc in TRANSLATE_LANG_ORDER if lc != "zh"] if src_lang == "zh" else list(TRANSLATE_LANG_ORDER)
     warnings: List[str] = []
 
     try:
@@ -1396,13 +1402,25 @@ async def add_builtin_lexicon_word(
             _translate_batch_with_grok_sync,
             clean_word,
             src_lang,
-            other_langs,
+            query_langs,
             proxy_url,
             grok_cfg,
         )
-        for tl in other_langs:
+        for tl in query_langs:
             vals = translated_map.get(tl) or []
-            if vals:
+            if tl == src_lang:
+                merged_src = [clean_word]
+                seen_src = {clean_word.lower()}
+                for item in vals:
+                    low = item.lower()
+                    if low in seen_src:
+                        continue
+                    seen_src.add(low)
+                    merged_src.append(item)
+                    if len(merged_src) >= 4:
+                        break
+                new_entry[tl] = merged_src
+            elif vals:
                 new_entry[tl] = vals
             else:
                 warnings.append(f"{TRANSLATE_LANG_META[tl]['label']}: 未返回有效译词")

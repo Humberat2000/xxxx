@@ -85,7 +85,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
   };
 
   return (
-    <div className="ui-enter mt-3 rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] p-4 space-y-3.5">
+    <div className="ui-enter mt-3 rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-[#FAFAFB] dark:bg-[#0B0B0E] p-4 space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-baseline gap-2.5 flex-wrap">
           <span className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
@@ -238,7 +238,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                 onClick={() => onToggleTermEnabled(ti)}
                 className={`ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
                   enabled
-                    ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
+                    ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
                     : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:border-zinc-400 dark:hover:border-zinc-600'
                 }`}
               >
@@ -367,7 +367,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                             onClick={() => onToggleSynonym(0, l.code, syn.raw)}
                             className={`ui-btn-tactile inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
                               syn.active
-                                ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950'
+                                ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
                                 : 'bg-zinc-50 dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
                             }`}
                           >
@@ -404,7 +404,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                     allSource
                       ? 'bg-zinc-100 dark:bg-zinc-800/80 border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 cursor-default'
                       : active
-                        ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs cursor-pointer'
+                        ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300 cursor-pointer'
                         : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600 cursor-pointer'
                   }`}
                 >
@@ -526,7 +526,7 @@ export const KeywordTranslator: React.FC<KeywordTranslatorProps> = ({
                                         onClick={() => onToggleSynonym(ti, l.code, syn.raw)}
                                         className={`ui-btn-tactile inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
                                           syn.active
-                                            ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950'
+                                            ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
                                             : 'bg-zinc-50 dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
                                         }`}
                                       >

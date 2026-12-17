@@ -1216,6 +1216,8 @@ async def api_media_thumbnail(
         _REMOTE_THUMB_SEM = asyncio.Semaphore(6)
 
     eff_pair = str(x_pair_key or "").strip()
+    if not eff_pair and platform_id.startswith("tg:"):
+        eff_pair = platform_id.strip()
     if not eff_pair and platform_id.startswith("x:"):
         cand_pid = platform_id[2:].strip()
         if "_" in cand_pid:
@@ -1226,28 +1228,31 @@ async def api_media_thumbnail(
             eff_pair = f"{m_pair.group(1)}_{m_pair.group(2)}"
 
     eff_tid = str(x_tweet_id or "").strip()
-    if not eff_tid and eff_pair and "_" in eff_pair:
-        eff_tid = eff_pair.split("_", 1)[0]
-    if not eff_tid and platform_id.startswith("x:"):
-        m_tid = re.search(r"(\d{15,20})", platform_id)
-        if m_tid:
-            eff_tid = m_tid.group(1)
-    if not eff_tid and filename:
-        m_tid = re.search(r"(\d{15,20})", filename)
-        if m_tid:
-            eff_tid = m_tid.group(1)
+    is_tg_ref = eff_pair.startswith("tg:") or thumb_url.startswith("tg-thumb://") or orig_url.startswith("tg://")
+    if not is_tg_ref:
+        if not eff_tid and eff_pair and "_" in eff_pair:
+            eff_tid = eff_pair.split("_", 1)[0]
+        if not eff_tid and platform_id.startswith("x:"):
+            m_tid = re.search(r"(\d{15,20})", platform_id)
+            if m_tid:
+                eff_tid = m_tid.group(1)
+        if not eff_tid and filename:
+            m_tid = re.search(r"(\d{15,20})", filename)
+            if m_tid:
+                eff_tid = m_tid.group(1)
 
-    local_hit = find_local_thumbnail_file(
+    exact_local_hit = find_local_thumbnail_file(
         custom_dir=dir,
         filename=filename,
         author=author,
         preset_folder=preset_folder,
         x_pair_key=eff_pair,
         x_tweet_id=eff_tid,
+        allow_fuzzy=False,
     )
-    if local_hit is not None and local_hit.is_file():
+    if exact_local_hit is not None and exact_local_hit.is_file():
         return FileResponse(
-            local_hit,
+            exact_local_hit,
             headers={
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "public, max-age=300",
@@ -1259,6 +1264,85 @@ async def api_media_thumbnail(
         db_urls = lookup_ai_record_media_urls(eff_pair, eff_tid, filename)
         if db_urls:
             raw_urls.extend([db_urls["thumb_url"], db_urls["orig_url"], db_urls["media_url"]])
+
+    from py_backend.ai_vision_service import resolve_tg_thumb_cache_file, save_tg_thumb_cache, tg_thumb_safe_key
+
+    for raw_u in raw_urls:
+        tg_cache_file = resolve_tg_thumb_cache_file(raw_u)
+        if tg_cache_file is not None and tg_cache_file.is_file():
+            return FileResponse(
+                tg_cache_file,
+                media_type="image/jpeg",
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "public, max-age=300",
+                },
+            )
+
+    if not is_tg_ref:
+        fuzzy_local_hit = find_local_thumbnail_file(
+            custom_dir=dir,
+            filename=filename,
+            author=author,
+            preset_folder=preset_folder,
+            x_pair_key=eff_pair,
+            x_tweet_id=eff_tid,
+            allow_fuzzy=True,
+        )
+        if fuzzy_local_hit is not None and fuzzy_local_hit.is_file():
+            return FileResponse(
+                fuzzy_local_hit,
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "public, max-age=300",
+                },
+            )
+
+    tg_live_match = None
+    for raw_u in raw_urls:
+        tg_live_match = re.match(r"^tg://(-?\d+)/(\d+)$", raw_u or "")
+        if tg_live_match:
+            break
+    if not tg_live_match and eff_pair.startswith("tg:"):
+        tg_live_match = re.match(r"^tg:(-?\d+)_(\d+)$", eff_pair)
+    if tg_live_match and tg_mgr.stage == "authorized" and tg_mgr.client:
+        tg_cid_str, tg_mid_str = tg_live_match.group(1), tg_live_match.group(2)
+        try:
+            client = tg_mgr.client
+            if not client.is_connected():
+                await client.connect()
+            ent = tg_mgr.entity_map.get(tg_cid_str) or await client.get_entity(
+                int(tg_cid_str) if re.match(r"^-?\d+$", tg_cid_str) else tg_cid_str
+            )
+            msg = await client.get_messages(ent, ids=int(tg_mid_str))
+            if msg:
+                raw_tg_bytes = b""
+                if getattr(msg, "photo", None):
+                    for t_size in ("m", "x"):
+                        try:
+                            b = await client.download_media(msg, file=bytes, thumb=t_size)
+                            if isinstance(b, (bytes, bytearray)) and b:
+                                raw_tg_bytes = bytes(b)
+                                break
+                        except Exception:
+                            pass
+                if not raw_tg_bytes:
+                    b = await client.download_media(msg, file=bytes)
+                    if isinstance(b, (bytes, bytearray)) and b:
+                        raw_tg_bytes = bytes(b)
+                mime_tg = _detect_image_mime(raw_tg_bytes, "") if raw_tg_bytes else ""
+                if raw_tg_bytes and mime_tg:
+                    save_tg_thumb_cache(tg_thumb_safe_key(tg_cid_str, int(tg_mid_str)), raw_tg_bytes)
+                    return Response(
+                        content=raw_tg_bytes,
+                        media_type=mime_tg,
+                        headers={
+                            "X-Content-Type-Options": "nosniff",
+                            "Cache-Control": "public, max-age=300",
+                        },
+                    )
+        except Exception:
+            pass
 
     config.auto_sync_system_proxy()
     x_proxy = str(config.user_settings.get("proxy") or "").strip()

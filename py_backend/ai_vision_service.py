@@ -47,6 +47,44 @@ AI_VISION_TIMEOUT_SEC = 45.0
 MAX_THUMB_EDGE = 512
 MAX_THUMB_BYTES = 12 * 1024 * 1024
 MAX_ORIG_BYTES = 45 * 1024 * 1024
+AI_TG_THUMBS_DIR = (config.SANDBOX_ROOT / "ai_tg_thumbs") if config.IS_CLOUD_SANDBOX else (config.APP_DIR / "ai_tg_thumbs")
+
+
+def tg_thumb_safe_key(chat_id_str: str, msg_id: int) -> str:
+    raw = f"tg_{str(chat_id_str or '').strip()}_{int(msg_id)}"
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", raw)[:120]
+
+
+def save_tg_thumb_cache(safe_key: str, raw_bytes: bytes) -> str:
+    clean = re.sub(r"[^a-zA-Z0-9_-]", "_", str(safe_key or "").strip())[:120]
+    if not clean or not raw_bytes:
+        return ""
+    try:
+        AI_TG_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = (AI_TG_THUMBS_DIR / f"{clean}.jpg").resolve()
+        out_path.relative_to(AI_TG_THUMBS_DIR.resolve())
+        _write_atomic_bytes(out_path, raw_bytes)
+        return f"tg-thumb://{clean}.jpg"
+    except Exception:
+        return ""
+
+
+def resolve_tg_thumb_cache_file(raw_url: str) -> Optional[Path]:
+    u = str(raw_url or "").strip()
+    if not u.startswith("tg-thumb://"):
+        return None
+    name = u[len("tg-thumb://") :].strip()
+    if not re.match(r"^[a-zA-Z0-9_-]+\.jpg$", name):
+        return None
+    try:
+        base = AI_TG_THUMBS_DIR.resolve()
+        cand = (base / name).resolve()
+        cand.relative_to(base)
+        if cand.is_file() and not cand.is_symlink():
+            return cand
+    except Exception:
+        return None
+    return None
 
 VIDEO_OR_GIF_EXTS = {
     "mp4",
@@ -461,9 +499,16 @@ def analyze_image_with_ai_sync(
     if len(tweet_text) > 260:
         tweet_text = tweet_text[:259] + "…"
 
+    is_tg_ctx = str(m.get("platform") or "").strip().lower() == "telegram"
+    ctx_block = (
+        f"【Telegram 消息上下文】\n来源对话: {author_name or 'Telegram'}\n文案: {tweet_text or '(无)'}"
+        if is_tg_ctx
+        else f"【推文辅助上下文】\n作者: @{author_name or 'unknown'}\n文案: {tweet_text or '(无)'}"
+    )
+
     user_prompt = (
         f"【筛选规则】\n{filter_prompt.strip()}\n\n"
-        f"【推文辅助上下文】\n作者: @{author_name or 'unknown'}\n文案: {tweet_text or '(无)'}\n\n"
+        f"{ctx_block}\n\n"
         "请判断附图是否严格符合上述筛选规则，仅输出 JSON。"
     )
 
@@ -1703,9 +1748,15 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
     for item in raw_items[:100]:
         if not isinstance(item, dict):
             continue
+        raw_pair_key = str(item.get("x_pair_key") or "").strip()
         orig_url = str(item.get("orig_url") or item.get("media_url") or "").strip()
-        if not orig_url or not is_allowed_x_media_url(orig_url):
-            failed.append({"x_pair_key": str(item.get("x_pair_key") or ""), "error": "缺少有效的高清原图地址"})
+        tg_match = re.match(r"^tg://(-?\d+)/(\d+)$", orig_url)
+        if not tg_match and raw_pair_key.startswith("tg:"):
+            tg_match = re.match(r"^tg:(-?\d+)_(\d+)$", raw_pair_key)
+
+        is_tg_item = tg_match is not None
+        if not is_tg_item and (not orig_url or not is_allowed_x_media_url(orig_url)):
+            failed.append({"x_pair_key": raw_pair_key, "error": "缺少有效的高清原图地址"})
             continue
 
         item_preset_id = re.sub(
@@ -1732,13 +1783,89 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
             preset_dir = base_root
         preset_dir.mkdir(parents=True, exist_ok=True)
 
+        if is_tg_item and tg_match is not None:
+            tg_cid_str, tg_mid_str = tg_match.group(1), tg_match.group(2)
+            tg_mid_int = int(tg_mid_str)
+            try:
+                from .tg_service import tg_mgr
+
+                if tg_mgr.stage != "authorized" or not tg_mgr.client:
+                    raise RuntimeError("请先登录 Telegram 后再补下载 TG 图片")
+                client = tg_mgr.client
+                if not client.is_connected():
+                    await client.connect()
+                ent = tg_mgr.entity_map.get(tg_cid_str) or await client.get_entity(
+                    int(tg_cid_str) if re.match(r"^-?\d+$", tg_cid_str) else tg_cid_str
+                )
+                msg = await client.get_messages(ent, ids=tg_mid_int)
+                if not msg:
+                    raise RuntimeError(f"未找到 Telegram 消息 #{tg_mid_int}")
+                raw_bytes = await client.download_media(msg, file=bytes)
+                if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) == 0:
+                    raise RuntimeError("Telegram 未返回有效图片数据")
+                hd_bytes = bytes(raw_bytes)
+                mime = _detect_image_mime(hd_bytes, "") or "image/jpeg"
+                real_ext = (
+                    "png"
+                    if mime == "image/png"
+                    else ("webp" if mime == "image/webp" else ("gif" if mime == "image/gif" else "jpg"))
+                )
+                pair_key = raw_pair_key or f"tg:{tg_cid_str}_{tg_mid_int}"
+                author = str(item.get("author") or "Telegram").strip() or "Telegram"
+                raw_fname = str(item.get("filename") or "").strip() or f"{tg_mid_int}_1.{real_ext}"
+                if win_names:
+                    raw_fname = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_fname)
+                if "." not in Path(raw_fname).name:
+                    raw_fname = f"{raw_fname}.{real_ext}"
+
+                eff_folder_mode = "author" if folder_mode in ("chat", "author") else "flat"
+                target_path = _resolve_target_file_path(
+                    preset_dir,
+                    eff_folder_mode,
+                    author,
+                    raw_fname,
+                    include_twitter_subdir=False,
+                )
+                await asyncio.to_thread(_write_atomic_bytes, target_path, hd_bytes)
+                invalidate_local_thumb_index_cache()
+
+                source_url = str(item.get("source_url") or "").strip()
+                used_orig = f"tg://{tg_cid_str}/{tg_mid_int}"
+                append_history_entry(target_path.name, pair_key, source_url)
+                upsert_ai_filter_record(
+                    verdict="passed",
+                    x_pair_key=pair_key,
+                    x_tweet_id="",
+                    author=author,
+                    filename=target_path.name,
+                    media_url=str(item.get("media_url") or source_url or used_orig),
+                    thumb_url=str(item.get("thumb_url") or ""),
+                    orig_url=used_orig,
+                    source_url=source_url,
+                    reason="人工复核补下载",
+                    model="manual_rescue",
+                    preset_id=item_preset_id,
+                    preset_name=item_preset_name,
+                )
+                rel = target_path.relative_to(base_root).as_posix()
+                saved.append({
+                    "preset_id": item_preset_id,
+                    "x_pair_key": pair_key,
+                    "filename": target_path.name,
+                    "relPath": rel,
+                    "size": len(hd_bytes),
+                })
+            except Exception as exc:
+                failed.append({"x_pair_key": raw_pair_key or f"tg:{tg_cid_str}_{tg_mid_int}", "error": str(exc)})
+            continue
+
         _, orig_candidates = to_x_thumb_and_orig(orig_url)
         if orig_url not in orig_candidates:
             orig_candidates.insert(0, orig_url)
         try:
             hd_bytes, real_ext, used_orig = await asyncio.to_thread(_download_orig_image_bytes_sync, orig_candidates, x_proxy)
             tid = str(item.get("x_tweet_id") or "").strip()
-            pair_key = str(item.get("x_pair_key") or tid or hashlib_key(used_orig)).strip()
+            pair_key = str(raw_pair_key or tid or hashlib_key(used_orig)).strip()
             author = str(item.get("author") or "unknown").strip()
             raw_fname = str(item.get("filename") or "").strip()
             if not raw_fname:
@@ -1784,7 +1911,7 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
                 "size": len(hd_bytes),
             })
         except Exception as exc:
-            failed.append({"x_pair_key": str(item.get("x_pair_key") or ""), "error": str(exc)})
+            failed.append({"x_pair_key": raw_pair_key, "error": str(exc)})
 
     from .db import get_ai_filter_counts
 

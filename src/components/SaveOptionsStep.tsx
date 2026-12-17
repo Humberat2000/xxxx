@@ -40,14 +40,6 @@ interface SaveOptionsDrawerProps {
   onManageHistory: () => void;
 }
 
-const RANGE_PRESETS = [
-  { label: '不限数量', value: '' },
-  { label: '1-50', value: '1-50' },
-  { label: '1-100', value: '1-100' },
-  { label: '1-200', value: '1-200' },
-  { label: '1-500', value: '1-500' },
-];
-
 export const SaveOptionsBar: React.FC<SaveOptionsBarProps> = ({
   activePlatform,
   saveOpts,
@@ -366,8 +358,8 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                   </div>
                 </div>
 
-                {/* Telegram filename OR X download range presets */}
-                {activePlatform === 'telegram' ? (
+                {/* Telegram filename */}
+                {activePlatform === 'telegram' && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label
@@ -410,32 +402,7 @@ export const SaveOptionsDrawer: React.FC<SaveOptionsDrawerProps> = ({
                       </div>
                     )}
                   </div>
-                ) : !saveOpts.aiFilterEnabled ? (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400 mr-1">
-                      单次抓图上限
-                    </span>
-                    <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-100/90 dark:bg-[#09090B] border border-zinc-200/80 dark:border-zinc-800">
-                      {RANGE_PRESETS.map((preset) => {
-                        const active = saveOpts.advRange.trim() === preset.value;
-                        return (
-                          <button
-                            key={preset.label}
-                            type="button"
-                            onClick={() => onUpdateSaveOpts({ advRange: preset.value })}
-                            className={`ui-btn-tactile h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
-                              active
-                                ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-                                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : null}
+                )}
               </div>
 
               {/* Dual-layer deduplication + history ledger bar */}

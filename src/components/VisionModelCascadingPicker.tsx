@@ -21,6 +21,7 @@ interface ModelCascadingPickerProps {
   onChangeModel?: (nextModel: string, nextEffort: AiReasoningEffort) => Promise<void> | void;
   onChangeVisionModel?: (nextModel: string, nextEffort: AiReasoningEffort) => Promise<void> | void;
   onOpenModelSettings: () => void;
+  compact?: boolean;
 }
 
 interface MenuCoords {
@@ -69,6 +70,7 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
   onChangeModel,
   onChangeVisionModel,
   onOpenModelSettings,
+  compact = false,
 }) => {
   const isVision = mode === 'vision';
   const resolvedIdPrefix = idPrefix || (isVision ? 'ai-vision' : 'main');
@@ -318,7 +320,11 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
           <Cpu className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
         )}
 
-        <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate max-w-[180px] sm:max-w-[240px]">
+        <span
+          className={`font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate ${
+            compact ? 'max-w-[132px] 2xl:max-w-[184px]' : 'max-w-[180px] sm:max-w-[240px]'
+          }`}
+        >
           {effectiveModel || '选择模型'}
         </span>
 

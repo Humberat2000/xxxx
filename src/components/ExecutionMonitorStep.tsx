@@ -1102,7 +1102,9 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                     {badgeLabel}
                   </span>
                   {item.author && (
-                    <span className="text-zinc-400 dark:text-zinc-500 truncate">@{item.author}</span>
+                    <span className="text-zinc-400 dark:text-zinc-500 truncate">
+                      {item.x_pair_key?.startsWith('tg:') ? item.author : `@${item.author}`}
+                    </span>
                   )}
                 </div>
                 <div className="text-[11px] leading-snug text-zinc-700 dark:text-zinc-200 break-words line-clamp-3">

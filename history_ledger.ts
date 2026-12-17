@@ -1442,18 +1442,27 @@ export function rejectPassedAiFilterRecord(
   }
 
   let histRemoved = 0;
+  const isTgRec = pk.startsWith('tg:');
   db.exec('BEGIN IMMEDIATE');
   try {
     if (pk) {
-      const r1 = db
-        .prepare('DELETE FROM history_records WHERE x_pair_key = ? OR platform_id = ?')
-        .run(pk, `x:${pk}`);
-      histRemoved += Number(r1.changes || 0);
+      if (isTgRec) {
+        const r1 = db
+          .prepare('DELETE FROM history_records WHERE platform_id = ? OR tg_key = ?')
+          .run(pk, pk.slice(3));
+        histRemoved += Number(r1.changes || 0);
+      } else {
+        const r1 = db
+          .prepare('DELETE FROM history_records WHERE x_pair_key = ? OR platform_id = ?')
+          .run(pk, `x:${pk}`);
+        histRemoved += Number(r1.changes || 0);
+      }
     }
     if (fname) {
+      const targetPlat = isTgRec ? 'telegram' : 'x';
       const r2 = db
-        .prepare("DELETE FROM history_records WHERE filename = ? AND platform = 'x'")
-        .run(fname);
+        .prepare('DELETE FROM history_records WHERE filename = ? AND platform = ?')
+        .run(fname, targetPlat);
       histRemoved += Number(r2.changes || 0);
     }
     if (tid && !pk) {
@@ -1581,9 +1590,16 @@ export function syncDeletedFilesWithLedgers(relPaths: string[]): {
       }
 
       for (const aiRow of matchedAiRows) {
+        const aiPk = String(aiRow.x_pair_key || '').trim();
+        if (aiPk.startsWith('tg:')) {
+          const rTg = db
+            .prepare('DELETE FROM history_records WHERE platform_id = ? OR tg_key = ?')
+            .run(aiPk, aiPk.slice(3));
+          historyRemoved += Number(rTg.changes || 0);
+        }
         db.prepare(
           "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ? AND id != ?",
-        ).run(aiRow.preset_id, aiRow.x_pair_key, aiRow.id);
+        ).run(aiRow.preset_id, aiPk, aiRow.id);
         const upd = db
           .prepare(
             "UPDATE ai_filter_records SET verdict = 'rejected', reason = '图库已删除', created_at = ? WHERE id = ?",

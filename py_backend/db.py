@@ -1153,16 +1153,24 @@ def reject_passed_ai_filter_record(record_id: int, reason: str = "") -> Dict[str
 
         # Clean matching entries from global history_records ledger
         hist_removed = 0
+        is_tg_rec = pk.startswith("tg:")
         if pk:
-            cur_h = conn.execute(
-                "DELETE FROM history_records WHERE x_pair_key = ? OR platform_id = ?",
-                (pk, f"x:{pk}"),
-            )
+            if is_tg_rec:
+                cur_h = conn.execute(
+                    "DELETE FROM history_records WHERE platform_id = ? OR tg_key = ?",
+                    (pk, pk[3:]),
+                )
+            else:
+                cur_h = conn.execute(
+                    "DELETE FROM history_records WHERE x_pair_key = ? OR platform_id = ?",
+                    (pk, f"x:{pk}"),
+                )
             hist_removed += int(cur_h.rowcount or 0)
         if fname:
+            target_plat = "telegram" if is_tg_rec else "x"
             cur_f = conn.execute(
-                "DELETE FROM history_records WHERE filename = ? AND platform = 'x'",
-                (fname,),
+                "DELETE FROM history_records WHERE filename = ? AND platform = ?",
+                (fname, target_plat),
             )
             hist_removed += int(cur_f.rowcount or 0)
         if tid and not pk:
@@ -1263,9 +1271,16 @@ def sync_deleted_files_with_ledgers(rel_paths: List[str]) -> Dict[str, Any]:
                     matched_ai[int(r["id"])] = r
 
             for row_id, r in matched_ai.items():
+                ai_pk = str(r["x_pair_key"] or "").strip()
+                if ai_pk.startswith("tg:"):
+                    cur_tg = conn.execute(
+                        "DELETE FROM history_records WHERE platform_id = ? OR tg_key = ?",
+                        (ai_pk, ai_pk[3:]),
+                    )
+                    history_removed += int(cur_tg.rowcount or 0)
                 conn.execute(
                     "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ? AND id != ?",
-                    (r["preset_id"], r["x_pair_key"], row_id),
+                    (r["preset_id"], ai_pk, row_id),
                 )
                 cur_u = conn.execute(
                     "UPDATE ai_filter_records SET verdict = 'rejected', reason = '图库已删除', created_at = ? WHERE id = ?",
