@@ -180,10 +180,10 @@ export const SelectField: React.FC<SelectFieldProps> = ({
 
   const surfaceClass =
     tone === 'card'
-      ? 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800'
+      ? 'bg-[var(--ui-surface)] border-[var(--ui-border)]'
       : tone === 'soft'
-        ? 'bg-zinc-50/80 dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800'
-        : 'bg-white dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800';
+        ? 'bg-[var(--ui-surface-subtle)] border-[var(--ui-border)]'
+        : 'bg-[var(--ui-surface)] border-[var(--ui-border)]';
 
   return (
     <div className={`${fullWidth ? 'w-full' : 'inline-block max-w-full'} relative ${className}`}>
@@ -200,14 +200,14 @@ export const SelectField: React.FC<SelectFieldProps> = ({
         onKeyDown={handleTriggerKeyDown}
         className={`ui-btn-tactile ${
           fullWidth ? 'w-full flex' : 'inline-flex max-w-full'
-        } items-center justify-between ${sizeClass} border ${surfaceClass} font-normal text-zinc-900 dark:text-zinc-100 hover:border-zinc-300 dark:hover:border-zinc-700 focus:outline-none focus-visible:border-zinc-900 dark:focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-900/10 dark:focus-visible:ring-zinc-100/10 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-          open ? 'border-zinc-900 dark:border-zinc-400' : ''
+        } items-center justify-between ${sizeClass} border ${surfaceClass} font-normal text-[var(--ui-text)] hover:border-[var(--ui-border-strong)] focus:outline-none focus-visible:border-[var(--ui-accent)] focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]/15 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+          open ? 'border-[var(--ui-accent)]' : ''
         }`}
       >
         <span className="truncate text-left">{selectedOption?.label ?? value}</span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0 transition-transform duration-200 ${
-            open ? 'rotate-180 text-zinc-900 dark:text-zinc-100' : ''
+          className={`w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0 transition-transform duration-150 ${
+            open ? 'rotate-180 text-[var(--ui-text)]' : ''
           }`}
           aria-hidden="true"
         />
@@ -232,7 +232,7 @@ export const SelectField: React.FC<SelectFieldProps> = ({
               maxHeight: `${pos.maxHeight}px`,
               zIndex: 85,
             }}
-            className="ui-pop ui-scroll overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-xl py-1"
+            className="ui-pop ui-scroll overflow-y-auto rounded-lg border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] shadow-lg py-1"
           >
             {options.map((opt, idx) => {
               const isSelected = opt.value === value;
@@ -249,16 +249,16 @@ export const SelectField: React.FC<SelectFieldProps> = ({
                   onClick={() => commitSelect(opt)}
                   className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     isSelected
-                      ? 'bg-zinc-900/6 dark:bg-zinc-100/10 text-zinc-950 dark:text-zinc-50 font-medium'
+                      ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)] font-medium'
                       : isHighlighted
-                        ? 'bg-zinc-100/90 dark:bg-zinc-800/80 text-zinc-900 dark:text-zinc-100'
-                        : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
+                        ? 'bg-[var(--ui-surface-hover)] text-[var(--ui-text)]'
+                        : 'text-[var(--ui-text-secondary)] hover:bg-[var(--ui-surface-subtle)] hover:text-[var(--ui-text)]'
                   }`}
                 >
                   <span className="truncate">{opt.label}</span>
                   {isSelected && (
                     <Check
-                      className="w-3.5 h-3.5 text-zinc-900 dark:text-zinc-100 shrink-0"
+                      className="w-3.5 h-3.5 text-[var(--ui-accent-text)] shrink-0"
                       aria-hidden="true"
                     />
                   )}

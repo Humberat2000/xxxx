@@ -37,7 +37,7 @@ import {
 import { BuiltinLexiconPanel } from './BuiltinLexiconPanel';
 import { CollapsibleBody } from './CollapsibleBody';
 import { KeywordSuggestInput } from './KeywordSuggestInput';
-import { KeywordTranslator } from './KeywordTranslator';
+import { KeywordTranslator, type TranslationModelControlProps } from './KeywordTranslator';
 import { SelectField } from './SelectField';
 
 interface XWorkspaceProps {
@@ -107,6 +107,7 @@ interface XWorkspaceProps {
   advRange: string;
   aiFilterEnabled: boolean;
   onChangeAdvRange: (val: string) => void;
+  translationModelControl?: TranslationModelControlProps;
 }
 
 export const XWorkspace: React.FC<XWorkspaceProps> = ({
@@ -153,6 +154,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   advRange,
   aiFilterEnabled,
   onChangeAdvRange,
+  translationModelControl,
 }) => {
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
   const [showLinksFilter, setShowLinksFilter] = useState(false);
@@ -237,26 +239,26 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
   return (
     <section
       id="x-workspace-section"
-      className="p-5 sm:p-7 space-y-6"
+      className="p-5 sm:p-6 lg:p-7 space-y-6"
     >
       {/* Workspace Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-200/70 dark:border-zinc-800/75">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--ui-border)]">
         <div className="min-w-0 flex flex-wrap items-center gap-2.5">
-          <h2 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 shrink-0">
+          <h2 className="text-xl font-semibold tracking-tight text-[var(--ui-text)] shrink-0">
             X 检索
           </h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex p-1 rounded-lg bg-zinc-100/90 dark:bg-[#0B0B0E] border border-zinc-200/70 dark:border-zinc-800/80">
+          <div className="inline-flex p-0.5 h-9 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)]">
             <button
               id="tab-search"
               type="button"
               onClick={() => onChangeMode('search')}
-              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border ${
                 mode === 'search'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] border-[var(--ui-border)] shadow-2xs'
+                  : 'border-transparent text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
               }`}
             >
               <Search className="w-3.5 h-3.5" />
@@ -266,10 +268,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               id="tab-links"
               type="button"
               onClick={() => onChangeMode('links')}
-              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`ui-btn-tactile inline-flex items-center gap-1.5 px-3 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border ${
                 mode === 'links'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] border-[var(--ui-border)] shadow-2xs'
+                  : 'border-transparent text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
               }`}
             >
               <Link2 className="w-3.5 h-3.5" />
@@ -283,8 +285,8 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
         <div key="x-mode-search" className="ui-view-switch space-y-5">
           {/* Keyword + Lexicon / Translator */}
           <div>
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <label htmlFor="search-keyword" className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label htmlFor="search-keyword" className="text-xs font-medium text-[var(--ui-text-secondary)]">
                 搜索
               </label>
             </div>
@@ -295,7 +297,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 value={searchForm.keyword}
                 onChange={(next) => onUpdateSearchForm({ keyword: next })}
                 placeholder="关键词 / #标签"
-                className="w-full h-10 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10 transition-colors"
+                className="ui-input-base w-full h-9 px-3 rounded-lg text-[13px] placeholder:text-[var(--ui-text-muted)]"
                 words={lexiconWords}
                 entries={lexiconEntries}
                 useOr={searchForm.keywordOr}
@@ -306,10 +308,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 aria-pressed={searchForm.keywordOr}
                 onClick={() => onToggleSearchKeywordOr(!searchForm.keywordOr)}
                 title={searchForm.keywordOr ? '逻辑：OR（切换 AND）' : '逻辑：AND（切换 OR）'}
-                className={`ui-btn-tactile inline-flex items-center justify-center h-10 px-3 rounded-lg text-xs font-mono font-semibold border whitespace-nowrap cursor-pointer shrink-0 ${
+                className={`ui-btn-tactile inline-flex items-center justify-center h-9 px-3 rounded-lg text-xs font-mono font-semibold border whitespace-nowrap cursor-pointer shrink-0 ${
                   searchForm.keywordOr
-                    ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
-                    : 'bg-white dark:bg-[#0B0B0E] border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                    ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                    : 'ui-btn-secondary text-[var(--ui-text-muted)]'
                 }`}
               >
                 <span>{searchForm.keywordOr ? 'OR' : 'AND'}</span>
@@ -319,26 +321,26 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 type="button"
                 onClick={onToggleSearchLexicon}
                 aria-expanded={searchLexiconOpen}
-                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
+                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                   searchLexiconOpen
-                    ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
-                    : 'bg-white dark:bg-[#0B0B0E] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                    ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                    : 'ui-btn-secondary text-[var(--ui-text-secondary)]'
                 }`}
               >
                 <BookOpen className="w-3.5 h-3.5 shrink-0" />
                 <span>词库</span>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${searchLexiconOpen ? 'rotate-180' : ''}`}
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${searchLexiconOpen ? 'rotate-180' : ''}`}
                 />
               </button>
               <button
                 id="btn-translate-search-kw"
                 type="button"
                 onClick={onToggleSearchTranslator}
-                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
+                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                   searchTranslator.open
-                    ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
-                    : 'bg-white dark:bg-[#0B0B0E] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                    ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                    : 'ui-btn-secondary text-[var(--ui-text-secondary)]'
                 }`}
               >
                 <Languages className="w-3.5 h-3.5" />
@@ -351,7 +353,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   onClick={() => onUpdateSearchForm({ keyword: '' })}
                   title="清空"
                   aria-label="清空"
-                  className="ui-btn-tactile inline-flex items-center justify-center h-10 w-10 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer shrink-0"
+                  className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center h-9 w-9 rounded-lg text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer shrink-0"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                 </button>
@@ -381,6 +383,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             <KeywordTranslator
               translator={searchTranslator}
               currentInput={searchForm.keyword}
+              modelControl={translationModelControl}
               onChangeScope={(value) => onTranslatorAction('search', { type: 'scope', value })}
               onChangeStrategy={(value) => onTranslatorAction('search', { type: 'strategy', value })}
               onToggleLang={(lang) => onTranslatorAction('search', { type: 'toggleLang', lang })}
@@ -405,7 +408,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
           {/* Core Filters Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div>
-              <label htmlFor="search-author" className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+              <label htmlFor="search-author" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                 指定作者
               </label>
               <input
@@ -414,12 +417,12 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 value={searchForm.author}
                 onChange={(e) => onUpdateSearchForm({ author: e.target.value })}
                 placeholder="@username"
-                className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
+                className="ui-input-base w-full h-9 px-3 rounded-lg text-[13px] placeholder:text-[var(--ui-text-muted)]"
               />
             </div>
 
             <div>
-              <label htmlFor="search-media" className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+              <label htmlFor="search-media" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                 媒体筛选
               </label>
               <SelectField
@@ -443,7 +446,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
 
             <div>
-              <span className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+              <span className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                 推文语言
               </span>
               <div id="search-lang-opt" className="grid grid-cols-4 gap-1">
@@ -456,8 +459,8 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                       onClick={() => onToggleSearchLang(opt.value)}
                       className={`ui-btn-tactile h-9 px-1 rounded-lg text-xs font-medium border whitespace-nowrap text-center cursor-pointer ${
                         active
-                          ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
-                          : 'bg-white dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-700'
+                          ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                          : 'ui-btn-secondary text-[var(--ui-text-secondary)]'
                       }`}
                     >
                       {opt.label}
@@ -468,19 +471,19 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
 
             <div>
-              <span className="block text-[13px] font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+              <span className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                 搜索排序
               </span>
-              <div className="grid grid-cols-4 gap-0.5 p-0.5 h-9 rounded-lg bg-zinc-100/90 dark:bg-[#09090B] border border-zinc-200/80 dark:border-zinc-800">
+              <div className="grid grid-cols-4 gap-0.5 p-0.5 h-9 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)]">
                 {(['top', 'live', 'media', 'list'] as SearchTab[]).map((tab) => (
                   <button
                     key={tab}
                     type="button"
                     onClick={() => onUpdateSearchForm({ searchTab: tab })}
-                    className={`rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer border ${
                       searchForm.searchTab === tab
-                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                        ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] border-[var(--ui-border)] shadow-2xs'
+                        : 'border-transparent text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
                     }`}
                   >
                     {SEARCH_TAB_LABELS[tab]}
@@ -490,11 +493,11 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Policies + Advanced Search */}
+          {/* Policies + Capture Limit + Advanced Search */}
           <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="flex flex-wrap items-end gap-4">
+            <div className="flex flex-wrap items-end gap-3.5">
               <div>
-                <label htmlFor="search-retweets-mode" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
+                <label htmlFor="search-retweets-mode" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                   转发
                 </label>
                 <SelectField
@@ -513,7 +516,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               </div>
 
               <div>
-                <label htmlFor="search-replies-mode" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
+                <label htmlFor="search-replies-mode" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                   回复
                 </label>
                 <SelectField
@@ -531,14 +534,36 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 />
               </div>
 
+              {!aiFilterEnabled && (
+                <div>
+                  <label
+                    htmlFor="x-search-capture-limit"
+                    className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5"
+                  >
+                    单次抓图上限
+                  </label>
+                  <input
+                    id="x-search-capture-limit"
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={limitDraft}
+                    onChange={(e) => handleLimitChange(e.target.value)}
+                    onBlur={handleLimitBlur}
+                    placeholder="不限（留空或 0）"
+                    className="ui-input-base w-36 h-9 px-3 rounded-lg text-[13px] font-mono tabular-nums placeholder:font-sans placeholder:text-xs placeholder:text-[var(--ui-text-muted)]"
+                  />
+                </div>
+              )}
+
               {searchForm.mediaFilter === 'filter:images' && (
-                <label className="inline-flex items-center gap-2 h-9 text-[13px] text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
+                <label className="inline-flex items-center gap-2 h-9 px-1 text-[13px] text-[var(--ui-text-secondary)] cursor-pointer select-none">
                   <input
                     id="search-exclude-videos"
                     type="checkbox"
                     checked={searchForm.excludeVideos}
                     onChange={(e) => onUpdateSearchForm({ excludeVideos: e.target.checked })}
-                    className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-blue-500"
+                    className="rounded border-[var(--ui-border-strong)] ui-accent-checkbox"
                   />
                   <span>纯图</span>
                 </label>
@@ -552,10 +577,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 aria-expanded={showAdvancedSearch}
                 title="高级筛选"
                 aria-label="高级筛选"
-                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 cursor-pointer ${
                   showAdvancedSearch
-                    ? 'bg-blue-600/10 dark:bg-blue-400/15 text-blue-700 dark:text-blue-300 ring-1 ring-inset ring-blue-600/30 dark:ring-blue-400/35'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                    ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                    : 'ui-btn-secondary text-[var(--ui-text-secondary)]'
                 }`}
               >
                 <Filter className="w-3.5 h-3.5" />
@@ -567,39 +592,17 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 onClick={onResetSearchFilters}
                 title="重置"
                 aria-label="重置"
-                className="ui-btn-tactile inline-flex items-center justify-center h-8 w-8 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
+                className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center h-9 w-9 rounded-lg text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] shrink-0 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
 
-          {!aiFilterEnabled && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              <label
-                htmlFor="x-search-capture-limit"
-                className="text-xs font-medium text-zinc-600 dark:text-zinc-400 shrink-0"
-              >
-                单次抓图上限
-              </label>
-              <input
-                id="x-search-capture-limit"
-                type="number"
-                min={0}
-                step={1}
-                value={limitDraft}
-                onChange={(e) => handleLimitChange(e.target.value)}
-                onBlur={handleLimitBlur}
-                placeholder="不限（留空或填 0）"
-                className="w-40 h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
-              />
-            </div>
-          )}
-
           <CollapsibleBody open={showAdvancedSearch}>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-xl bg-[#FAFAFB] dark:bg-[#0B0B0E] border border-zinc-200/75 dark:border-zinc-800">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-xl bg-[var(--ui-rail)] border border-[var(--ui-border)]">
               <div>
-                <label htmlFor="search-since" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                <label htmlFor="search-since" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                   起始日期
                 </label>
                 <input
@@ -607,11 +610,11 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   type="date"
                   value={searchForm.sinceDate}
                   onChange={(e) => onUpdateSearchForm({ sinceDate: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs font-mono focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                  className="ui-input-base w-full h-9 px-3 rounded-lg text-xs font-mono"
                 />
               </div>
               <div>
-                <label htmlFor="search-until" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                <label htmlFor="search-until" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                   截止日期
                 </label>
                 <input
@@ -619,11 +622,11 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   type="date"
                   value={searchForm.untilDate}
                   onChange={(e) => onUpdateSearchForm({ untilDate: e.target.value })}
-                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs font-mono focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                  className="ui-input-base w-full h-9 px-3 rounded-lg text-xs font-mono"
                 />
               </div>
               <div>
-                <label htmlFor="search-min-faves" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                <label htmlFor="search-min-faves" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                   最少点赞
                 </label>
                 <input
@@ -633,21 +636,21 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   value={searchForm.minFaves}
                   onChange={(e) => onUpdateSearchForm({ minFaves: e.target.value })}
                   placeholder="100"
-                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-xs font-mono focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                  className="ui-input-base w-full h-9 px-3 rounded-lg text-xs font-mono tabular-nums"
                 />
               </div>
             </div>
           </CollapsibleBody>
 
           {recentSearches.length > 0 && (
-            <div id="recent-searches-bar" className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-zinc-400 mr-1">最近：</span>
+            <div id="recent-searches-bar" className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-[var(--ui-text-muted)] mr-1">最近：</span>
               {recentSearches.map((entry, idx) => (
                 <button
                   key={`${entry.query}-${idx}`}
                   type="button"
                   onClick={() => onApplyRecentSearch(entry)}
-                  className="px-2.5 py-1 rounded-md text-xs bg-zinc-100 dark:bg-zinc-800/80 hover:bg-zinc-200/80 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 transition-colors cursor-pointer truncate max-w-[220px]"
+                  className="px-2.5 py-1 rounded-md text-xs border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] hover:bg-[var(--ui-surface-hover)] text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)] transition-colors cursor-pointer truncate max-w-[220px]"
                   title={entry.query}
                 >
                   {entry.label || entry.keyword || entry.author || entry.query}
@@ -657,20 +660,20 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
           )}
 
           {/* Hairline-separated Live Query Preview */}
-          <div className="border-t border-zinc-200/70 dark:border-zinc-800/75 pt-4 space-y-2.5">
+          <div className="border-t border-[var(--ui-border)] pt-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-baseline gap-2.5">
-                <span className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200">
+                <span className="text-xs font-medium text-[var(--ui-text-secondary)]">
                   检索式
                 </span>
                 {syncStatusText && (
-                  <span className="text-xs text-blue-600 dark:text-blue-400">· {syncStatusText}</span>
+                  <span className="text-xs text-[var(--ui-accent-text)]">· {syncStatusText}</span>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
                 <label
-                  className="inline-flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer select-none"
+                  className="inline-flex items-center gap-1.5 text-xs text-[var(--ui-text-secondary)] cursor-pointer select-none"
                   title="自动同步到分屏 X 搜索栏"
                 >
                   <input
@@ -678,7 +681,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     type="checkbox"
                     checked={searchForm.autoSyncSearch}
                     onChange={(e) => onUpdateSearchForm({ autoSyncSearch: e.target.checked })}
-                    className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-blue-500"
+                    className="rounded border-[var(--ui-border-strong)] ui-accent-checkbox"
                   />
                   <span>自动同步</span>
                 </label>
@@ -697,7 +700,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                         searchTab: searchForm.searchTab,
                       })
                     }
-                    className="ui-btn-tactile inline-flex items-center justify-center h-8 w-8 rounded-lg bg-white dark:bg-[#0B0B0E] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-50 disabled:opacity-45 shrink-0 cursor-pointer"
+                    className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center h-8 w-8 rounded-lg text-[var(--ui-text-secondary)] disabled:opacity-45 shrink-0 cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                   </button>
@@ -709,7 +712,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     title="复制链接"
                     aria-label="复制链接"
                     onClick={() => searchUrlPreview && onCopySearchUrl(searchUrlPreview)}
-                    className="ui-btn-tactile inline-flex items-center justify-center h-8 w-8 rounded-lg bg-white dark:bg-[#0B0B0E] border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-50 disabled:opacity-45 shrink-0 cursor-pointer"
+                    className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center h-8 w-8 rounded-lg text-[var(--ui-text-secondary)] disabled:opacity-45 shrink-0 cursor-pointer"
                   >
                     <ClipboardCopy className="w-3.5 h-3.5" />
                   </button>
@@ -717,7 +720,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="rounded-lg bg-[#FAFAFB] dark:bg-[#0B0B0E] border border-zinc-200/75 dark:border-zinc-800 px-3.5 py-2.5 text-xs font-mono text-zinc-700 dark:text-zinc-300 break-all">
+            <div className="rounded-lg bg-[var(--ui-rail)] border border-[var(--ui-border)] px-3.5 py-2.5 text-xs font-mono text-[var(--ui-text-secondary)] break-all">
               {searchQueryPreview || '—'}
             </div>
           </div>
@@ -726,15 +729,15 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
         /* Direct Links Mode */
         <div key="x-mode-links" className="ui-view-switch space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="inline-flex p-0.5 rounded-lg bg-zinc-100/90 dark:bg-[#09090B] border border-zinc-200/80 dark:border-zinc-800">
+            <div className="inline-flex p-0.5 h-9 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)]">
               <button
                 id="btn-link-single"
                 type="button"
                 onClick={() => onUpdateLinksForm({ batchMode: false })}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer border ${
                   !linksForm.batchMode
-                    ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] border-[var(--ui-border)] shadow-2xs'
+                    : 'border-transparent text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
                 }`}
               >
                 单条链接
@@ -743,10 +746,10 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 id="btn-link-batch"
                 type="button"
                 onClick={() => onUpdateLinksForm({ batchMode: true })}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer border ${
                   linksForm.batchMode
-                    ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] border-[var(--ui-border)] shadow-2xs'
+                    : 'border-transparent text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
                 }`}
               >
                 批量链接
@@ -766,7 +769,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 }}
                 title="打开链接"
                 aria-label="打开链接"
-                className="ui-btn-tactile inline-flex items-center justify-center h-8 w-8 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-50 disabled:opacity-45 cursor-pointer shrink-0"
+                className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center h-8 w-8 rounded-lg text-[var(--ui-text-secondary)] disabled:opacity-45 cursor-pointer shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
               </button>
@@ -780,8 +783,8 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 aria-label="链接筛选"
                 className={`ui-btn-tactile inline-flex items-center justify-center h-8 w-8 rounded-lg border cursor-pointer shrink-0 ${
                   showLinksFilter
-                    ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950'
-                    : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                    ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                    : 'ui-btn-secondary text-[var(--ui-text-secondary)]'
                 }`}
               >
                 <Filter className="w-3.5 h-3.5" />
@@ -797,7 +800,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 value={linksForm.singleUrl}
                 onChange={(e) => onUpdateLinksForm({ singleUrl: e.target.value })}
                 placeholder="粘贴 X 链接"
-                className="flex-1 h-10 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                className="ui-input-base flex-1 h-9 px-3 rounded-lg text-[13px] placeholder:text-[var(--ui-text-muted)]"
               />
               {linksForm.singleUrl && (
                 <button
@@ -805,7 +808,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   onClick={() => onUpdateLinksForm({ singleUrl: '' })}
                   title="清空链接"
                   aria-label="清空链接"
-                  className="ui-btn-tactile inline-flex items-center justify-center h-10 w-10 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
+                  className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center h-9 w-9 rounded-lg text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer shrink-0"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                 </button>
@@ -814,7 +817,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
           ) : (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-zinc-500 dark:text-zinc-400 tabular-nums">
+                <span className="text-[var(--ui-text-muted)] tabular-nums">
                   {extractedBatchUrls.length} 条链接
                 </span>
                 <div className="flex items-center gap-2">
@@ -828,7 +831,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
+                    className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1.5 h-8 px-3 rounded-lg whitespace-nowrap cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     <span>导入 TXT</span>
@@ -836,7 +839,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={handleDedupeBatch}
-                    className="ui-btn-tactile h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
+                    className="ui-btn-tactile ui-btn-secondary h-8 px-3 rounded-lg whitespace-nowrap cursor-pointer"
                   >
                     去重
                   </button>
@@ -848,15 +851,15 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 value={linksForm.batchUrls}
                 onChange={(e) => onUpdateLinksForm({ batchUrls: e.target.value })}
                 placeholder="每行一条 X 链接"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                className="ui-input-base w-full px-3.5 py-2.5 rounded-lg text-xs font-mono placeholder:text-[var(--ui-text-muted)]"
               />
               {linksForm.batchUrls.trim().length > 0 && extractedBatchUrls.length === 0 && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/25 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/75 dark:bg-amber-950/25 px-3 py-2 text-xs text-amber-900 dark:text-amber-300">
                   <span>未识别到有效的 x.com / twitter.com 链接，请检查输入格式。</span>
                   <button
                     type="button"
                     onClick={() => onUpdateLinksForm({ batchUrls: '' })}
-                    className="ui-btn-tactile shrink-0 px-2 py-0.5 rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-zinc-900 text-amber-800 dark:text-amber-200 cursor-pointer"
+                    className="ui-btn-tactile ui-btn-secondary shrink-0 px-2 py-0.5 rounded cursor-pointer"
                   >
                     清空
                   </button>
@@ -869,7 +872,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
             <div className="flex flex-wrap items-center gap-2.5">
               <label
                 htmlFor="x-links-capture-limit"
-                className="text-xs font-medium text-zinc-600 dark:text-zinc-400 shrink-0"
+                className="text-xs font-medium text-[var(--ui-text-secondary)] shrink-0"
               >
                 单次抓图上限
               </label>
@@ -882,22 +885,22 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 onChange={(e) => handleLimitChange(e.target.value)}
                 onBlur={handleLimitBlur}
                 placeholder="不限（留空或填 0）"
-                className="w-40 h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
+                className="ui-input-base w-40 h-9 px-3 rounded-lg text-xs font-mono tabular-nums placeholder:font-sans placeholder:text-[var(--ui-text-muted)]"
               />
             </div>
           )}
 
           <CollapsibleBody open={showLinksFilter}>
-            <div className="border-t border-zinc-100 dark:border-zinc-800/80 pt-4 space-y-4">
+            <div className="border-t border-[var(--ui-border)] pt-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200">链接过滤条件</span>
+                <span className="text-xs font-medium text-[var(--ui-text-secondary)]">链接过滤条件</span>
                 <button
                   id="btn-reset-links-filters"
                   type="button"
                   onClick={onResetLinksFilters}
                   title="重置"
                   aria-label="重置"
-                  className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>重置</span>
@@ -910,7 +913,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   value={linksForm.keyword}
                   onChange={(next) => onUpdateLinksForm({ keyword: next })}
                   placeholder="关键词 / #标签"
-                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                  className="ui-input-base w-full h-9 px-3 rounded-lg text-xs placeholder:text-[var(--ui-text-muted)]"
                   words={lexiconWords}
                   entries={lexiconEntries}
                   useOr={linksForm.keywordOr}
@@ -923,8 +926,8 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   title={linksForm.keywordOr ? '逻辑：OR（切换 AND）' : '逻辑：AND（切换 OR）'}
                   className={`ui-btn-tactile inline-flex items-center justify-center h-9 px-3 rounded-lg text-xs font-mono font-semibold border whitespace-nowrap cursor-pointer shrink-0 ${
                     linksForm.keywordOr
-                      ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
-                      : 'bg-white dark:bg-[#0B0B0E] border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                      ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                      : 'ui-btn-secondary text-[var(--ui-text-muted)]'
                   }`}
                 >
                   <span>{linksForm.keywordOr ? 'OR' : 'AND'}</span>
@@ -936,14 +939,14 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   aria-expanded={linksLexiconOpen}
                   className={`ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                     linksLexiconOpen
-                      ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
-                      : 'bg-white dark:bg-[#0B0B0E] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                      ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                      : 'ui-btn-secondary text-[var(--ui-text-secondary)]'
                   }`}
                 >
                   <BookOpen className="w-3.5 h-3.5 shrink-0" />
                   <span>词库</span>
                   <ChevronDown
-                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${linksLexiconOpen ? 'rotate-180' : ''}`}
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${linksLexiconOpen ? 'rotate-180' : ''}`}
                   />
                 </button>
                 <button
@@ -951,8 +954,8 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                   onClick={onToggleLinksTranslator}
                   className={`ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border whitespace-nowrap cursor-pointer shrink-0 ${
                     linksTranslator.open
-                      ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
-                      : 'bg-white dark:bg-[#0B0B0E] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                      ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                      : 'ui-btn-secondary text-[var(--ui-text-secondary)]'
                   }`}
                 >
                   <Languages className="w-3.5 h-3.5" />
@@ -965,7 +968,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                     onClick={() => onUpdateLinksForm({ keyword: '' })}
                     title="清空"
                     aria-label="清空"
-                    className="ui-btn-tactile inline-flex items-center justify-center h-9 w-9 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer shrink-0"
+                    className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center h-9 w-9 rounded-lg text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer shrink-0"
                   >
                     <Eraser className="w-3.5 h-3.5" />
                   </button>
@@ -995,6 +998,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
               <KeywordTranslator
                 translator={linksTranslator}
                 currentInput={linksForm.keyword}
+                modelControl={translationModelControl}
                 onChangeScope={(value) => onTranslatorAction('links', { type: 'scope', value })}
                 onChangeStrategy={(value) => onTranslatorAction('links', { type: 'strategy', value })}
                 onToggleLang={(lang) => onTranslatorAction('links', { type: 'toggleLang', lang })}
@@ -1017,7 +1021,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="links-media" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                  <label htmlFor="links-media" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                     媒体筛选
                   </label>
                   <SelectField
@@ -1036,7 +1040,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 </div>
 
                 <div>
-                  <span className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">推文语言</span>
+                  <span className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">推文语言</span>
                   <div className="flex flex-wrap gap-1.5">
                     {LANG_FILTER_OPTIONS.map((opt) => {
                       const active = linksForm.langs.includes(opt.value);
@@ -1047,8 +1051,8 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                           onClick={() => onToggleLinksLang(opt.value)}
                           className={`ui-btn-tactile h-9 px-2.5 rounded-lg text-xs font-medium border cursor-pointer ${
                             active
-                              ? 'bg-blue-600/10 dark:bg-blue-400/15 border-blue-600/35 dark:border-blue-400/40 text-blue-700 dark:text-blue-300'
-                              : 'bg-white dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-700'
+                              ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)]'
+                              : 'ui-btn-secondary text-[var(--ui-text-secondary)]'
                           }`}
                         >
                           {opt.label}
@@ -1061,7 +1065,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="links-retweets-mode" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                  <label htmlFor="links-retweets-mode" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                     转发
                   </label>
                   <SelectField
@@ -1081,7 +1085,7 @@ export const XWorkspace: React.FC<XWorkspaceProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor="links-replies-mode" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                  <label htmlFor="links-replies-mode" className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                     回复
                   </label>
                   <SelectField

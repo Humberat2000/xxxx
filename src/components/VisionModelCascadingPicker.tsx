@@ -312,16 +312,16 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
             ? `${effectiveModel}${effectiveEffortDisplay ? ` · ${effectiveEffortDisplay}` : ''}`
             : '选择模型'
         }
-        className="ui-btn-tactile inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/90 dark:bg-[#0D0D10] hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-xs text-zinc-800 dark:text-zinc-200 max-w-full cursor-pointer disabled:opacity-60"
+        className="ui-btn-tactile inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] hover:bg-[var(--ui-surface-hover)] hover:border-[var(--ui-border-strong)] text-xs text-[var(--ui-text)] max-w-full cursor-pointer disabled:opacity-60"
       >
         {effectiveModel ? (
           <VendorIcon vendor={detectModelVendor(effectiveModel)} className="w-3.5 h-3.5 shrink-0" />
         ) : (
-          <Cpu className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          <Cpu className="w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0" />
         )}
 
         <span
-          className={`font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate ${
+          className={`font-mono font-medium text-[var(--ui-text)] truncate ${
             compact ? 'max-w-[132px] 2xl:max-w-[184px]' : 'max-w-[180px] sm:max-w-[240px]'
           }`}
         >
@@ -329,17 +329,17 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
         </span>
 
         {effectiveEffortDisplay && (
-          <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+          <span className="font-mono text-[11px] text-[var(--ui-text-muted)] shrink-0">
             {effectiveEffortDisplay}
           </span>
         )}
 
         {saving ? (
-          <Loader2 className="w-3.5 h-3.5 text-zinc-400 animate-spin shrink-0" />
+          <Loader2 className="w-3.5 h-3.5 text-[var(--ui-text-muted)] animate-spin shrink-0" />
         ) : (
           <ChevronDown
-            className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform duration-150 ${
-              open ? 'rotate-180 text-zinc-700 dark:text-zinc-200' : ''
+            className={`w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0 transition-transform duration-150 ${
+              open ? 'rotate-180 text-[var(--ui-text)]' : ''
             }`}
           />
         )}
@@ -365,11 +365,11 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                 bottom: menuCoords.bottom,
                 zIndex: 80,
               }}
-              className="ui-pop rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden flex flex-col"
+              className="ui-pop rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] shadow-lg overflow-hidden flex flex-col"
             >
               {/* Menu Header */}
-              <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/80 dark:bg-[#0D0D10] flex items-center justify-between gap-2 shrink-0">
-                <span className="text-[11px] font-medium tracking-wide text-zinc-500 dark:text-zinc-400">
+              <div className="px-3 py-2 border-b border-[var(--ui-border)] bg-[var(--ui-rail)] flex items-center justify-between gap-2 shrink-0">
+                <span className="text-[11px] font-medium tracking-wide text-[var(--ui-text-muted)]">
                   Model
                 </span>
               </div>
@@ -391,8 +391,8 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                     onClick={handleSelectReuseMain}
                     className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
                       !isDedicatedVision
-                        ? 'bg-zinc-100 dark:bg-zinc-800/90 text-zinc-950 dark:text-zinc-50 font-medium'
-                        : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60'
+                        ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)] font-medium'
+                        : 'text-[var(--ui-text-secondary)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-text)]'
                     }`}
                   >
                     <div className="min-w-0 flex items-center gap-2">
@@ -402,20 +402,20 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                       />
                       <span className="truncate">
                         同翻译模型
-                        <span className="ml-1.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <span className="ml-1.5 font-mono text-[11px] text-[var(--ui-text-muted)]">
                           {cleanActiveMain}
                         </span>
                       </span>
                     </div>
                     {!isDedicatedVision && (
-                      <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-zinc-100 shrink-0" />
+                      <Check className="w-3.5 h-3.5 text-[var(--ui-accent-text)] shrink-0" />
                     )}
                   </button>
                 )}
 
                 {catalogItems.length === 0 && (
                   <div className="px-3 py-5 text-center space-y-2">
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">暂无已绑定 API 的模型</p>
+                    <p className="text-xs text-[var(--ui-text-muted)]">暂无已绑定 API 的模型</p>
                   </div>
                 )}
 
@@ -473,9 +473,11 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                       }}
                       onMouseEnter={() => handleEnterAvailableRow(item.model)}
                       className={`group flex items-center rounded-lg transition-colors ${
-                        isActiveRow || isHovered
-                          ? 'bg-zinc-100 dark:bg-zinc-800/90 text-zinc-950 dark:text-zinc-50'
-                          : 'text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/70'
+                        isActiveRow
+                          ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]'
+                          : isHovered
+                            ? 'bg-[var(--ui-surface-hover)] text-[var(--ui-text)]'
+                            : 'text-[var(--ui-text)] hover:bg-[var(--ui-surface-hover)]'
                       }`}
                     >
                       <button
@@ -496,7 +498,7 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                         />
                         <span className="font-mono font-medium truncate">{item.model}</span>
                         {rowEffortLabel && (
-                          <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                          <span className="font-mono text-[11px] text-[var(--ui-text-muted)] shrink-0">
                             {rowEffortLabel}
                           </span>
                         )}
@@ -504,7 +506,7 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
 
                       <div className="flex items-center pr-1.5 gap-1 shrink-0">
                         {isActiveRow && (
-                          <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-zinc-100 shrink-0" />
+                          <Check className="w-3.5 h-3.5 text-[var(--ui-accent-text)] shrink-0" />
                         )}
                         {rowProfile.reasoningEffort.visible && (
                           <button
@@ -514,7 +516,7 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                               e.stopPropagation();
                               handleEnterAvailableRow(item.model);
                             }}
-                            className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+                            className="p-1 rounded text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer"
                           >
                             <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                           </button>
@@ -526,7 +528,7 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
               </div>
 
               {/* Bottom Footer Action */}
-              <div className="p-1.5 border-t border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/60 dark:bg-[#0D0D10] shrink-0">
+              <div className="p-1.5 border-t border-[var(--ui-border)] bg-[var(--ui-rail)] shrink-0">
                 <button
                   type="button"
                   role="menuitem"
@@ -539,13 +541,13 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                     closeMenu();
                     onOpenModelSettings();
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-hover)] transition-colors cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-2">
-                    <KeyRound className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <KeyRound className="w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0" />
                     <span>管理 API 与密钥</span>
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  <ChevronRight className="w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0" />
                 </button>
               </div>
             </div>
@@ -569,10 +571,10 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                     width: submenuCoords.width,
                     zIndex: 81,
                   }}
-                  className="ui-pop rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden"
+                  className="ui-pop rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] shadow-lg overflow-hidden"
                 >
-                  <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/80 dark:bg-[#0D0D10]">
-                    <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  <div className="px-3 py-2 border-b border-[var(--ui-border)] bg-[var(--ui-rail)]">
+                    <span className="text-[11px] font-medium text-[var(--ui-text-muted)]">
                       Thinking effort
                     </span>
                   </div>
@@ -595,25 +597,25 @@ export const ModelCascadingPicker: React.FC<ModelCascadingPickerProps> = ({
                           onClick={() => handleSelectEffortTier(hoveredModel, tier)}
                           className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
                             isCurrentModel && hoveredProfile.reasoningEffort.effective === tier
-                              ? 'bg-zinc-100 dark:bg-zinc-800/90 text-zinc-950 dark:text-zinc-50 font-medium'
-                              : 'text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/70'
+                              ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)] font-medium'
+                              : 'text-[var(--ui-text)] hover:bg-[var(--ui-surface-hover)]'
                           }`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="font-mono">{tier}</span>
                             {isDefault && (
-                              <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                              <span className="text-[11px] text-[var(--ui-text-muted)]">
                                 默认
                               </span>
                             )}
                             {tier === 'none' && (
-                              <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                              <span className="text-[11px] text-[var(--ui-text-muted)]">
                                 关闭思考
                               </span>
                             )}
                           </div>
                           {isCurrentModel && hoveredProfile.reasoningEffort.effective === tier && (
-                            <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-zinc-100 shrink-0" />
+                            <Check className="w-3.5 h-3.5 text-[var(--ui-accent-text)] shrink-0" />
                           )}
                         </button>
                       );

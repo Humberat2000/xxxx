@@ -93,11 +93,11 @@ const STATUS_BADGE_LABEL: Record<string, string> = {
 };
 
 const STATUS_BADGE_STYLE: Record<string, string> = {
-  idle: 'text-zinc-700 dark:text-zinc-300',
-  running: 'text-blue-600 dark:text-blue-400',
-  completed: 'text-emerald-600 dark:text-emerald-400',
-  stopped: 'text-amber-600 dark:text-amber-400',
-  error: 'text-rose-600 dark:text-rose-400',
+  idle: 'text-[var(--ui-text-secondary)]',
+  running: 'text-[var(--ui-accent-text)]',
+  completed: 'text-[var(--ui-success)]',
+  stopped: 'text-[var(--ui-warning)]',
+  error: 'text-[var(--ui-danger)]',
 };
 
 function findTweetOrTgUrl(text: string): string | null {
@@ -308,19 +308,19 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
     <aside
       id="execution-monitor-section"
       aria-label="运行任务与实时终端监控"
-      className="w-full md:w-[300px] lg:w-[340px] xl:w-[400px] 2xl:w-[456px] shrink-0 border-t md:border-t-0 md:border-l border-zinc-200/85 dark:border-zinc-800/90 bg-white dark:bg-[#111113] flex flex-col min-h-0 transition-colors"
+      className="w-full md:w-[300px] lg:w-[344px] xl:w-[404px] 2xl:w-[456px] shrink-0 border-t md:border-t-0 md:border-l border-[var(--ui-border)] bg-[var(--ui-surface)] flex flex-col min-h-0 transition-colors"
     >
       {/* Pinned Top Execution Actions */}
-      <div className="px-3.5 lg:px-4 py-2.5 lg:py-3 border-b border-zinc-100 dark:border-zinc-800/80 space-y-2 shrink-0">
+      <div className="px-3.5 lg:px-4 py-2.5 lg:py-3 border-b border-[var(--ui-border)] space-y-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           <button
             id="btn-primary-action"
             type="button"
             onClick={onRunOrStopPrimary}
-            className={`ui-btn-tactile flex-1 min-w-[108px] inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer shadow-xs ${
+            className={`ui-btn-tactile flex-1 min-w-[108px] inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
               isRunning
-                ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950'
+                ? 'bg-[#C93B42] hover:bg-[#B23239] text-white border border-transparent'
+                : 'ui-btn-primary'
             }`}
           >
             {isRunning ? (
@@ -341,9 +341,9 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             type="button"
             disabled={isRunning}
             onClick={onRunSimulate}
-            className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-2.5 lg:px-3 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+            className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1.5 h-9 px-2.5 lg:px-3 rounded-lg text-xs font-medium disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <FlaskConical className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <FlaskConical className="w-3.5 h-3.5 text-[var(--ui-accent)]" />
             <span>试跑</span>
           </button>
 
@@ -352,9 +352,9 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             type="button"
             onClick={onEnqueueCurrentTask}
             title="加入队列"
-            className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
+            className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg text-xs font-medium text-[var(--ui-text-secondary)] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <ListPlus className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+            <ListPlus className="w-3.5 h-3.5 text-[var(--ui-text-muted)]" />
             <span>{taskQueue.length > 0 ? `队列 (${taskQueue.length})` : '+ 队列'}</span>
           </button>
 
@@ -363,7 +363,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
               id="btn-retry-failed"
               type="button"
               onClick={onRetryFailedItems}
-              className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border border-amber-300 dark:border-amber-700/70 bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-950/50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium border border-amber-300 dark:border-amber-700/70 bg-amber-50/75 dark:bg-amber-950/30 text-[var(--ui-warning)] hover:bg-amber-100/70 dark:hover:bg-amber-950/50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>重试 ({failedRetryInfo.count})</span>
@@ -373,9 +373,9 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
       </div>
 
       {/* Compact 4-Column Hairline KPI Strip */}
-      <div className="border-b border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-[#0D0D10] grid grid-cols-4 divide-x divide-zinc-200/70 dark:divide-zinc-800/80 shrink-0">
+      <div className="border-b border-[var(--ui-border)] bg-[var(--ui-rail)] grid grid-cols-4 divide-x divide-[var(--ui-border)] shrink-0">
         <div className="px-2.5 lg:px-3 py-2">
-          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">状态</div>
+          <div className="text-[11px] text-[var(--ui-text-muted)] truncate">状态</div>
           <div
             id="stat-status"
             className={`text-xs font-semibold mt-0.5 truncate ${STATUS_BADGE_STYLE[taskStatus.status] || ''}`}
@@ -384,28 +384,28 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
           </div>
         </div>
         <div className="px-2.5 lg:px-3 py-2">
-          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">已下载</div>
+          <div className="text-[11px] text-[var(--ui-text-muted)] truncate">已下载</div>
           <div
             id="stat-downloaded"
-            className="text-xs font-semibold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5"
+            className="text-xs font-semibold font-mono tabular-nums text-[var(--ui-success)] mt-0.5"
           >
             {taskStatus.stats.downloaded}
           </div>
         </div>
         <div className="px-2.5 lg:px-3 py-2">
-          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">跳过</div>
+          <div className="text-[11px] text-[var(--ui-text-muted)] truncate">跳过</div>
           <div
             id="stat-skipped"
-            className="text-xs font-semibold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-0.5"
+            className="text-xs font-semibold font-mono tabular-nums text-[var(--ui-warning)] mt-0.5"
           >
             {taskStatus.stats.skipped}
           </div>
         </div>
         <div className="px-2.5 lg:px-3 py-2">
-          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">异常</div>
+          <div className="text-[11px] text-[var(--ui-text-muted)] truncate">异常</div>
           <div
             id="stat-errors"
-            className="text-xs font-semibold font-mono tabular-nums text-rose-600 dark:text-rose-400 mt-0.5"
+            className="text-xs font-semibold font-mono tabular-nums text-[var(--ui-danger)] mt-0.5"
           >
             {taskStatus.stats.errors}
           </div>
@@ -419,17 +419,17 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
           taskStatus.status === 'error') && (
           <div
             id="post-task-handoff-strip"
-            className="px-3.5 lg:px-4 py-2 border-b border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/90 dark:bg-[#0B0B0E] space-y-1.5 text-[11px] shrink-0"
+            className="px-3.5 lg:px-4 py-2 border-b border-[var(--ui-border)] bg-[var(--ui-surface-subtle)]/55 space-y-1.5 text-[11px] shrink-0"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-medium text-zinc-800 dark:text-zinc-200">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ui-text)]">
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                     taskStatus.status === 'completed'
-                      ? 'bg-emerald-500'
+                      ? 'bg-[var(--ui-success)]'
                       : taskStatus.status === 'stopped'
-                        ? 'bg-amber-500'
-                        : 'bg-rose-500'
+                        ? 'bg-[var(--ui-warning)]'
+                        : 'bg-[var(--ui-danger)]'
                   }`}
                 />
                 <span>
@@ -449,7 +449,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDownloads}
-                  className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 cursor-pointer transition-colors"
+                  className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-emerald-300/70 dark:border-emerald-700/60 bg-emerald-50/75 dark:bg-emerald-950/30 text-[var(--ui-success)] hover:bg-emerald-100/70 cursor-pointer transition-colors"
                 >
                   <ImageIcon className="w-3 h-3" />
                   <span>查看已下载 ({taskStatus.stats.downloaded})</span>
@@ -460,7 +460,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                 <button
                   type="button"
                   onClick={onOpenOutputFolder}
-                  className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                  className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 h-6 px-2 rounded text-[var(--ui-text-secondary)] cursor-pointer"
                 >
                   <FolderOpen className="w-3 h-3" />
                   <span>打开目录</span>
@@ -473,7 +473,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenAiHistory('passed', aiFilter.preset_id || 'all')}
-                      className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                      className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 h-6 px-2 rounded text-[var(--ui-text-secondary)] cursor-pointer"
                     >
                       <span>AI 通过 ({aiFilter.matched})</span>
                     </button>
@@ -482,7 +482,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenAiHistory('rejected', aiFilter.preset_id || 'all')}
-                      className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100/70 cursor-pointer transition-colors"
+                      className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/75 dark:bg-amber-950/30 text-[var(--ui-warning)] hover:bg-amber-100/70 cursor-pointer transition-colors"
                     >
                       <span>AI 淘汰 ({aiFilter.skipped})</span>
                     </button>
@@ -494,7 +494,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                 <button
                   type="button"
                   onClick={onOpenLedger}
-                  className="ui-btn-tactile inline-flex items-center gap-1 h-6 px-2 rounded border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                  className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 h-6 px-2 rounded text-[var(--ui-text-secondary)] cursor-pointer"
                 >
                   <Database className="w-3 h-3" />
                   <span>查看去重台账</span>
@@ -505,7 +505,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
         )}
 
       {/* Dock Sub-Tab Switcher */}
-      <div className="px-3.5 lg:px-4 h-10 border-b border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
+      <div className="px-3.5 lg:px-4 h-10 border-b border-[var(--ui-border)] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1 h-full">
           <button
             id="btn-dock-tab-terminal"
@@ -513,14 +513,14 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             onClick={() => setDockTab('terminal')}
             className={`relative inline-flex items-center gap-1.5 px-2.5 h-full text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               dockTab === 'terminal'
-                ? 'text-zinc-950 dark:text-zinc-50'
-                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                ? 'text-[var(--ui-text)]'
+                : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
             <span>终端</span>
             {dockTab === 'terminal' && (
-              <span className="absolute inset-x-1 bottom-0 h-0.5 bg-zinc-900 dark:bg-zinc-100 rounded-t-full" />
+              <span className="absolute inset-x-1 bottom-0 h-0.5 bg-[var(--ui-accent)] rounded-t-full" />
             )}
           </button>
 
@@ -531,14 +531,14 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             aria-expanded={dockTab === 'history'}
             className={`relative inline-flex items-center gap-1.5 px-2.5 h-full text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               dockTab === 'history'
-                ? 'text-zinc-950 dark:text-zinc-50'
-                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                ? 'text-[var(--ui-text)]'
+                : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
             }`}
           >
             <History className="w-3.5 h-3.5" />
             <span className="tabular-nums">任务 ({recentTasks.length})</span>
             {dockTab === 'history' && (
-              <span className="absolute inset-x-1 bottom-0 h-0.5 bg-zinc-900 dark:bg-zinc-100 rounded-t-full" />
+              <span className="absolute inset-x-1 bottom-0 h-0.5 bg-[var(--ui-accent)] rounded-t-full" />
             )}
           </button>
         </div>
@@ -548,13 +548,13 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             type="button"
             disabled={recentTasksLoading}
             onClick={onRefreshRecentTasks}
-            className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1 text-[11px] text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
             <RefreshCw className={`w-3 h-3 ${recentTasksLoading ? 'animate-spin' : ''}`} />
             <span>刷新</span>
           </button>
         ) : (
-          <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0">
+          <span className="text-[11px] font-mono text-[var(--ui-text-muted)] shrink-0">
             {activePlatform === 'x' ? 'X 引擎' : 'TG 引擎'}
           </span>
         )}
@@ -570,12 +570,12 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
           {aiFilter && (
             <div
               id="ai-filter-live-panel"
-              className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-[#0D0D10] p-3 space-y-2 text-xs shrink-0"
+              className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-rail)] p-3 space-y-2 text-xs shrink-0"
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                  <Eye className="w-3.5 h-3.5 text-[var(--ui-accent)] shrink-0" />
+                  <span className="font-semibold text-[var(--ui-text)] truncate">
                     {aiFilter.phase === 'collecting'
                       ? '抓图中...'
                       : aiFilter.phase === 'done'
@@ -583,27 +583,27 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                         : `第 ${Math.max(1, aiFilter.batch_index)}/${Math.max(1, aiFilter.total_batches)} 批`}
                   </span>
                   {aiFilter.preset_name && (
-                    <span className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate max-w-[140px]">
+                    <span className="text-[11px] text-[var(--ui-text-muted)] truncate max-w-[140px]">
                       · {aiFilter.preset_name}
                     </span>
                   )}
                 </div>
 
                 <div className="flex items-center gap-2.5 font-mono tabular-nums text-[11px]">
-                  <span className="text-zinc-700 dark:text-zinc-200">
+                  <span className="text-[var(--ui-text-secondary)]">
                     {aiFilter.processed}/{aiFilter.queued_images}
                   </span>
-                  <span className="text-emerald-600 dark:text-emerald-400">+{aiFilter.matched}</span>
-                  <span className="text-amber-600 dark:text-amber-400">-{aiFilter.skipped}</span>
+                  <span className="text-[var(--ui-success)]">+{aiFilter.matched}</span>
+                  <span className="text-[var(--ui-warning)]">-{aiFilter.skipped}</span>
                 </div>
               </div>
 
-              <div className="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+              <div className="w-full h-1.5 rounded-full bg-[var(--studio-track-bg)] overflow-hidden">
                 <div
                   className={`h-full rounded-full transition-all duration-300 ${
                     aiFilter.phase !== 'done'
                       ? 'ui-progress-active'
-                      : 'bg-zinc-900 dark:bg-blue-500'
+                      : 'bg-[var(--ui-accent)]'
                   }`}
                   style={{
                     width: `${
@@ -835,9 +835,9 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             </div>
           )}
 
-          {/* Full-Height Dark Terminal Container */}
-          <div className="flex-1 min-h-[180px] flex flex-col rounded-xl overflow-hidden border border-zinc-800/90 bg-[#09090B] text-zinc-100">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-zinc-800/90 bg-[#111113] text-[11px] shrink-0">
+          {/* Full-Height Calibrated Slate Terminal Container */}
+          <div className="flex-1 min-h-[180px] flex flex-col rounded-xl overflow-hidden border border-[var(--ui-term-border)] bg-[var(--ui-term-bg)] text-zinc-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--ui-term-border)] bg-[var(--ui-term-bar)] text-[11px] shrink-0">
               <div className="flex items-center gap-1">
                 {(
                   [
@@ -851,10 +851,10 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                     key={f.key}
                     type="button"
                     onClick={() => onChangeLogFilter(f.key)}
-                    className={`px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       logFilter === f.key
-                        ? 'bg-zinc-800 text-zinc-50'
-                        : 'text-zinc-400 hover:text-zinc-200'
+                        ? 'bg-[#252C38] text-white border border-white/10'
+                        : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
                     }`}
                   >
                     {f.label}
@@ -869,7 +869,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                     type="checkbox"
                     checked={autoScroll}
                     onChange={(e) => onChangeAutoScroll(e.target.checked)}
-                    className="rounded border-zinc-600 bg-zinc-800 accent-blue-500"
+                    className="rounded border-zinc-600 bg-zinc-800 ui-accent-checkbox"
                   />
                   <span>滚屏</span>
                 </label>
@@ -905,9 +905,9 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             >
               {visibleLogs.length === 0 ? (
                 logs.length === 0 ? (
-                  <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center px-4 py-6 space-y-1">
+                  <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center px-4 py-6 space-y-1.5">
                     <div className="text-xs font-medium text-zinc-300">等待发起任务</div>
-                    <div className="text-[11px] text-zinc-500">
+                    <div className="text-[11px] text-zinc-500 leading-relaxed max-w-[240px]">
                       在左侧设置目标或条件后，点击上方「试跑」或「开始下载」
                     </div>
                   </div>
@@ -919,7 +919,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                     <button
                       type="button"
                       onClick={() => onChangeLogFilter('all')}
-                      className="px-2.5 py-1 rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-[11px] text-zinc-200 cursor-pointer transition-colors"
+                      className="px-2.5 py-1 rounded border border-white/10 bg-[#1B2029] hover:bg-[#232A36] text-[11px] text-zinc-200 cursor-pointer transition-colors"
                     >
                       查看全部日志
                     </button>
@@ -940,7 +940,7 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                           onClick={() => openTargetUrl(linkUrl)}
                           title="打开原帖"
                           aria-label="打开原帖"
-                          className="shrink-0 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-blue-300 cursor-pointer transition-colors"
+                          className="shrink-0 px-1.5 py-0.5 rounded bg-[#1E2430] hover:bg-[#283040] text-[11px] text-[#8EB4FF] cursor-pointer transition-colors"
                         >
                           ↗ 打开
                         </button>
@@ -956,27 +956,27 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
         /* History Tasks Tab */
         <div key="history" className="ui-view-switch flex-1 min-h-0 overflow-y-auto ui-scroll p-3.5">
           {recentTasksLoading && recentTasks.length === 0 ? (
-            <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-[var(--ui-text-muted)]">
               <RefreshCw className="w-4 h-4 animate-spin" />
               <span>正在读取任务记录...</span>
             </div>
           ) : recentTasks.length === 0 ? (
-            <div className="py-12 flex flex-col items-center justify-center text-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 px-4">
-              <p className="font-medium text-zinc-700 dark:text-zinc-300">暂无历史任务记录</p>
-              <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+            <div className="py-12 flex flex-col items-center justify-center text-center gap-2 text-xs text-[var(--ui-text-muted)] px-4">
+              <p className="font-medium text-[var(--ui-text)]">暂无历史任务记录</p>
+              <p className="text-[11px] text-[var(--ui-text-muted)]">
                 执行一次试跑或下载任务后，这里会自动记录运行结果与日志
               </p>
               <button
                 type="button"
                 onClick={onRefreshRecentTasks}
-                className="ui-btn-tactile mt-1 inline-flex items-center gap-1.5 h-7 px-3 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                className="ui-btn-tactile ui-btn-secondary mt-1 inline-flex items-center gap-1.5 h-7 px-3 rounded-md cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
                 <span>刷新记录</span>
               </button>
             </div>
           ) : (
-            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-[#0D0D10] divide-y divide-zinc-200/80 dark:divide-zinc-800 overflow-hidden">
+            <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-rail)] divide-y divide-[var(--ui-border)] overflow-hidden">
               {recentTasks.map((task) => {
                 const expanded = expandedTaskId === task.id;
                 const rows = taskDbLogsMap[task.id] || [];
@@ -985,12 +985,12 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                     <button
                       type="button"
                       onClick={() => handleInspectTask(task.id)}
-                      className="w-full text-left px-3 py-2.5 hover:bg-white dark:hover:bg-zinc-900/70 transition-colors space-y-1 cursor-pointer"
+                      className="w-full text-left px-3 py-2.5 hover:bg-[var(--ui-surface)] transition-colors space-y-1 cursor-pointer"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-mono text-zinc-400 tabular-nums shrink-0">#{task.id}</span>
-                          <span className="uppercase font-mono text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                          <span className="font-mono text-[var(--ui-text-muted)] tabular-nums shrink-0">#{task.id}</span>
+                          <span className="uppercase font-mono text-[11px] text-[var(--ui-text-muted)] shrink-0">
                             {task.platform} · {task.task_type}
                           </span>
                         </div>
@@ -999,25 +999,25 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                         </span>
                       </div>
 
-                      <div className="truncate font-medium text-zinc-800 dark:text-zinc-200">
+                      <div className="truncate font-medium text-[var(--ui-text)]">
                         {task.target_summary || task.command || '任务'}
                       </div>
 
                       <div className="flex items-center gap-3 text-[11px] tabular-nums">
-                        <span className="text-emerald-600 dark:text-emerald-400">
+                        <span className="text-[var(--ui-success)]">
                           下载 {task.downloaded_count}
                         </span>
-                        <span className="text-amber-600 dark:text-amber-400">
+                        <span className="text-[var(--ui-warning)]">
                           跳过 {task.skipped_count}
                         </span>
-                        <span className="text-rose-600 dark:text-rose-400">
+                        <span className="text-[var(--ui-danger)]">
                           异常 {task.error_count}
                         </span>
                       </div>
                     </button>
 
                     {expanded && (
-                      <div className="log-scroll bg-[#09090B] text-zinc-200 px-3 py-2 font-mono text-xs space-y-1 max-h-48 overflow-y-auto border-t border-zinc-800">
+                      <div className="log-scroll bg-[var(--ui-term-bg)] text-zinc-200 px-3 py-2 font-mono text-xs space-y-1 max-h-48 overflow-y-auto border-t border-[var(--ui-term-border)]">
                         {loadingTaskLogId === task.id ? (
                           <div className="text-zinc-400">正在读取日志...</div>
                         ) : rows.length === 0 ? (
@@ -1083,9 +1083,9 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
             <div
               id="ai-verdict-hover-preview"
               style={{ position: 'fixed', left: `${left}px`, top: `${top}px`, width: `${cardW}px`, zIndex: 95 }}
-              className="pointer-events-none ui-pop rounded-xl border border-zinc-200/90 dark:border-zinc-700 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden"
+              className="pointer-events-none ui-pop rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] shadow-lg overflow-hidden"
             >
-              <div className="w-full h-48 bg-zinc-100 dark:bg-zinc-900">
+              <div className="w-full h-48 bg-[var(--ui-surface-subtle)]">
                 <HoverThumbPreviewImage src={thumbSrc} alt={item.reason || item.filename || item.x_pair_key} />
               </div>
               <div className="px-2.5 py-2 border-t border-zinc-200/80 dark:border-zinc-800 space-y-1">

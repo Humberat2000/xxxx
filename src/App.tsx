@@ -3560,8 +3560,23 @@ export function App() {
     }
   }
 
+  const translationModelControl = {
+    activeModel: (health.grok_model || '').trim(),
+    modelParams,
+    modelCatalog: health.ai_vision_model_catalog || [],
+    mainModelSaving,
+    onChangeMainModel: handleSaveMainModelConfig,
+    onChangeModelParams: handleChangeModelParams,
+    onCommitModelParams: handleCommitModelParams,
+    onResetModelParams: handleResetModelParams,
+    onOpenModelSettings: () => {
+      setSettingsInitialTab('models');
+      setSettingsModalOpen(true);
+    },
+  };
+
   return (
-    <div className="min-h-screen md:h-screen md:overflow-hidden flex flex-col bg-[#F4F4F5] dark:bg-[#09090B] transition-colors">
+    <div className="min-h-screen md:h-screen md:overflow-hidden flex flex-col bg-[var(--ui-bg)] transition-colors">
       <Header
         activePlatform={activePlatform}
         tgStatus={tgStatus}
@@ -3569,26 +3584,6 @@ export function App() {
         onOpenTgLogin={() => setTgAuthOpen(true)}
         darkMode={darkMode}
         onToggleTheme={() => setDarkMode((d) => !d)}
-        activeModel={(health.grok_model || '').trim()}
-        modelParams={modelParams}
-        modelCatalog={health.ai_vision_model_catalog || []}
-        mainModelSaving={mainModelSaving}
-        onChangeMainModel={handleSaveMainModelConfig}
-        onChangeModelParams={handleChangeModelParams}
-        onCommitModelParams={handleCommitModelParams}
-        onResetModelParams={handleResetModelParams}
-        aiVisionModel={(health.ai_vision_model || '').trim()}
-        aiVisionReasoningEffort={health.ai_vision_reasoning_effort || 'auto'}
-        aiVisionModelParams={aiVisionModelParams}
-        visionModelSaving={visionModelSaving}
-        onChangeVisionConfig={handleSaveAiVisionConfig}
-        onChangeVisionModelParams={handleChangeVisionModelParams}
-        onCommitVisionModelParams={handleCommitVisionModelParams}
-        onResetVisionModelParams={handleResetVisionModelParams}
-        onOpenModelSettings={() => {
-          setSettingsInitialTab('models');
-          setSettingsModalOpen(true);
-        }}
       />
 
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
@@ -3646,36 +3641,36 @@ export function App() {
 
         {/* Workspace Stage + Right Monitor Dock */}
         <div className="flex-1 min-w-0 min-h-0 flex flex-col md:flex-row">
-          <main className="flex-1 min-w-0 min-h-0 overflow-y-auto ui-scroll bg-white dark:bg-[#111113] transition-colors">
+          <main className="flex-1 min-w-0 min-h-0 overflow-y-auto ui-scroll bg-[var(--ui-surface)] transition-colors">
             {readinessBlockers.length > 0 && (
               <div
                 id="workspace-readiness-strip"
-                className="border-b border-amber-200/80 dark:border-amber-900/60 bg-amber-50/75 dark:bg-[#19140E]/90 px-4 sm:px-6 py-2"
+                className="border-b border-amber-200/80 dark:border-amber-800/45 bg-amber-50/70 dark:bg-[#19150E] px-4 sm:px-6 py-2"
               >
-                <div className="max-w-5xl mx-auto flex flex-wrap items-center gap-2 text-xs">
+                <div className="max-w-5xl mx-auto flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
                   {readinessBlockers.map((blocker) => (
                     <div
                       key={blocker.id}
-                      className={`inline-flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1 border ${
+                      className={`inline-flex flex-wrap items-center gap-2 ${
                         blocker.tone === 'error'
-                          ? 'border-rose-300 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200'
-                          : 'border-amber-200 dark:border-amber-800/70 bg-white/80 dark:bg-zinc-900/75 text-amber-900 dark:text-amber-200'
+                          ? 'text-[var(--ui-danger)]'
+                          : 'text-amber-900 dark:text-amber-200'
                       }`}
                     >
                       {blocker.id === 'tg-unauthorized' ? (
-                        <ShieldCheck className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <ShieldCheck className="w-3.5 h-3.5 text-[var(--ui-warning)] shrink-0" />
                       ) : blocker.id === 'missing-ai-model' ? (
-                        <KeyRound className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <KeyRound className="w-3.5 h-3.5 text-[var(--ui-warning)] shrink-0" />
                       ) : blocker.id === 'backend-offline' ? (
-                        <RefreshCw className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                        <RefreshCw className="w-3.5 h-3.5 text-[var(--ui-danger)] shrink-0" />
                       ) : (
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <AlertTriangle className="w-3.5 h-3.5 text-[var(--ui-warning)] shrink-0" />
                       )}
                       <span>{blocker.text}</span>
                       <button
                         type="button"
                         onClick={blocker.onAction}
-                        className="ui-btn-tactile px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-[11px] font-medium cursor-pointer transition-colors"
+                        className="ui-btn-tactile px-2 py-0.5 rounded-md border border-amber-300/80 dark:border-amber-700/60 bg-[var(--ui-surface)] hover:bg-[var(--ui-surface-subtle)] text-[var(--ui-accent-text)] text-[11px] font-medium cursor-pointer transition-colors"
                       >
                         {blocker.actionLabel}
                       </button>
@@ -3780,6 +3775,7 @@ export function App() {
                 advRange={saveOpts.advRange}
                 aiFilterEnabled={saveOpts.aiFilterEnabled}
                 onChangeAdvRange={(advRange) => handleUpdateSaveOpts({ advRange })}
+                translationModelControl={translationModelControl}
               />
                 ) : (
                   <TelegramWorkspace
@@ -3816,6 +3812,7 @@ export function App() {
                     onOpenTgLogin={() => setTgAuthOpen(true)}
                     onRefreshDialogs={() => refreshTgDialogs(true)}
                     aiFilterEnabled={saveOpts.aiFilterEnabled}
+                    translationModelControl={translationModelControl}
                   />
                 )}
               </div>
@@ -3824,6 +3821,15 @@ export function App() {
                   saveOpts={saveOpts}
                   onUpdateSaveOpts={handleUpdateSaveOpts}
                   visionModelCatalog={health.ai_vision_model_catalog || []}
+                  activeModel={(health.grok_model || '').trim()}
+                  aiVisionModel={(health.ai_vision_model || '').trim()}
+                  aiVisionReasoningEffort={health.ai_vision_reasoning_effort || 'auto'}
+                  aiVisionModelParams={aiVisionModelParams}
+                  visionModelSaving={visionModelSaving}
+                  onChangeVisionConfig={handleSaveAiVisionConfig}
+                  onChangeVisionModelParams={handleChangeVisionModelParams}
+                  onCommitVisionModelParams={handleCommitVisionModelParams}
+                  onResetVisionModelParams={handleResetVisionModelParams}
                   onOpenModelSettings={() => {
                     setSettingsInitialTab('models');
                     setSettingsModalOpen(true);

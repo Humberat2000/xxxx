@@ -963,16 +963,16 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           isDragging ? 'opacity-45' : ''
         } ${
           isWordDropOver
-            ? 'ring-2 ring-zinc-900 dark:ring-zinc-100 border-zinc-900 dark:border-zinc-100'
+            ? 'ring-2 ring-[var(--ui-accent)] border-[var(--ui-accent)]'
             : ''
         } ${
           isDuplicateHighlight
             ? active
-              ? 'bg-zinc-900 dark:bg-zinc-100 border-amber-400 text-white dark:text-zinc-950 ring-2 ring-amber-400 ring-offset-1 dark:ring-offset-[#0D0D10] shadow-sm'
-              : 'bg-amber-100 dark:bg-amber-900/60 border-amber-500 dark:border-amber-400 text-amber-950 dark:text-amber-50 ring-2 ring-amber-400/85 dark:ring-amber-400/75 shadow-sm'
+              ? 'bg-[var(--ui-accent)] border-amber-400 text-white ring-2 ring-amber-400 ring-offset-1 dark:ring-offset-[#12161D] shadow-xs'
+              : 'bg-amber-100 dark:bg-amber-900/60 border-amber-500 dark:border-amber-400 text-amber-950 dark:text-amber-50 ring-2 ring-amber-400/85 dark:ring-amber-400/75 shadow-xs'
             : active
-              ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-              : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-zinc-600 hover:text-zinc-950 dark:hover:text-zinc-50'
+              ? 'bg-[var(--ui-accent)] border-[var(--ui-accent)] text-white shadow-xs'
+              : 'bg-[var(--ui-surface)] border-[var(--ui-border)] text-[var(--ui-text-secondary)] hover:border-[var(--ui-border-strong)] hover:text-[var(--ui-text)]'
         }`}
       >
         <span>{withHash ? `#${word}` : word}</span>
@@ -980,7 +980,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           <span
             className={`text-[10px] font-semibold px-1 py-px rounded ${
               active
-                ? 'bg-white/20 dark:bg-zinc-950/15 text-white dark:text-zinc-950'
+                ? 'bg-white/20 text-white'
                 : 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
             }`}
           >
@@ -990,7 +990,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
         {clicks > 0 && (
           <span
             className={`text-[10px] font-mono tabular-nums ${
-              active ? 'text-white/75 dark:text-zinc-950/70' : 'text-zinc-400 dark:text-zinc-500'
+              active ? 'text-white/80' : 'text-[var(--ui-text-muted)]'
             }`}
           >
             {clicks}
@@ -1001,12 +1001,12 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
   };
 
   return (
-    <div className="ui-enter mt-3 rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] p-4 space-y-3.5">
+    <div className="ui-enter mt-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-rail)] p-4 space-y-3.5">
       {/* Header & Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-baseline gap-2.5">
-          <span className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">词库</span>
-          <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+          <span className="text-[13px] font-semibold text-[var(--ui-text)]">词库</span>
+          <span className="text-xs text-[var(--ui-text-muted)] tabular-nums">
             共 {allItems.length} 词 · {categories.length} 类
           </span>
         </div>
@@ -1014,7 +1014,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {/* Sort segmented control */}
           <div
-            className="inline-flex items-center p-0.5 h-8 rounded-lg bg-zinc-100/90 dark:bg-[#09090B] border border-zinc-200/80 dark:border-zinc-800"
+            className="inline-flex items-center p-0.5 h-8 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)]"
             role="group"
             aria-label="排序方式"
           >
@@ -1023,8 +1023,8 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
               onClick={() => handleSortClick('default')}
               className={`ui-btn-tactile inline-flex items-center gap-1 h-full px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 sortBy === 'default'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-xs'
+                  : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
               }`}
             >
               <span>默认</span>
@@ -1034,8 +1034,8 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
               onClick={() => handleSortClick('name')}
               className={`ui-btn-tactile inline-flex items-center gap-1 h-full px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 sortBy === 'name'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-xs'
+                  : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
               }`}
             >
               <span>名称</span>
@@ -1054,8 +1054,8 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
               onClick={() => handleSortClick('clicks')}
               className={`ui-btn-tactile inline-flex items-center gap-1 h-full px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 sortBy === 'clicks'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-xs'
+                  : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
               }`}
             >
               <span>点击</span>
@@ -1076,19 +1076,19 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
               type="button"
               onClick={() => setGroupView((v) => !v)}
               title={groupView ? '当前按大类分组，点击切换平铺排序' : '当前平铺显示，点击切换按大类分组'}
-              className="ui-btn-tactile inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 cursor-pointer"
             >
               {groupView ? <LayoutGrid className="w-3 h-3" /> : <List className="w-3 h-3" />}
               <span>{groupView ? '按大类' : '平铺'}</span>
             </button>
           )}
 
-          <label className="inline-flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer select-none px-1 whitespace-nowrap shrink-0">
+          <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ui-text-secondary)] cursor-pointer select-none px-1 whitespace-nowrap shrink-0">
             <input
               type="checkbox"
               checked={withHash}
               onChange={(e) => setWithHash(e.target.checked)}
-              className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100"
+              className="ui-accent-checkbox rounded border-[var(--ui-border-strong)]"
             />
             <span>带 #</span>
           </label>
@@ -1106,7 +1106,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
             className={`ui-btn-tactile inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               editMode
                 ? 'bg-amber-600 border-amber-600 text-white'
-                : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                : 'ui-btn-secondary'
             }`}
           >
             <Pencil className="w-3 h-3" />
@@ -1129,7 +1129,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
             className={`ui-btn-tactile inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               deleteMode
                 ? 'bg-rose-600 border-rose-600 text-white'
-                : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                : 'ui-btn-secondary'
             }`}
           >
             <Trash2 className="w-3 h-3" />
@@ -1139,7 +1139,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="ui-btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+            className="ui-btn-tactile p-1.5 rounded-lg text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-hover)] transition-colors cursor-pointer shrink-0"
             title="收起词库"
           >
             <X className="w-4 h-4" />
@@ -1154,12 +1154,12 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           onClick={() => setActiveCategory('all')}
           className={`ui-btn-tactile inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             activeCategory === 'all'
-              ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-              : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
+              ? 'bg-[var(--ui-accent)] border-[var(--ui-accent)] text-white shadow-xs'
+              : 'bg-[var(--ui-surface)] border-[var(--ui-border)] text-[var(--ui-text-secondary)] hover:border-[var(--ui-border-strong)] hover:text-[var(--ui-text)]'
           }`}
         >
           <span>全部</span>
-          <span className={`font-mono text-[11px] tabular-nums ${activeCategory === 'all' ? 'text-white/75 dark:text-zinc-950/70' : 'text-zinc-400 dark:text-zinc-500'}`}>
+          <span className={`font-mono text-[11px] tabular-nums ${activeCategory === 'all' ? 'text-white/80' : 'text-[var(--ui-text-muted)]'}`}>
             {sortedItems.length}
           </span>
         </button>
@@ -1251,21 +1251,21 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
                 isDraggingThisCat ? 'opacity-45' : ''
               } ${
                 isCatDropTarget
-                  ? 'bg-zinc-900/10 dark:bg-zinc-100/15 border-zinc-900 dark:border-zinc-100 text-zinc-950 dark:text-zinc-50 ring-2 ring-zinc-900/30 dark:ring-zinc-100/30'
+                  ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent)] text-[var(--ui-accent-text)] ring-2 ring-[var(--ui-accent)]/25'
                   : isWordDropTarget
-                    ? 'bg-zinc-900/10 dark:bg-zinc-100/15 border-zinc-900 dark:border-zinc-100 text-zinc-950 dark:text-zinc-50 ring-2 ring-zinc-900/20 dark:ring-zinc-100/20'
+                    ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent)] text-[var(--ui-accent-text)] ring-2 ring-[var(--ui-accent)]/20'
                     : isSelected
-                      ? 'bg-zinc-900 dark:bg-zinc-100 border-zinc-900 dark:border-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-                      : 'bg-white dark:bg-[#111113] border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
+                      ? 'bg-[var(--ui-accent)] border-[var(--ui-accent)] text-white shadow-xs'
+                      : 'bg-[var(--ui-surface)] border-[var(--ui-border)] text-[var(--ui-text-secondary)] hover:border-[var(--ui-border-strong)] hover:text-[var(--ui-text)]'
               }`}
             >
               {canReorderCategories && (
-                <GripVertical className={`w-3 h-3 -ml-0.5 shrink-0 ${isSelected && !isWordDropTarget && !isCatDropTarget ? 'opacity-65' : 'opacity-35 group-hover:opacity-75'}`} />
+                <GripVertical className={`w-3 h-3 -ml-0.5 shrink-0 ${isSelected && !isWordDropTarget && !isCatDropTarget ? 'opacity-70' : 'opacity-35 group-hover:opacity-75'}`} />
               )}
               <span>{cat}</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
-                  isSelected && !isWordDropTarget && !isCatDropTarget ? 'text-white/75 dark:text-zinc-950/70' : 'text-zinc-400 dark:text-zinc-500'
+                  isSelected && !isWordDropTarget && !isCatDropTarget ? 'text-white/80' : 'text-[var(--ui-text-muted)]'
                 }`}
               >
                 {count}
@@ -1289,12 +1289,12 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
                   }
                 }}
                 placeholder="输入大类名称"
-                className="w-28 h-7 px-2 rounded-md border border-zinc-400 dark:border-zinc-500 bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 text-xs focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-300"
+                className="ui-input-base w-28 h-7 px-2 rounded-md border text-xs"
               />
               <button
                 type="submit"
                 disabled={savingCat || !newCatInput.trim()}
-                className="ui-btn-tactile inline-flex items-center justify-center h-7 px-2 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium disabled:opacity-45 cursor-pointer"
+                className="ui-btn-tactile ui-btn-primary inline-flex items-center justify-center h-7 px-2 rounded-md text-xs font-medium disabled:opacity-45 cursor-pointer"
               >
                 {savingCat ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
               </button>
@@ -1304,7 +1304,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
                   setCreatingCat(false);
                   setNewCatInput('');
                 }}
-                className="ui-btn-tactile inline-flex items-center justify-center h-7 px-1.5 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
+                className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center h-7 px-1.5 rounded-md border cursor-pointer"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -1313,7 +1313,7 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
             <button
               type="button"
               onClick={() => setCreatingCat(true)}
-              className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium border border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:border-zinc-500 hover:text-zinc-900 dark:hover:border-zinc-500 dark:hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium border border-dashed border-[var(--ui-border-strong)] text-[var(--ui-text-muted)] hover:border-[var(--ui-accent-border)] hover:text-[var(--ui-text)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FolderPlus className="w-3 h-3" />
               <span>新建大类</span>
@@ -1358,16 +1358,16 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
           value={newWordInput}
           onChange={(e) => setNewWordInput(e.target.value)}
           placeholder="输入中/英/日/韩词汇"
-          className={`flex-1 min-w-[180px] h-9 px-3 rounded-lg border bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 text-xs focus:outline-none ${
+          className={`flex-1 min-w-[180px] h-9 px-3 rounded-lg border text-xs ${
             duplicateMatch
-              ? 'border-amber-500 dark:border-amber-400 focus:border-amber-500'
-              : 'border-zinc-200 dark:border-zinc-800 focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10'
+              ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] placeholder:text-[var(--ui-text-muted)] border-amber-500 dark:border-amber-400 focus:outline-none focus:border-amber-500'
+              : 'ui-input-base'
           }`}
         />
         <button
           type="submit"
           disabled={adding || !newWordInput.trim()}
-          className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 disabled:opacity-45 transition-colors cursor-pointer shrink-0 whitespace-nowrap shadow-xs"
+          className="ui-btn-tactile ui-btn-primary inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0 whitespace-nowrap"
         >
           {adding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
           <span>{adding ? '补齐中...' : '添加并补齐四语'}</span>
@@ -1447,14 +1447,14 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
       {editingTarget && (
         <form
           onSubmit={handleSaveEdit}
-          className="ui-enter rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] p-3.5 space-y-3"
+          className="ui-enter rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3.5 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+            <div className="text-xs font-semibold text-[var(--ui-text)]">
               修改词条：{editingTarget.originalWord}
             </div>
             <div className="flex items-center gap-2">
-              <label htmlFor="lexicon-edit-category" className="text-xs text-zinc-500 dark:text-zinc-400">
+              <label htmlFor="lexicon-edit-category" className="text-xs text-[var(--ui-text-muted)]">
                 所属大类
               </label>
               <SelectField
@@ -1472,39 +1472,39 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1">中文</label>
+              <label className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">中文</label>
               <input
                 type="text"
                 value={editZh}
                 onChange={(e) => setEditZh(e.target.value)}
-                className="w-full h-8 px-2.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 text-xs focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                className="ui-input-base w-full h-8 px-2.5 rounded-md border text-xs"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1">EN</label>
+              <label className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">EN</label>
               <input
                 type="text"
                 value={editEn}
                 onChange={(e) => setEditEn(e.target.value)}
-                className="w-full h-8 px-2.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 text-xs focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                className="ui-input-base w-full h-8 px-2.5 rounded-md border text-xs"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1">JA</label>
+              <label className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">JA</label>
               <input
                 type="text"
                 value={editJa}
                 onChange={(e) => setEditJa(e.target.value)}
-                className="w-full h-8 px-2.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 text-xs focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                className="ui-input-base w-full h-8 px-2.5 rounded-md border text-xs"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1">KO</label>
+              <label className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">KO</label>
               <input
                 type="text"
                 value={editKo}
                 onChange={(e) => setEditKo(e.target.value)}
-                className="w-full h-8 px-2.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 text-xs focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400"
+                className="ui-input-base w-full h-8 px-2.5 rounded-md border text-xs"
               />
             </div>
           </div>
@@ -1513,14 +1513,14 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
             <button
               type="button"
               onClick={() => setEditingTarget(null)}
-              className="ui-btn-tactile px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer"
+              className="ui-btn-tactile ui-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={savingEdit}
-              className="ui-btn-tactile inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 disabled:opacity-50 cursor-pointer shadow-xs"
+              className="ui-btn-tactile ui-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
             >
               {savingEdit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
               <span>{savingEdit ? '保存中...' : '保存'}</span>
@@ -1598,10 +1598,10 @@ export const BuiltinLexiconPanel: React.FC<BuiltinLexiconPanelProps> = ({
                   void handleDropToCategory(e, sec.category);
                 }}
                 className={`${
-                  secIdx > 0 ? 'border-t border-zinc-200/80 dark:border-zinc-800 pt-3' : ''
+                  secIdx > 0 ? 'border-t border-[var(--ui-border)] pt-3' : ''
                 } rounded-lg p-1.5 transition-colors ${isDraggingThisSec ? 'opacity-45' : ''} ${
                   isSectionDrop || isSectionCatDrop
-                    ? 'bg-zinc-900/5 dark:bg-zinc-100/10 ring-1 ring-inset ring-zinc-900/30 dark:ring-zinc-100/30'
+                    ? 'bg-[var(--ui-accent-soft)] ring-1 ring-inset ring-[var(--ui-accent)]/35'
                     : ''
                 }`}
               >

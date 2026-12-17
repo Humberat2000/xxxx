@@ -344,12 +344,12 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
               maxHeight: `${pos.maxHeight}px`,
               zIndex: 80,
             }}
-            className="ui-pop flex flex-col rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden"
+            className="ui-pop flex flex-col rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] shadow-lg overflow-hidden"
           >
             {boundModels.length > 0 && (
-              <div className="p-2.5 border-b border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/75 dark:bg-[#0D0D10] shrink-0">
+              <div className="p-2.5 border-b border-[var(--ui-border)] bg-[var(--ui-rail)] shrink-0">
                 <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-[var(--ui-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     ref={searchInputRef}
                     type="text"
@@ -365,13 +365,13 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                       }
                     }}
                     placeholder="筛选模型或厂商"
-                    className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
+                    className="ui-input-base w-full pl-8 pr-7 py-1.5 rounded-lg font-mono text-xs placeholder:text-[var(--ui-text-muted)]"
                   />
                   {searchQuery && (
                     <button
                       type="button"
                       onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -380,20 +380,20 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
               </div>
             )}
 
-            <div className="ui-scroll overflow-y-auto divide-y divide-zinc-200/70 dark:divide-zinc-800/70 flex-1">
+            <div className="ui-scroll overflow-y-auto divide-y divide-[var(--ui-border)] flex-1">
               {boundModels.length === 0 ? (
-                <div className="p-5 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                <div className="p-5 text-center text-xs text-[var(--ui-text-muted)]">
                   暂无已绑定模型
                 </div>
               ) : filteredGroups.length > 0 ? (
                 filteredGroups.map((group) => (
                   <div key={group.vendor} className="py-1.5">
-                    <div className="px-3.5 py-1.5 flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/95 dark:bg-[#111113]/95 sticky top-0 z-10">
+                    <div className="px-3.5 py-1.5 flex items-center justify-between text-xs font-medium text-[var(--ui-text-muted)] bg-[var(--ui-rail)] sticky top-0 z-10">
                       <span className="inline-flex items-center gap-2">
                         <VendorIcon vendor={group.vendor} className="w-3.5 h-3.5" />
                         <span>{group.label}</span>
                       </span>
-                      <span className="tabular-nums text-zinc-400 dark:text-zinc-500">{group.models.length}</span>
+                      <span className="tabular-nums text-[var(--ui-text-muted)]">{group.models.length}</span>
                     </div>
                     <div className="px-1.5 pt-0.5 space-y-0.5">
                       {group.models.map((model) => {
@@ -414,8 +414,8 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                             onClick={() => handleSelectModel(model)}
                             className={`w-full px-2.5 py-2 rounded-lg text-left font-mono text-xs flex items-center justify-between gap-3 cursor-pointer transition-colors ${
                               selected
-                                ? 'bg-zinc-900/8 dark:bg-zinc-100/12 text-zinc-950 dark:text-zinc-50 font-semibold'
-                                : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50'
+                                ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)] font-semibold'
+                                : 'text-[var(--ui-text-secondary)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-text)]'
                             }`}
                           >
                             <span className="inline-flex items-center gap-2 min-w-0">
@@ -424,11 +424,11 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                             </span>
                             <span className="inline-flex items-center gap-2 shrink-0">
                               {routeLabel && (
-                                <span className="font-sans text-xs text-zinc-500 dark:text-zinc-400 max-w-[180px] truncate">
+                                <span className="font-sans text-xs text-[var(--ui-text-muted)] max-w-[180px] truncate">
                                   {routeLabel}
                                 </span>
                               )}
-                              {selected && <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-zinc-100 shrink-0" />}
+                              {selected && <Check className="w-3.5 h-3.5 text-[var(--ui-accent-text)] shrink-0" />}
                             </span>
                           </button>
                         );
@@ -437,15 +437,15 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                   </div>
                 ))
               ) : (
-                <div className="p-4 text-xs text-zinc-500 dark:text-zinc-400 flex items-center justify-between gap-2">
+                <div className="p-4 text-xs text-[var(--ui-text-muted)] flex items-center justify-between gap-2">
                   <span className="truncate">
-                    无匹配模型：<strong className="font-mono text-zinc-900 dark:text-zinc-100">{searchQuery.trim()}</strong>
+                    无匹配模型：<strong className="font-mono text-[var(--ui-text)]">{searchQuery.trim()}</strong>
                   </span>
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setSearchQuery('')}
-                    className="ui-btn-tactile px-2.5 py-1 rounded-md text-xs border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 cursor-pointer shrink-0"
+                    className="ui-btn-tactile ui-btn-secondary px-2.5 py-1 rounded-md text-xs cursor-pointer shrink-0"
                   >
                     显示全部
                   </button>
@@ -468,24 +468,24 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
           setSearchQuery('');
           setOpen((prev) => !prev);
         }}
-        className="ui-btn-tactile w-full h-10 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-left flex items-center justify-between gap-3 hover:border-zinc-300 dark:hover:border-zinc-700 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10 cursor-pointer transition-colors"
+        className="ui-btn-tactile ui-input-base w-full h-10 px-3.5 rounded-lg text-left flex items-center justify-between gap-3 hover:border-[var(--ui-border-strong)] cursor-pointer"
       >
         <span className="inline-flex items-center gap-2.5 min-w-0 flex-1">
           <VendorIcon vendor={activeVendor} className="w-4 h-4 shrink-0" />
           {trimmedValue ? (
-            <span className="font-mono text-[13px] text-zinc-900 dark:text-zinc-100 truncate">{trimmedValue}</span>
+            <span className="font-mono text-[13px] text-[var(--ui-text)] truncate">{trimmedValue}</span>
           ) : (
-            <span className="text-[13px] text-zinc-400 dark:text-zinc-500 truncate">{placeholder}</span>
+            <span className="text-[13px] text-[var(--ui-text-muted)] truncate">{placeholder}</span>
           )}
         </span>
 
         <span className="inline-flex items-center gap-2 shrink-0">
           {activeBinding && (
-            <span className="hidden sm:inline text-xs text-zinc-500 dark:text-zinc-400 max-w-[180px] truncate">
+            <span className="hidden sm:inline text-xs text-[var(--ui-text-muted)] max-w-[180px] truncate">
               {activeBinding.groupName ? `${activeBinding.groupName} · ${activeBinding.name}` : activeBinding.name}
             </span>
           )}
-          <ChevronDown className={`w-4 h-4 text-zinc-400 dark:text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
+          <ChevronDown className={`w-4 h-4 text-[var(--ui-text-muted)] transition-transform ${open ? 'rotate-180' : ''}`} />
         </span>
       </button>
 
@@ -597,9 +597,9 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
       <button
         type="button"
         onClick={handleOpenPicker}
-        className="ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-medium whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+        className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer shrink-0"
       >
-        <Plus className="w-3.5 h-3.5 text-zinc-700 dark:text-zinc-300" />
+        <Plus className="w-3.5 h-3.5" />
         <span>绑定模型</span>
       </button>
 
@@ -612,21 +612,21 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
             onClick={(e) => {
               if (e.target === e.currentTarget) setOpen(false);
             }}
-            className="ui-modal-backdrop fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-5 bg-zinc-950/40 backdrop-blur-[1px]"
+            className="ui-modal-backdrop fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-5 bg-zinc-950/45"
           >
-            <div className="ui-pop w-[min(700px,calc(100vw-24px))] h-[min(540px,84vh)] flex flex-col rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden">
+            <div className="ui-pop w-[min(700px,calc(100vw-24px))] h-[min(540px,84vh)] flex flex-col rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] shadow-lg overflow-hidden">
               {/* Header */}
-              <div className="px-4 py-3 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] flex items-center justify-between gap-3 shrink-0">
+              <div className="px-4 py-3 border-b border-[var(--ui-border)] bg-[var(--ui-rail)] flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
+                  <h4 className="text-sm font-semibold text-[var(--ui-text)] whitespace-nowrap">
                     绑定模型
                   </h4>
-                  <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">·</span>
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                  <span className="text-[var(--ui-border-strong)]" aria-hidden="true">·</span>
+                  <span className="text-xs text-[var(--ui-text-secondary)] truncate">
                     {scopeTitle}
                   </span>
-                  <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">·</span>
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums whitespace-nowrap">
+                  <span className="text-[var(--ui-border-strong)]" aria-hidden="true">·</span>
+                  <span className="text-xs text-[var(--ui-text-muted)] tabular-nums whitespace-nowrap">
                     已选 {boundModels.length}
                   </span>
                 </div>
@@ -637,7 +637,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                       type="button"
                       onClick={onResetDefaultModels}
                       title="恢复预设默认模型列表"
-                      className="ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap transition-colors"
+                      className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs cursor-pointer whitespace-nowrap"
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>恢复默认</span>
@@ -647,7 +647,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                     type="button"
                     onClick={() => setOpen(false)}
                     aria-label="关闭绑定模型弹窗"
-                    className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                    className="p-1.5 rounded-lg text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-hover)] cursor-pointer transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -657,7 +657,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
               {/* Body: Left Vendor Navigation Rail + Right 2-Column Model Grid */}
               <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
                 {/* Vendor Filter Rail */}
-                <aside className="sm:w-40 shrink-0 border-b sm:border-b-0 sm:border-r border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-[#0D0D10] p-2 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto ui-scroll">
+                <aside className="sm:w-40 shrink-0 border-b sm:border-b-0 sm:border-r border-[var(--ui-border)] bg-[var(--ui-rail)] p-2 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto ui-scroll">
                   <button
                     type="button"
                     onClick={() => {
@@ -666,8 +666,8 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                     }}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       !search.trim() && activeVendorTab === 'all'
-                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs'
-                        : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60'
+                        ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]'
+                        : 'text-[var(--ui-text-secondary)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-text)]'
                     }`}
                   >
                     <span>全部</span>
@@ -682,15 +682,15 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                     }}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       !search.trim() && activeVendorTab === 'bound'
-                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs'
-                        : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60'
+                        ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]'
+                        : 'text-[var(--ui-text-secondary)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-text)]'
                     }`}
                   >
                     <span>已绑定</span>
                     <span className="font-mono text-[11px] tabular-nums opacity-75">{boundModels.length}</span>
                   </button>
 
-                  <div className="hidden sm:block my-1 border-t border-zinc-200/80 dark:border-zinc-800/80" />
+                  <div className="hidden sm:block my-1 border-t border-[var(--ui-border)]" />
 
                   {allGroups.map((g) => {
                     const boundInGroup = g.models.filter((m) => boundSet.has(m.toLowerCase())).length;
@@ -705,8 +705,8 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                         }}
                         className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                           active
-                            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs'
-                            : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60'
+                            ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]'
+                            : 'text-[var(--ui-text-secondary)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-text)]'
                         }`}
                       >
                         <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -722,24 +722,24 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                 </aside>
 
                 {/* Right Panel: Search + Model Checklist */}
-                <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white dark:bg-[#111113]">
-                  <div className="px-3.5 py-2.5 border-b border-zinc-200/70 dark:border-zinc-800/80 shrink-0">
+                <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--ui-surface)]">
+                  <div className="px-3.5 py-2.5 border-b border-[var(--ui-border)] shrink-0">
                     <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Search className="w-3.5 h-3.5 text-[var(--ui-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         ref={searchInputRef}
                         type="text"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
                         placeholder="搜索模型或厂商..."
-                        className="w-full h-8 pl-8 pr-7 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:bg-white dark:focus:bg-[#09090B] focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
+                        className="ui-input-base w-full h-8 pl-8 pr-7 rounded-lg text-xs font-mono placeholder:text-[var(--ui-text-muted)]"
                       />
                       {search && (
                         <button
                           type="button"
                           onClick={() => setSearch('')}
                           aria-label="清空搜索"
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -760,11 +760,11 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
 
                         return (
                           <div key={group.vendor} className="space-y-2">
-                            <div className="flex items-center justify-between gap-2 pb-1 border-b border-zinc-100 dark:border-zinc-800/80">
-                              <span className="inline-flex items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                            <div className="flex items-center justify-between gap-2 pb-1 border-b border-[var(--ui-border)]">
+                              <span className="inline-flex items-center gap-2 text-xs font-medium text-[var(--ui-text-secondary)]">
                                 <VendorIcon vendor={group.vendor} className="w-3.5 h-3.5" />
                                 <span>{group.label}</span>
-                                <span className="font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                                <span className="font-mono text-[11px] tabular-nums text-[var(--ui-text-muted)]">
                                   {boundInGroup > 0
                                     ? `${boundInGroup}/${fullVendorGroup.models.length}`
                                     : fullVendorGroup.models.length}
@@ -775,7 +775,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => onToggleVendorModels(fullVendorGroup.models)}
-                                  className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer transition-colors"
+                                  className="text-[11px] text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer transition-colors"
                                 >
                                   {allInThisKey ? '取消全选' : '全选该厂商'}
                                 </button>
@@ -799,8 +799,8 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                                     key={model}
                                     className={`group flex items-center justify-between gap-1 rounded-lg border pr-1 transition-colors ${
                                       isMine
-                                        ? 'border-zinc-900/80 dark:border-zinc-200/80 bg-zinc-900/5 dark:bg-zinc-100/10 text-zinc-950 dark:text-zinc-50'
-                                        : 'border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#0D0D10] text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40'
+                                        ? 'border-[var(--ui-accent-border)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]'
+                                        : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-text-secondary)] hover:border-[var(--ui-border-strong)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-text)]'
                                     }`}
                                   >
                                     <button
@@ -813,8 +813,8 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                                         <span
                                           className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 transition-colors ${
                                             isMine
-                                              ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
-                                              : 'border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950'
+                                              ? 'border-[var(--ui-accent)] bg-[var(--ui-accent)] text-white'
+                                              : 'border-[var(--ui-border-strong)] bg-[var(--ui-surface)]'
                                           }`}
                                           aria-hidden="true"
                                         >
@@ -840,7 +840,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                                         }}
                                         title={`从模型列表删除 ${model}`}
                                         aria-label={`删除模型 ${model}`}
-                                        className="p-1 rounded-md text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0 transition-opacity"
+                                        className="p-1 rounded-md text-[var(--ui-text-muted)] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0 transition-opacity"
                                       >
                                         <Trash2 className="w-3 h-3" />
                                       </button>
@@ -853,7 +853,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                         );
                       })
                     ) : (
-                      <div className="py-12 text-center text-xs text-zinc-400 dark:text-zinc-500">
+                      <div className="py-12 text-center text-xs text-[var(--ui-text-muted)]">
                         {activeVendorTab === 'bound' && !search.trim()
                           ? '当前 Key 暂未绑定模型，请在左侧切换厂商或下方添加。'
                           : '未找到匹配的模型'}
@@ -864,7 +864,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
               </div>
 
               {/* Footer: Add Custom Model + Done */}
-              <div className="px-4 py-2.5 border-t border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 shrink-0">
+              <div className="px-4 py-2.5 border-t border-[var(--ui-border)] bg-[var(--ui-rail)] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 shrink-0">
                 <div className="flex items-center gap-2 flex-1 min-w-[220px]">
                   <input
                     type="text"
@@ -878,13 +878,13 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                       }
                     }}
                     placeholder="输入自定义模型名（如 claude-sonnet-4-6）"
-                    className="flex-1 min-w-0 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
+                    className="ui-input-base flex-1 min-w-0 h-8 px-3 rounded-lg font-mono text-xs placeholder:text-[var(--ui-text-muted)]"
                   />
                   <button
                     type="button"
                     onClick={handleAddAndBind}
                     disabled={!canAddModel}
-                    className="ui-btn-tactile inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 disabled:opacity-40 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                    className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 h-8 px-3 rounded-lg disabled:opacity-40 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>添加并绑定</span>
@@ -894,7 +894,7 @@ export const KeyModelBindingPicker: React.FC<KeyModelBindingPickerProps> = ({
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
-                  className="ui-btn-tactile h-8 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 shadow-xs transition-colors"
+                  className="ui-btn-tactile ui-btn-primary h-8 px-4 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
                 >
                   完成
                 </button>

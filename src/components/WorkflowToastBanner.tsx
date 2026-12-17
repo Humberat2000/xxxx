@@ -29,31 +29,31 @@ const TONE_STYLES: Record<
 > = {
   info: {
     wrapper:
-      'border-zinc-200/95 dark:border-zinc-700/90 bg-white/95 dark:bg-[#141418]/95 text-zinc-800 dark:text-zinc-100',
-    icon: <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />,
+      'border-[var(--ui-border-strong)] bg-[var(--ui-surface)] text-[var(--ui-text)]',
+    icon: <Info className="w-4 h-4 text-[var(--ui-accent-text)] shrink-0 mt-0.5" />,
     primaryBtn:
-      'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950',
+      'bg-[var(--ui-accent)] hover:bg-[var(--ui-accent-hover)] text-white',
   },
   success: {
     wrapper:
-      'border-emerald-200/95 dark:border-emerald-800/80 bg-white/95 dark:bg-[#111714]/95 text-zinc-900 dark:text-zinc-100',
-    icon: <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />,
+      'border-emerald-300/90 dark:border-emerald-800/80 bg-[var(--ui-surface)] text-[var(--ui-text)]',
+    icon: <CheckCircle2 className="w-4 h-4 text-[var(--ui-success)] shrink-0 mt-0.5" />,
     primaryBtn:
-      'bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-zinc-950',
+      'bg-emerald-600 hover:bg-emerald-700 text-white',
   },
   warning: {
     wrapper:
-      'border-amber-300/90 dark:border-amber-700/80 bg-amber-50/95 dark:bg-[#19140E]/95 text-amber-950 dark:text-amber-100',
-    icon: <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />,
+      'border-amber-300/90 dark:border-amber-700/80 bg-amber-50 dark:bg-[#19140E] text-amber-950 dark:text-amber-100',
+    icon: <AlertTriangle className="w-4 h-4 text-[var(--ui-warning)] shrink-0 mt-0.5" />,
     primaryBtn:
-      'bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-zinc-950',
+      'bg-amber-600 hover:bg-amber-700 text-white',
   },
   error: {
     wrapper:
-      'border-rose-300/90 dark:border-rose-800/80 bg-rose-50/95 dark:bg-[#1A1012]/95 text-rose-950 dark:text-rose-100',
-    icon: <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />,
+      'border-rose-300/90 dark:border-rose-800/80 bg-rose-50 dark:bg-[#1A1012] text-rose-950 dark:text-rose-100',
+    icon: <AlertCircle className="w-4 h-4 text-[var(--ui-danger)] shrink-0 mt-0.5" />,
     primaryBtn:
-      'bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400 text-white dark:text-zinc-950',
+      'bg-rose-600 hover:bg-rose-700 text-white',
   },
 };
 
@@ -69,7 +69,7 @@ export const WorkflowToastBanner: React.FC<WorkflowToastBannerProps> = ({ toast,
       className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[65] w-[calc(100vw-2rem)] max-w-lg pointer-events-none"
     >
       <div
-        className={`ui-pop pointer-events-auto rounded-xl border backdrop-blur-md shadow-xl px-3.5 py-2.5 flex items-start gap-2.5 text-xs ${style.wrapper}`}
+        className={`ui-pop pointer-events-auto rounded-xl border shadow-lg px-3.5 py-2.5 flex items-start gap-2.5 text-xs ${style.wrapper}`}
       >
         {style.icon}
         <div className="min-w-0 flex-1 space-y-1.5">

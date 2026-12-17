@@ -789,25 +789,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div
       id="settings-modal"
-      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/55 backdrop-blur-xs"
+      className="ui-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/45"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="ui-pop w-full max-w-3xl h-[min(680px,88vh)] flex flex-col rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl overflow-hidden">
+      <div className="ui-pop w-full max-w-3xl h-[min(680px,88vh)] flex flex-col rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] shadow-lg overflow-hidden">
         {/* Clean Header + Underline Tab Bar */}
-        <div className="px-6 pt-4 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] shrink-0">
+        <div className="px-6 pt-4 border-b border-[var(--ui-border)] bg-[var(--ui-rail)] shrink-0">
           <div className="flex items-center justify-between gap-4 pb-3.5">
-            <h3 className="text-sm sm:text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 flex items-center gap-2.5">
-              <span className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center shrink-0">
-                <Settings className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
+            <h3 className="text-sm sm:text-base font-semibold tracking-tight text-[var(--ui-text)] flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] flex items-center justify-center shrink-0">
+                <Settings className="w-3.5 h-3.5 text-[var(--ui-text)]" />
               </span>
               <span>设置与模型</span>
             </h3>
             <button
               type="button"
               onClick={onClose}
-              className="ui-btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+              className="ui-btn-tactile p-1.5 rounded-lg text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-hover)] transition-colors cursor-pointer"
               aria-label="关闭"
             >
               <X className="w-4 h-4" />
@@ -831,13 +831,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={() => setActiveTab(tab.id)}
                   className={`relative pb-3 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
-                      ? 'text-zinc-950 dark:text-zinc-50'
-                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      ? 'text-[var(--ui-text)]'
+                      : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
                   }`}
                 >
                   {tab.label}
                   {active && (
-                    <span className="absolute left-0 right-0 bottom-0 h-0.5 bg-zinc-900 dark:bg-zinc-100 rounded-t-full" />
+                    <span className="absolute left-0 right-0 bottom-0 h-0.5 bg-[var(--ui-accent)] rounded-t-full" />
                   )}
                 </button>
               );
@@ -848,14 +848,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <form onSubmit={handleSave} className="flex-1 min-h-0 flex flex-col">
           <div className="ui-scroll flex-1 overflow-y-auto px-6 py-6">
             {loading ? (
-              <div className="py-16 text-center text-sm text-zinc-400 dark:text-zinc-500">正在加载设置...</div>
+              <div className="py-16 text-center text-sm text-[var(--ui-text-muted)]">正在加载设置...</div>
             ) : activeTab === 'general' ? (
               <div className="ui-enter space-y-6">
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <label
                       htmlFor="cfg-auth-token"
-                      className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200"
+                      className="text-[13px] font-medium text-[var(--ui-text)]"
                     >
                       X Cookie: auth_token
                     </label>
@@ -865,7 +865,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       disabled={syncingToken}
                       onClick={() => void syncTokenFromExtension(false)}
                       title="从当前 Chrome 中已登录的 X 页面立即同步最新 auth_token"
-                      className="ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
+                      className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium disabled:opacity-50 cursor-pointer"
                     >
                       <RefreshCw className={`w-3 h-3 ${syncingToken ? 'animate-spin' : ''}`} />
                       <span>{syncingToken ? '同步中' : '同步'}</span>
@@ -878,12 +878,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={authToken}
                       onChange={(e) => setAuthToken(e.target.value)}
                       placeholder="auth_token"
-                      className="w-full h-10 pr-10 pl-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
+                      className="ui-input-base w-full h-10 pr-10 pl-3.5 rounded-lg font-mono text-[13px] placeholder:text-[var(--ui-text-muted)]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowToken((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer"
                       title={showToken ? '隐藏' : '显示'}
                     >
                       {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -891,23 +891,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="border-t border-zinc-200/70 dark:border-zinc-800/80 pt-6 space-y-3">
+                <div className="border-t border-[var(--ui-border)] pt-6 space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <label
                       htmlFor="cfg-proxy"
-                      className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200"
+                      className="text-[13px] font-medium text-[var(--ui-text)]"
                     >
                       网络代理
                     </label>
 
-                    <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-100/90 dark:bg-[#09090B] border border-zinc-200/80 dark:border-zinc-800">
+                    <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)]">
                       <button
                         type="button"
                         onClick={() => setProxyMode('auto')}
                         className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                           proxyMode === 'auto'
-                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                            : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                            ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-xs'
+                            : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
                         }`}
                       >
                         系统代理
@@ -917,8 +917,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => setProxyMode('manual')}
                         className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                           proxyMode === 'manual'
-                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                            : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                            ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-xs'
+                            : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
                         }`}
                       >
                         手动
@@ -936,14 +936,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         setProxyMode('manual');
                       }}
                       placeholder="http://127.0.0.1:7890"
-                      className="flex-1 min-w-0 h-10 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
+                      className="ui-input-base flex-1 min-w-0 h-10 px-3.5 rounded-lg font-mono text-[13px] placeholder:text-[var(--ui-text-muted)]"
                     />
                     <button
                       type="button"
                       onClick={handleProbeProxy}
-                      className="ui-btn-tactile inline-flex items-center gap-1.5 h-10 px-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer shrink-0 transition-colors"
+                      className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1.5 h-10 px-4 rounded-lg text-xs font-medium cursor-pointer shrink-0"
                     >
-                      <RefreshCw className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                      <RefreshCw className="w-3.5 h-3.5 text-[var(--ui-text-muted)]" />
                       <span>探测代理</span>
                     </button>
                   </div>
@@ -955,10 +955,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-baseline gap-3 min-w-0">
-                      <span className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
+                      <span className="text-[13px] font-semibold text-[var(--ui-text)]">
                         API 地址分组
                       </span>
-                      <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+                      <span className="text-xs text-[var(--ui-text-muted)] tabular-nums">
                         {apiGroups.length} 组 · {totalKeysCount} Key · {allBoundModels.length} 模型
                       </span>
                     </div>
@@ -976,21 +976,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }
                         className={`ui-btn-tactile inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                           grokUseProxy
-                            ? 'border-zinc-900 dark:border-zinc-100 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-                            : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-900'
+                            ? 'border-[var(--ui-accent-border)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]'
+                            : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-text-secondary)] hover:border-[var(--ui-border-strong)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-text)]'
                         }`}
                       >
                         <Globe
                           className={`w-3.5 h-3.5 shrink-0 ${
-                            grokUseProxy ? 'text-white dark:text-zinc-950' : 'text-zinc-400 dark:text-zinc-500'
+                            grokUseProxy ? 'text-[var(--ui-accent-text)]' : 'text-[var(--ui-text-muted)]'
                           }`}
                         />
                         <span>API 请求走代理</span>
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
                             grokUseProxy
-                              ? 'bg-emerald-400 dark:bg-emerald-600'
-                              : 'bg-zinc-300 dark:bg-zinc-700'
+                              ? 'bg-[var(--ui-accent)]'
+                              : 'bg-[var(--ui-border-strong)]'
                           }`}
                           aria-hidden="true"
                         />
@@ -999,7 +999,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={handleAddApiGroup}
-                        className="ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium cursor-pointer shrink-0 shadow-xs transition-colors"
+                        className="ui-btn-tactile ui-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer shrink-0"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>添加 API 组</span>
@@ -1016,7 +1016,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       return (
                         <div
                           key={group.id}
-                          className="rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] overflow-hidden"
+                          className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] overflow-hidden"
                         >
                           {/* Group Header Row */}
                           <div
@@ -1029,13 +1029,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 toggleGroupExpanded(group.id);
                               }
                             }}
-                            className="px-4 py-3 flex items-center justify-between gap-3 bg-zinc-50/75 dark:bg-[#0D0D10] hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50 transition-colors cursor-pointer select-none"
+                            className="px-4 py-3 flex items-center justify-between gap-3 bg-[var(--ui-rail)] hover:bg-[var(--ui-surface-hover)] transition-colors cursor-pointer select-none"
                           >
                             <div className="flex items-center gap-2 min-w-0 flex-1">
                               {isGroupExpanded ? (
-                                <ChevronDown className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0" />
+                                <ChevronDown className="w-4 h-4 text-[var(--ui-text-muted)] shrink-0" />
                               ) : (
-                                <ChevronRight className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0" />
+                                <ChevronRight className="w-4 h-4 text-[var(--ui-text-muted)] shrink-0" />
                               )}
                               <input
                                 type="text"
@@ -1047,12 +1047,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 }
                                 placeholder={`API 组 ${gIdx + 1}`}
                                 aria-label={`API 组 ${gIdx + 1} 名称`}
-                                className="w-28 sm:w-32 px-1.5 py-0.5 rounded border border-transparent hover:border-zinc-300 dark:hover:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400 bg-transparent font-semibold text-[13px] text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-text"
+                                className="w-28 sm:w-32 px-1.5 py-0.5 rounded border border-transparent hover:border-[var(--ui-border-strong)] focus:border-[var(--ui-accent)] bg-transparent font-semibold text-[13px] text-[var(--ui-text)] focus:outline-none cursor-text"
                               />
-                              <span className="hidden sm:inline font-mono text-xs text-zinc-400 dark:text-zinc-500 truncate max-w-[200px]">
+                              <span className="hidden sm:inline font-mono text-xs text-[var(--ui-text-muted)] truncate max-w-[200px]">
                                 {group.api_base.trim() || '未填 Base URL'}
                               </span>
-                              <span className="text-xs text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
+                              <span className="text-xs text-[var(--ui-text-muted)] tabular-nums shrink-0">
                                 · {group.keys.length} Key · {groupBoundCount} 模型
                               </span>
                             </div>
@@ -1064,9 +1064,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   e.stopPropagation();
                                   handleAddKeyToGroup(group.id);
                                 }}
-                                className="ui-btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-medium cursor-pointer transition-colors"
+                                className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer"
                               >
-                                <Plus className="w-3.5 h-3.5 text-zinc-700 dark:text-zinc-300" />
+                                <Plus className="w-3.5 h-3.5" />
                                 <span>添加 Key</span>
                               </button>
                               <button
@@ -1079,8 +1079,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 aria-label={`删除 ${group.name || `API 组 ${gIdx + 1}`}`}
                                 className={`p-1.5 rounded-md ${
                                   canDeleteGroup
-                                    ? 'text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
-                                    : 'text-zinc-300 dark:text-zinc-700 opacity-50 cursor-not-allowed'
+                                    ? 'text-[var(--ui-text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
+                                    : 'text-[var(--ui-border-strong)] opacity-50 cursor-not-allowed'
                                 }`}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1090,9 +1090,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                           {/* Group Body: Base URL + Flat Hairline-Divided Key List (NO nested Key boxes!) */}
                           {isGroupExpanded && (
-                            <div className="border-t border-zinc-200/70 dark:border-zinc-800/80">
-                              <div className="px-4 py-3.5 border-b border-zinc-200/70 dark:border-zinc-800/80">
-                                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                            <div className="border-t border-[var(--ui-border)]">
+                              <div className="px-4 py-3.5 border-b border-[var(--ui-border)]">
+                                <label className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5">
                                   Base URL
                                 </label>
                                 <input
@@ -1102,11 +1102,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     handleUpdateApiGroup(group.id, (prev) => ({ ...prev, api_base: e.target.value }))
                                   }
                                   placeholder="https://api.example.com/v1"
-                                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10"
+                                  className="ui-input-base w-full h-9 px-3 rounded-lg font-mono text-xs placeholder:text-[var(--ui-text-muted)]"
                                 />
                               </div>
 
-                              <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+                              <div className="divide-y divide-[var(--ui-border)]">
                                 {group.keys.map((slot, kIdx) => {
                                   const canDeleteKey = group.keys.length > 1;
 
@@ -1126,7 +1126,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                             }
                                             placeholder={`Key ${kIdx + 1}`}
                                             aria-label={`${group.name} Key ${kIdx + 1} 名称`}
-                                            className="w-20 sm:w-24 shrink-0 px-1.5 py-1 rounded border border-transparent hover:border-zinc-300 dark:hover:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400 bg-transparent font-medium text-[13px] text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-text"
+                                            className="w-20 sm:w-24 shrink-0 px-1.5 py-1 rounded border border-transparent hover:border-[var(--ui-border-strong)] focus:border-[var(--ui-accent)] bg-transparent font-medium text-[13px] text-[var(--ui-text)] focus:outline-none cursor-text"
                                           />
 
                                           <div className="relative flex-1 min-w-[160px]">
@@ -1149,9 +1149,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                     : 'API Key'
                                               }
                                               aria-label={`${slot.name || `Key ${kIdx + 1}`} API Key`}
-                                              className={`w-full h-8 pl-2.5 ${
+                                              className={`ui-input-base w-full h-8 pl-2.5 ${
                                                 slot.has_api_key && !slot.api_key_input.trim() ? 'pr-16' : 'pr-8'
-                                              } rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] font-mono text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10`}
+                                              } rounded-lg font-mono text-xs placeholder:text-[var(--ui-text-muted)]`}
                                             />
                                             <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
                                               {slot.has_api_key && !slot.api_key_input.trim() && (
@@ -1164,7 +1164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                         clear_api_key: false,
                                                       }))
                                                     }
-                                                    className="text-[11px] text-zinc-500 dark:text-zinc-400 hover:underline cursor-pointer"
+                                                    className="text-[11px] text-[var(--ui-text-muted)] hover:underline cursor-pointer"
                                                   >
                                                     撤销
                                                   </button>
@@ -1192,7 +1192,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                     show_key: !prev.show_key,
                                                   }))
                                                 }
-                                                className="text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
+                                                className="text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] cursor-pointer"
                                                 title={slot.show_key ? '隐藏' : '显示'}
                                               >
                                                 {slot.show_key ? (
@@ -1204,7 +1204,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                             </div>
                                           </div>
 
-                                          <span className="text-xs text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
+                                          <span className="text-xs text-[var(--ui-text-muted)] tabular-nums shrink-0">
                                             已绑 {slot.bound_models.length}
                                           </span>
                                         </div>
@@ -1232,8 +1232,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                             aria-label={`删除 ${slot.name || `Key ${kIdx + 1}`}`}
                                             className={`p-1.5 rounded-md ${
                                               canDeleteKey
-                                                ? 'text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
-                                                : 'text-zinc-300 dark:text-zinc-700 opacity-50 cursor-not-allowed'
+                                                ? 'text-[var(--ui-text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer'
+                                                : 'text-[var(--ui-border-strong)] opacity-50 cursor-not-allowed'
                                             }`}
                                           >
                                             <Trash2 className="w-3.5 h-3.5" />
@@ -1242,11 +1242,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       </div>
 
                                       {slot.bound_models.length > 0 && (
-                                        <div className="px-4 pb-3 pt-0.5 flex flex-wrap gap-1.5 bg-zinc-50/40 dark:bg-[#09090B]/60">
+                                        <div className="px-4 pb-3 pt-0.5 flex flex-wrap gap-1.5 bg-[var(--ui-rail)]">
                                           {slot.bound_models.map((m) => (
                                             <span
                                               key={m}
-                                              className="inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] font-mono text-xs text-zinc-700 dark:text-zinc-200"
+                                              className="inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface)] font-mono text-xs text-[var(--ui-text)]"
                                             >
                                               <VendorIcon vendor={detectModelVendor(m)} className="w-3.5 h-3.5 shrink-0" />
                                               <span>{m}</span>
@@ -1254,7 +1254,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                 type="button"
                                                 onClick={() => handleToggleModelBinding(slot.id, m)}
                                                 aria-label={`解绑 ${m}`}
-                                                className="p-0.5 rounded text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                                                className="p-0.5 rounded text-[var(--ui-text-muted)] hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
                                               >
                                                 <X className="w-3 h-3" />
                                               </button>
@@ -1281,12 +1281,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex items-center gap-2.5">
                     <label
                       htmlFor="cfg-grok-system-prompt"
-                      className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200"
+                      className="text-[13px] font-medium text-[var(--ui-text)]"
                     >
                       翻译系统提示词
                     </label>
                     {isPromptCustomized && (
-                      <span className="text-xs text-zinc-600 dark:text-zinc-400">· 已自定义</span>
+                      <span className="text-xs text-[var(--ui-accent-text)]">· 已自定义</span>
                     )}
                   </div>
 
@@ -1294,9 +1294,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setGrokSystemPrompt(defaultSystemPrompt)}
-                      className="ui-btn-tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer shrink-0 transition-colors"
+                      className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer shrink-0"
                     >
-                      <RotateCcw className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                      <RotateCcw className="w-3.5 h-3.5 text-[var(--ui-text-muted)]" />
                       <span>恢复默认</span>
                     </button>
                   )}
@@ -1307,19 +1307,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={grokSystemPrompt}
                   onChange={(e) => setGrokSystemPrompt(e.target.value)}
                   placeholder="输入翻译系统提示词"
-                  className="ui-scroll flex-1 min-h-[340px] w-full p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#09090B] font-mono text-xs leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-zinc-100/10 resize-none"
+                  className="ui-input-base ui-scroll flex-1 min-h-[340px] w-full p-3.5 rounded-xl font-mono text-xs leading-relaxed placeholder:text-[var(--ui-text-muted)] resize-none"
                 />
               </div>
             ) : (
               /* Backup & Migration Tab */
               <div className="ui-enter space-y-6">
-                <div className="rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] p-4 space-y-3">
+                <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-rail)] p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h4 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
+                      <h4 className="text-[13px] font-semibold text-[var(--ui-text)]">
                         导出备份
                       </h4>
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      <p className="text-xs text-[var(--ui-text-muted)] mt-0.5">
                         导出配置、词库与翻译记忆。
                       </p>
                     </div>
@@ -1328,31 +1328,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       disabled={exportingBackup}
                       onClick={handleExportBackup}
-                      className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0 shadow-xs transition-colors"
+                      className="ui-btn-tactile ui-btn-primary inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-medium cursor-pointer shrink-0"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>{exportingBackup ? '导出中' : '导出 JSON'}</span>
                     </button>
                   </div>
 
-                  <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs text-zinc-700 dark:text-zinc-300">
+                  <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs text-[var(--ui-text-secondary)]">
                     <input
                       type="checkbox"
                       checked={backupIncludeSecrets}
                       onChange={(e) => setBackupIncludeSecrets(e.target.checked)}
-                      className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100"
+                      className="ui-accent-checkbox rounded border-[var(--ui-border-strong)]"
                     />
                     <span>包含 auth_token 与 API Key</span>
                   </label>
                 </div>
 
-                <div className="rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] p-4 space-y-4">
+                <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h4 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
+                      <h4 className="text-[13px] font-semibold text-[var(--ui-text)]">
                         恢复备份
                       </h4>
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      <p className="text-xs text-[var(--ui-text-muted)] mt-0.5">
                         脱敏备份不会覆盖本地密钥。
                       </p>
                     </div>
@@ -1366,50 +1366,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => backupFileInputRef.current?.click()}
-                      className="ui-btn-tactile inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer shrink-0 transition-colors"
+                      className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-medium cursor-pointer shrink-0"
                     >
-                      <Upload className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300" />
+                      <Upload className="w-3.5 h-3.5 text-[var(--ui-text-muted)]" />
                       <span>选择备份文件 (.json)</span>
                     </button>
                   </div>
 
                   {importDraft && (
-                    <div className="ui-enter rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#09090B] p-3.5 space-y-3 text-xs">
+                    <div className="ui-enter rounded-lg border border-[var(--ui-border)] bg-[var(--ui-rail)] p-3.5 space-y-3 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono font-medium text-zinc-800 dark:text-zinc-200 truncate">
+                        <span className="font-mono font-medium text-[var(--ui-text)] truncate">
                           {importDraft.fileName}
                         </span>
-                        <span className="text-zinc-500 dark:text-zinc-400">
+                        <span className="text-[var(--ui-text-muted)]">
                           导出时间: {importDraft.exportedAt} ·{' '}
                           {importDraft.includeSecrets ? '含敏感凭据' : '已脱敏'}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
-                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#111113] border border-zinc-200/80 dark:border-zinc-800">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-[var(--ui-text-secondary)]">
+                        <div className="px-2.5 py-1.5 rounded bg-[var(--ui-surface)] border border-[var(--ui-border)]">
                           API 分组：{importDraft.groupsCount}
                         </div>
-                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#111113] border border-zinc-200/80 dark:border-zinc-800">
+                        <div className="px-2.5 py-1.5 rounded bg-[var(--ui-surface)] border border-[var(--ui-border)]">
                           模型列表：{importDraft.modelsCount}
                         </div>
-                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#111113] border border-zinc-200/80 dark:border-zinc-800">
+                        <div className="px-2.5 py-1.5 rounded bg-[var(--ui-surface)] border border-[var(--ui-border)]">
                           内置词库：{importDraft.builtinEntriesCount} 词 / {importDraft.builtinCategoriesCount} 类
                         </div>
-                        <div className="px-2.5 py-1.5 rounded bg-white dark:bg-[#111113] border border-zinc-200/80 dark:border-zinc-800">
+                        <div className="px-2.5 py-1.5 rounded bg-[var(--ui-surface)] border border-[var(--ui-border)]">
                           自定义记忆：{importDraft.customLexiconCount} 条
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                         <div className="flex flex-wrap items-center gap-4">
-                          <div className="inline-flex items-center p-0.5 rounded-md bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
+                          <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)]">
                             <button
                               type="button"
                               onClick={() => setImportMode('merge')}
                               className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition-colors ${
                                 importMode === 'merge'
-                                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                                  ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-xs'
+                                  : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
                               }`}
                             >
                               增量合并
@@ -1419,30 +1419,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               onClick={() => setImportMode('overwrite')}
                               className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition-colors ${
                                 importMode === 'overwrite'
-                                  ? 'bg-white dark:bg-zinc-800 text-rose-600 dark:text-rose-400 shadow-xs'
-                                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                                  ? 'bg-[var(--ui-surface)] text-rose-600 dark:text-rose-400 shadow-xs'
+                                  : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
                               }`}
                             >
                               完全覆盖词库
                             </button>
                           </div>
 
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-zinc-700 dark:text-zinc-300">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--ui-text-secondary)]">
                             <input
                               type="checkbox"
                               checked={importSettingsFlag}
                               onChange={(e) => setImportSettingsFlag(e.target.checked)}
-                              className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100"
+                              className="ui-accent-checkbox rounded border-[var(--ui-border-strong)]"
                             />
                             <span>恢复设置与密钥</span>
                           </label>
 
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-zinc-700 dark:text-zinc-300">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--ui-text-secondary)]">
                             <input
                               type="checkbox"
                               checked={importLexiconFlag}
                               onChange={(e) => setImportLexiconFlag(e.target.checked)}
-                              className="rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100"
+                              className="ui-accent-checkbox rounded border-[var(--ui-border-strong)]"
                             />
                             <span>恢复词库数据</span>
                           </label>
@@ -1453,7 +1453,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           type="button"
                           disabled={importingBackup || (!importSettingsFlag && !importLexiconFlag)}
                           onClick={handleConfirmImportBackup}
-                          className="ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50 shadow-xs transition-colors"
+                          className="ui-btn-tactile ui-btn-primary inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold cursor-pointer"
                         >
                           {importingBackup ? '导入中...' : '确认导入备份'}
                         </button>
@@ -1473,7 +1473,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
                   : feedback.kind === 'error'
                     ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
-                    : 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200'
+                    : 'bg-[var(--ui-rail)] border-[var(--ui-border)] text-[var(--ui-text-secondary)]'
               }`}
             >
               {feedback.kind === 'error' ? (
@@ -1485,13 +1485,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          <div className="px-6 py-4 border-t border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/75 dark:bg-[#0D0D10] flex items-center justify-between gap-3 shrink-0">
+          <div className="px-6 py-4 border-t border-[var(--ui-border)] bg-[var(--ui-rail)] flex items-center justify-between gap-3 shrink-0">
             <button
               id="btn-test-proxy"
               type="button"
               disabled={testing}
               onClick={handleTestProxy}
-              className="ui-btn-tactile h-9 px-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer disabled:opacity-50 transition-colors"
+              className="ui-btn-tactile ui-btn-secondary h-9 px-4 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
             >
               {testing ? '检测中...' : '测试连通性'}
             </button>
@@ -1500,7 +1500,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="ui-btn-tactile h-9 px-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer transition-colors"
+                className="ui-btn-tactile ui-btn-secondary h-9 px-4 rounded-lg text-xs font-medium cursor-pointer"
               >
                 {activeTab === 'backup' ? '关闭' : '取消'}
               </button>
@@ -1509,7 +1509,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   id="btn-save-settings"
                   type="submit"
                   disabled={saving}
-                  className="ui-btn-tactile h-9 px-5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50 shadow-xs transition-colors"
+                  className="ui-btn-tactile ui-btn-primary h-9 px-5 rounded-lg text-xs font-semibold cursor-pointer"
                 >
                   {saving ? '保存中...' : '保存'}
                 </button>

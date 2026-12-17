@@ -95,26 +95,26 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
         : '按作者';
 
   return (
-    <aside className="w-full lg:w-[220px] xl:w-[236px] 2xl:w-[252px] shrink-0 min-h-0 lg:h-full border-b lg:border-b-0 lg:border-r border-zinc-200/85 dark:border-zinc-800/90 bg-white dark:bg-[#111113] flex flex-col justify-between transition-colors">
+    <aside className="w-full lg:w-[224px] xl:w-[240px] 2xl:w-[252px] shrink-0 min-w-0 min-h-0 lg:h-full overflow-x-hidden border-b lg:border-b-0 lg:border-r border-[var(--ui-border)] bg-[var(--ui-rail)] flex flex-col justify-between transition-colors">
       {/* Upper Navigation: horizontal wrap bar on < lg, vertical scrollable rail on lg+ */}
-      <div className="p-2.5 sm:px-4 lg:p-3 xl:p-3.5 lg:flex-1 lg:min-h-0 lg:overflow-y-auto ui-scroll flex flex-wrap lg:flex-col items-center lg:items-stretch justify-between lg:justify-start gap-2 lg:gap-4">
+      <div className="p-2.5 sm:px-4 lg:p-3 xl:p-3.5 lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:overflow-x-hidden ui-scroll flex flex-wrap lg:flex-col items-center lg:items-stretch justify-between lg:justify-start gap-2 lg:gap-4 min-w-0">
         {!backendAvailable && (
           <div
             id="static-preview-notice"
-            className="w-full rounded-lg border border-amber-200/90 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-2.5 py-2 flex items-start gap-2 text-[11px] leading-snug text-amber-900 dark:text-amber-200"
+            className="w-full rounded-lg border border-amber-300/80 dark:border-amber-700/50 bg-amber-50/75 dark:bg-amber-950/30 px-2.5 py-2 flex items-start gap-2 text-[11px] leading-snug text-amber-900 dark:text-amber-200"
           >
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[var(--ui-warning)] mt-0.5" />
             <span>后端未连接，当前处于预览模式。</span>
           </div>
         )}
 
         {/* Platform Switch */}
-        <div className="flex items-center lg:block lg:space-y-1.5 shrink-0">
-          <div className="hidden lg:block px-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+        <div className="flex items-center lg:block lg:space-y-1.5 shrink-0 min-w-0">
+          <div className="hidden lg:block px-2 text-[11px] font-medium text-[var(--ui-text-muted)]">
             平台
           </div>
           <div
-            className="inline-grid lg:grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-100/90 dark:bg-[#09090B] border border-zinc-200/80 dark:border-zinc-800"
+            className="inline-grid lg:grid grid-cols-2 gap-1 p-1 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)]"
             role="tablist"
             aria-label="平台切换"
           >
@@ -124,10 +124,10 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
               role="tab"
               aria-selected={activePlatform === 'x'}
               onClick={() => onSwitchPlatform('x')}
-              className={`ui-btn-tactile h-7 lg:h-8 px-3 lg:px-2 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`ui-btn-tactile h-7 lg:h-7 px-3 lg:px-2 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 activePlatform === 'x'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-2xs border border-[var(--ui-border)]'
+                  : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] border border-transparent'
               }`}
             >
               X
@@ -138,10 +138,10 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
               role="tab"
               aria-selected={activePlatform === 'telegram'}
               onClick={() => onSwitchPlatform('telegram')}
-              className={`ui-btn-tactile h-7 lg:h-8 px-2.5 lg:px-2 rounded-md text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`ui-btn-tactile h-7 lg:h-7 px-2.5 lg:px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activePlatform === 'telegram'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-2xs border border-[var(--ui-border)]'
+                  : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] border border-transparent'
               }`}
             >
               <Send className="w-3 h-3" />
@@ -151,8 +151,8 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
         </div>
 
         {/* Workspace Navigation */}
-        <div className="flex items-center gap-1 lg:flex-col lg:items-stretch lg:space-y-1 shrink-0">
-          <div className="hidden lg:block px-1 pb-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+        <div className="flex items-center gap-1 lg:flex-col lg:items-stretch lg:space-y-0.5 shrink-0 min-w-0">
+          <div className="hidden lg:block px-2 pb-1 text-[11px] font-medium text-[var(--ui-text-muted)]">
             主流程
           </div>
 
@@ -160,17 +160,17 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
             id="nav-workspace-target"
             type="button"
             onClick={() => onSelectWorkspaceTab('target')}
-            className={`ui-btn-tactile px-2.5 py-1.5 lg:py-2 rounded-lg text-left flex items-center gap-2 lg:gap-2.5 cursor-pointer whitespace-nowrap lg:whitespace-normal shrink-0 ${
+            className={`ui-btn-tactile px-2.5 py-1.5 lg:py-2 rounded-lg text-left flex items-center gap-2 lg:gap-2.5 cursor-pointer whitespace-nowrap lg:whitespace-normal shrink-0 border transition-colors ${
               workspaceTab === 'target'
-                ? 'bg-zinc-900 text-white dark:bg-zinc-800/90 dark:text-zinc-50 font-medium shadow-xs'
-                : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50'
+                ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)] font-medium'
+                : 'border-transparent text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-subtle)]'
             }`}
           >
             <Target
               className={`w-3.5 h-3.5 lg:w-4 lg:h-4 shrink-0 ${
                 workspaceTab === 'target'
-                  ? 'text-blue-400 dark:text-blue-400'
-                  : 'text-zinc-400 dark:text-zinc-500'
+                  ? 'text-[var(--ui-accent)]'
+                  : 'text-[var(--ui-text-muted)]'
               }`}
             />
             <div className="min-w-0 flex-1">
@@ -184,17 +184,17 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
             id="nav-workspace-ai"
             type="button"
             onClick={() => onSelectWorkspaceTab('ai')}
-            className={`ui-btn-tactile px-2.5 py-1.5 lg:py-2 rounded-lg text-left flex items-center gap-2 lg:gap-2.5 cursor-pointer whitespace-nowrap lg:whitespace-normal shrink-0 ${
+            className={`ui-btn-tactile px-2.5 py-1.5 lg:py-2 rounded-lg text-left flex items-center gap-2 lg:gap-2.5 cursor-pointer whitespace-nowrap lg:whitespace-normal shrink-0 border transition-colors ${
               workspaceTab === 'ai'
-                ? 'bg-zinc-900 text-white dark:bg-zinc-800/90 dark:text-zinc-50 font-medium shadow-xs'
-                : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50'
+                ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent-border)] text-[var(--ui-accent-text)] font-medium'
+                : 'border-transparent text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-subtle)]'
             }`}
           >
             <Eye
               className={`w-3.5 h-3.5 lg:w-4 lg:h-4 shrink-0 ${
                 workspaceTab === 'ai'
-                  ? 'text-blue-400 dark:text-blue-400'
-                  : 'text-zinc-400 dark:text-zinc-500'
+                  ? 'text-[var(--ui-accent)]'
+                  : 'text-[var(--ui-text-muted)]'
               }`}
             />
             <div className="min-w-0 flex-1">
@@ -203,10 +203,10 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
                 <span
                   className={`text-[11px] shrink-0 font-medium ${
                     saveOpts.aiFilterEnabled
-                      ? 'text-emerald-400 dark:text-emerald-400'
+                      ? 'text-[var(--ui-success)]'
                       : workspaceTab === 'ai'
-                        ? 'text-zinc-300 dark:text-zinc-400'
-                        : 'text-zinc-400 dark:text-zinc-500'
+                        ? 'text-[var(--ui-accent-text)] opacity-80'
+                        : 'text-[var(--ui-text-muted)]'
                   }`}
                 >
                   {saveOpts.aiFilterEnabled ? '已开' : '未开'}
@@ -217,8 +217,8 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
         </div>
 
         {/* Storage & Ledger Shortcuts */}
-        <div className="flex flex-wrap items-center gap-1 lg:flex-col lg:items-stretch lg:pt-3 lg:border-t lg:border-zinc-100 dark:lg:border-zinc-800/80 lg:space-y-1 shrink-0">
-          <div className="hidden lg:block px-1 pb-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+        <div className="flex flex-wrap items-center gap-1 lg:flex-col lg:items-stretch lg:pt-3 lg:border-t lg:border-[var(--ui-border)] lg:space-y-0.5 shrink-0 min-w-0">
+          <div className="hidden lg:block px-2 pb-1 text-[11px] font-medium text-[var(--ui-text-muted)]">
             数据与存储
           </div>
 
@@ -226,10 +226,10 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
             id="btn-sidebar-downloads"
             type="button"
             onClick={onViewDownloads}
-            className="ui-btn-tactile px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-50 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50 flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="ui-btn-tactile px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-subtle)] flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <span className="inline-flex items-center gap-1.5 lg:gap-2 min-w-0">
-              <ImageIcon className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+              <ImageIcon className="w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0" />
               <span className="truncate">已下载</span>
             </span>
           </button>
@@ -238,13 +238,13 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
             id="btn-sidebar-ledger"
             type="button"
             onClick={onManageHistory}
-            className="ui-btn-tactile px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-50 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50 flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            className="ui-btn-tactile px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-subtle)] flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             <span className="inline-flex items-center gap-1.5 lg:gap-2 min-w-0">
-              <Database className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+              <Database className="w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0" />
               <span className="truncate">去重台账</span>
             </span>
-            <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
+            <span className="font-mono text-[11px] text-[var(--ui-text-muted)] tabular-nums shrink-0">
               {historyCount}
             </span>
           </button>
@@ -253,10 +253,10 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
             id="btn-open-save-drawer"
             type="button"
             onClick={onOpenSaveDrawer}
-            className="ui-btn-tactile px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-50 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50 flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            className="ui-btn-tactile px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-subtle)] flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             <span className="inline-flex items-center gap-1.5 lg:gap-2 min-w-0">
-              <FolderCog className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+              <FolderCog className="w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0" />
               <span className="truncate">存储与高级</span>
             </span>
           </button>
@@ -264,18 +264,18 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
       </div>
 
       {/* Sidebar Bottom: Compact Output Directory + Runtime Environment */}
-      <div className="px-3 py-2 sm:px-4 lg:p-3 xl:p-3.5 border-t border-zinc-100 dark:border-zinc-800/80 flex flex-wrap lg:flex-col items-center lg:items-stretch justify-between gap-x-3 gap-y-2 lg:gap-2.5 text-[11px] bg-zinc-50/70 dark:bg-[#0D0D10] shrink-0 min-w-0">
+      <div className="w-full min-w-0 px-3 py-2 sm:px-4 lg:p-3 xl:p-3.5 border-t border-[var(--ui-border)] flex flex-wrap lg:flex-col items-center lg:items-stretch justify-between gap-x-3 gap-y-2 lg:gap-2.5 text-[11px] bg-[var(--ui-surface-subtle)]/55 shrink-0 overflow-hidden">
         {/* Save Dir Row */}
-        <div className="flex items-center lg:block gap-2 lg:space-y-1 min-w-0 flex-1 lg:flex-none">
+        <div className="flex items-center lg:block gap-2 lg:space-y-1 min-w-0 flex-1 lg:w-full lg:flex-none overflow-hidden">
           <div className="flex items-center justify-between gap-1.5 min-w-0 w-full">
             <button
               type="button"
               onClick={onPickFolder}
               title={`选取目录：${saveOpts.outputDir || './downloads'}`}
-              className="inline-flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 min-w-0 flex-1 text-left cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 text-[var(--ui-text-secondary)] hover:text-[var(--ui-accent-text)] min-w-0 flex-1 overflow-hidden text-left cursor-pointer transition-colors"
             >
-              <Folder className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
-              <span className="font-mono truncate max-w-[160px] sm:max-w-[220px] lg:max-w-none">
+              <Folder className="w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0" />
+              <span className="font-mono truncate max-w-[160px] sm:max-w-[220px] lg:max-w-full">
                 {saveOpts.outputDir || './downloads'}
               </span>
             </button>
@@ -285,22 +285,22 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
               onClick={onOpenFolder}
               title="打开目录"
               aria-label="打开目录"
-              className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0 transition-colors"
+              className="p-1 rounded text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-hover)] cursor-pointer shrink-0 transition-colors"
             >
               <FolderOpen className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="hidden lg:block text-zinc-500 dark:text-zinc-400 truncate">
+          <div className="hidden lg:block text-[var(--ui-text-muted)] truncate">
             {folderLabel} · 去重{saveOpts.useArchive ? '开' : '关'}
           </div>
         </div>
 
         {/* Runtime Status Lines */}
         {activePlatform === 'x' ? (
-          <div className="order-3 lg:order-none w-full lg:w-auto min-w-0 flex flex-wrap lg:flex-col items-center lg:items-stretch gap-x-3.5 gap-y-1.5 pt-1.5 lg:pt-2 border-t border-zinc-200/60 dark:border-zinc-800/80 lg:space-y-1.5 text-zinc-500 dark:text-zinc-400">
+          <div className="order-3 lg:order-none w-full min-w-0 flex flex-wrap lg:flex-col items-center lg:items-stretch gap-x-3.5 gap-y-1.5 pt-1.5 lg:pt-2 border-t border-[var(--ui-border)] lg:space-y-1.5 text-[var(--ui-text-muted)] overflow-hidden">
             <div className="flex items-center justify-between gap-2 min-w-0 lg:w-full">
-              <span className="min-w-0 truncate whitespace-nowrap">
-                内核：<strong className="font-medium text-zinc-800 dark:text-zinc-200">{health.exe_found ? '已就绪' : '兼容模式'}</strong>
+              <span className="min-w-0 flex-1 truncate whitespace-nowrap">
+                内核：<strong className="font-medium text-[var(--ui-text)]">{health.exe_found ? '已就绪' : '兼容模式'}</strong>
               </span>
               <button
                 id="btn-update-core"
@@ -308,7 +308,7 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
                 disabled={isTaskRunning}
                 onClick={onUpdateCore}
                 title="更新 gallery-dl 下载内核"
-                className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-45 cursor-pointer shrink-0 whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-1 text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] disabled:opacity-45 cursor-pointer shrink-0 whitespace-nowrap transition-colors"
               >
                 <RefreshCw className="w-3 h-3 shrink-0" />
                 <span>更新</span>
@@ -318,11 +318,11 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="inline-flex items-center min-w-0 max-w-[150px] sm:max-w-[200px] lg:max-w-none lg:flex-1 text-left hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer transition-colors"
+                className="inline-flex items-center min-w-0 max-w-[150px] sm:max-w-[200px] lg:max-w-full lg:flex-1 overflow-hidden text-left hover:text-[var(--ui-text)] cursor-pointer transition-colors"
                 title={`配置代理与接口密钥（当前：${health.has_proxy ? health.proxy : '直连'}）`}
               >
                 <span className="shrink-0 whitespace-nowrap">代理：</span>
-                <span className="font-mono text-zinc-800 dark:text-zinc-200 truncate">
+                <span className="font-mono text-[var(--ui-text-secondary)] truncate min-w-0">
                   {health.has_proxy ? health.proxy : '直连'}
                 </span>
               </button>
@@ -332,28 +332,28 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
                 title={health.has_token ? '接口凭证已配置，点击查看或修改' : '尚未配置 X 接口凭证，点击前往配置'}
                 className={`shrink-0 whitespace-nowrap font-medium cursor-pointer hover:underline transition-colors ${
                   health.has_token
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-amber-600 dark:text-amber-400'
+                    ? 'text-[var(--ui-success)]'
+                    : 'text-[var(--ui-warning)]'
                 }`}
               >
                 {health.has_token ? '凭证已配' : '未配凭证'}
               </button>
             </div>
             <div className="flex items-center justify-between gap-2 min-w-0 lg:w-full">
-              <span className="min-w-0 truncate whitespace-nowrap" title={`扩展：${extStatusText}`}>
+              <span className="min-w-0 flex-1 truncate whitespace-nowrap" title={`扩展：${extStatusText}`}>
                 扩展：{extStatusText}
               </span>
             </div>
           </div>
         ) : (
-          <div className="order-3 lg:order-none w-full lg:w-auto min-w-0 flex flex-wrap lg:flex-col items-center lg:items-stretch gap-x-3.5 gap-y-1.5 pt-1.5 lg:pt-2 border-t border-zinc-200/60 dark:border-zinc-800/80 lg:space-y-1.5 text-zinc-500 dark:text-zinc-400">
+          <div className="order-3 lg:order-none w-full min-w-0 flex flex-wrap lg:flex-col items-center lg:items-stretch gap-x-3.5 gap-y-1.5 pt-1.5 lg:pt-2 border-t border-[var(--ui-border)] lg:space-y-1.5 text-[var(--ui-text-muted)] overflow-hidden">
             <div className="flex items-center justify-between gap-2 min-w-0 lg:w-full">
               <button
                 type="button"
                 onClick={onOpenTgLogin}
-                className="min-w-0 flex-1 text-left truncate whitespace-nowrap hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer transition-colors"
+                className="min-w-0 flex-1 text-left truncate whitespace-nowrap hover:text-[var(--ui-text)] cursor-pointer transition-colors"
               >
-                账号：<strong className="font-medium text-zinc-800 dark:text-zinc-200">
+                账号：<strong className="font-medium text-[var(--ui-text)]">
                   {tgStatus.isAuthorized ? tgStatus.user?.firstName || '已登录' : '未登录'}
                 </strong>
               </button>
@@ -363,7 +363,7 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
                   type="button"
                   disabled={!tgStatus.isAuthorized}
                   onClick={onRefreshTgDialogs}
-                  className="text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                  className="text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] disabled:opacity-40 whitespace-nowrap cursor-pointer"
                 >
                   刷新
                 </button>
@@ -373,7 +373,7 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
                     type="button"
                     onClick={onLogoutTg}
                     title="退出登录"
-                    className="text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                    className="text-[var(--ui-danger)] hover:underline cursor-pointer"
                   >
                     <LogOut className="w-3 h-3" />
                   </button>
@@ -381,12 +381,12 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
               </div>
             </div>
             <div className="flex items-center justify-between gap-2 min-w-0 lg:w-full tabular-nums">
-              <span className="min-w-0 truncate whitespace-nowrap">
+              <span className="min-w-0 flex-1 truncate whitespace-nowrap">
                 对话：{tgStatus.isAuthorized ? `${tgStatus.dialogsCount} 个 · ${tgFoldersCount} 组` : '未同步'}
               </span>
             </div>
             {tgStatus.lastError && (
-              <div className="w-full text-rose-600 dark:text-rose-400 truncate" title={tgStatus.lastError}>
+              <div className="w-full text-[var(--ui-danger)] truncate" title={tgStatus.lastError}>
                 {tgStatus.lastError}
               </div>
             )}
@@ -397,9 +397,9 @@ export const WorkbenchSidebar: React.FC<WorkbenchSidebarProps> = ({
           id="btn-open-settings"
           type="button"
           onClick={onOpenSettings}
-          className="ui-btn-tactile order-2 lg:order-none w-auto lg:w-full h-7 lg:h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          className="ui-btn-tactile ui-btn-secondary order-2 lg:order-none w-auto lg:w-full h-7 lg:h-8 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
         >
-          <Settings className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+          <Settings className="w-3.5 h-3.5 text-[var(--ui-text-muted)] shrink-0" />
           <span>设置与模型</span>
         </button>
       </div>

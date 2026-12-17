@@ -133,7 +133,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
     <div className="space-y-5">
       {/* Sampling & Penalty Sliders (2-Column Responsive Grid) */}
       {hasAnySlider && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-5 pb-4 border-b border-zinc-100 dark:border-zinc-800/80">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-5 pb-4 border-b border-[var(--ui-border)]">
           {/* temperature */}
           {profile.temperature.visible && (
             <div className="space-y-2">
@@ -448,7 +448,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   }
                 }}
                 placeholder="默认不限"
-                className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
+                className="ui-input-base w-full h-9 px-3 rounded-lg border text-xs font-mono"
               />
             </div>
           )}
@@ -491,7 +491,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
                   }
                 }}
                 placeholder="随机"
-                className="w-full h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#09090B] text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 transition-colors"
+                className="ui-input-base w-full h-9 px-3 rounded-lg border text-xs font-mono"
               />
             </div>
           )}
@@ -500,7 +500,7 @@ export const ModelParamsEditorFields: React.FC<ModelParamsEditorFieldsProps> = (
 
       {/* response_format */}
       {profile.responseFormat.visible && (
-        <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">
+        <div className="pt-4 border-t border-[var(--ui-border)] flex flex-wrap items-center justify-between gap-3">
           <label
             htmlFor={`${idPrefix}-response-format`}
             className="inline-flex items-baseline gap-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200"
@@ -585,14 +585,14 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
         title={scopeLabel ? `${scopeLabel}参数` : '模型参数'}
         className={`ui-btn-tactile inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium whitespace-nowrap cursor-pointer shrink-0 ${
           open || customizedCount > 0
-            ? 'border-zinc-900 dark:border-zinc-200 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 shadow-xs'
-            : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-700 hover:text-zinc-950 dark:hover:text-zinc-100'
+            ? 'border-[var(--ui-accent-border)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)]'
+            : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-text-secondary)] hover:border-[var(--ui-border-strong)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-text)]'
         }`}
       >
         <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
         <span>{buttonLabel}</span>
         {customizedCount > 0 && (
-          <span className="px-1.5 py-0.5 rounded bg-white/20 dark:bg-zinc-900/15 text-[10px] leading-none font-mono tabular-nums">
+          <span className="px-1.5 py-0.5 rounded bg-[var(--ui-accent)] text-white text-[10px] leading-none font-mono tabular-nums">
             {customizedCount}
           </span>
         )}
@@ -603,7 +603,7 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
           <div
             className={`${
               exiting ? 'ui-modal-backdrop-exit' : 'ui-modal-backdrop'
-            } fixed inset-0 z-50 bg-zinc-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6`}
+            } fixed inset-0 z-50 bg-zinc-950/45 flex items-center justify-center p-3 sm:p-6`}
             onClick={(e) => {
               if (e.target === e.currentTarget) setOpen(false);
             }}
@@ -615,25 +615,25 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
               aria-label="模型参数"
               className={`${
                 exiting ? 'ui-pop-exit' : 'ui-pop'
-              } w-full max-w-2xl max-h-[88vh] rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-[#111113] shadow-2xl flex flex-col overflow-hidden`}
+              } w-full max-w-2xl max-h-[88vh] rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] shadow-lg flex flex-col overflow-hidden`}
             >
               {/* Modal Header */}
-              <div className="px-6 py-4 border-b border-zinc-200/80 dark:border-zinc-800/80 flex items-center justify-between gap-3 shrink-0">
+              <div className="px-6 py-4 border-b border-[var(--ui-border)] bg-[var(--ui-rail)] flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center shrink-0">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
+                  <div className="w-7 h-7 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] flex items-center justify-center shrink-0">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--ui-text)]" />
                   </div>
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <h3 className="text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 shrink-0">
+                    <h3 className="text-sm font-semibold tracking-tight text-[var(--ui-text)] shrink-0">
                       {scopeLabel ? `${scopeLabel} · 参数` : '模型参数'}
                     </h3>
                     {model.trim() && (
-                      <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                      <span className="text-xs font-mono text-[var(--ui-text-muted)] truncate">
                         {model.trim()}
                       </span>
                     )}
                     {customizedCount > 0 && (
-                      <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 shrink-0 tabular-nums">
+                      <span className="text-[11px] font-mono text-[var(--ui-accent-text)] shrink-0 tabular-nums">
                         · {customizedCount} 项
                       </span>
                     )}
@@ -646,7 +646,7 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
                     type="button"
                     disabled={isAllDefault}
                     onClick={onReset}
-                    className="ui-btn-tactile inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                    className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border text-[11px] font-medium disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>恢复默认</span>
@@ -655,7 +655,7 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
                     type="button"
                     onClick={() => setOpen(false)}
                     aria-label="关闭"
-                    className="ui-btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                    className="ui-btn-tactile p-1.5 rounded-lg text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] hover:bg-[var(--ui-surface-hover)] cursor-pointer transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -674,11 +674,11 @@ export const ModelParamsPopoverButton: React.FC<ModelParamsPopoverButtonProps> =
               </div>
 
               {/* Modal Footer */}
-              <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-[#0D0D10] flex items-center justify-end shrink-0">
+              <div className="px-6 py-3.5 border-t border-[var(--ui-border)] bg-[var(--ui-rail)] flex items-center justify-end shrink-0">
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
-                  className="ui-btn-tactile h-9 px-4 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer shrink-0 shadow-xs"
+                  className="ui-btn-tactile ui-btn-primary h-9 px-4 rounded-lg text-xs font-medium cursor-pointer shrink-0"
                 >
                   完成
                 </button>
