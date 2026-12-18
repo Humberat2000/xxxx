@@ -244,13 +244,19 @@ def _is_proxy_tcp_reachable(proxy_url: str, timeout_sec: float = PROXY_PRECHECK_
         return True
     try:
         parsed = urlparse(proxy_url)
-        host = parsed.hostname
+        host = (parsed.hostname or "").strip().strip("[]")
         scheme = (parsed.scheme or "").lower()
         port = parsed.port or (1080 if scheme.startswith("socks") else (443 if scheme == "https" else 80))
     except Exception:
         return False
     if not host or not port:
         return False
+    if host.lower() == "localhost":
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=timeout_sec):
+                return True
+        except Exception:
+            pass
     try:
         with socket.create_connection((host, port), timeout=timeout_sec):
             return True
@@ -352,7 +358,13 @@ def _http_post_json_sync(
         curl_bin = shutil.which("curl.exe") or shutil.which("curl")
         if not curl_bin:
             raise RuntimeError("使用 SOCKS 代理需要系统可用 curl")
-        return _curl_post_json_sync(curl_bin, url, headers, body_bytes, proxy_url, timeout_sec, force_ipv4=False)
+        try:
+            return _curl_post_json_sync(curl_bin, url, headers, body_bytes, proxy_url, timeout_sec, force_ipv4=False)
+        except Exception as socks_exc:
+            if not _is_timeout_exception(socks_exc) and proxy_url.lower().startswith("socks5://"):
+                socks5h_url = "socks5h://" + proxy_url[len("socks5://"):]
+                return _curl_post_json_sync(curl_bin, url, headers, body_bytes, socks5h_url, timeout_sec, force_ipv4=False)
+            raise
 
     req_headers = {
         "Content-Type": "application/json",
@@ -884,10 +896,7 @@ def _translate_batch_with_grok_sync(
     )
     headers = {"Authorization": f"Bearer {api_key}"}
 
-    if use_proxy:
-        proxy_candidates = [proxy_url, ""] if proxy_url else [""]
-    else:
-        proxy_candidates = ["", proxy_url] if proxy_url else [""]
+    proxy_candidates = build_proxy_route_candidates(proxy_url, prefer_proxy=use_proxy, include_socks5h=True)
 
     timeout_occurred = False
     primary_err: Optional[Exception] = None

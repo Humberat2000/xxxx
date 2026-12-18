@@ -349,7 +349,12 @@ def probe_http_endpoint_sync(url: str, proxy_url: str = "", timeout_sec: float =
     started = time.time()
     ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     if proxy_url and proxy_url.lower().startswith("socks"):
-        return _curl_probe_http(url, proxy_url, timeout_sec, force_ipv4=False)
+        res = _curl_probe_http(url, proxy_url, timeout_sec, force_ipv4=False)
+        if (not res.get("reachable")) and int(res.get("status") or 0) == 0 and proxy_url.lower().startswith("socks5://"):
+            res_h = _curl_probe_http(url, "socks5h://" + proxy_url[len("socks5://"):], timeout_sec, force_ipv4=False)
+            if res_h.get("reachable") or int(res_h.get("status") or 0) > 0:
+                return res_h
+        return res
 
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": ua})
     try:
@@ -418,7 +423,14 @@ def _curl_get_with_headers_sync(
 
 def _http_get_with_headers_sync(url: str, headers: Dict[str, str], proxy_url: str = "", timeout_sec: float = 9.5) -> Tuple[int, str, str]:
     if proxy_url and proxy_url.lower().startswith("socks"):
-        return _curl_get_with_headers_sync(url, headers, proxy_url, timeout_sec, force_ipv4=False)
+        try:
+            code, hdrs, body = _curl_get_with_headers_sync(url, headers, proxy_url, timeout_sec, force_ipv4=False)
+            if code > 0 or not proxy_url.lower().startswith("socks5://"):
+                return code, hdrs, body
+        except Exception:
+            if not proxy_url.lower().startswith("socks5://"):
+                raise
+        return _curl_get_with_headers_sync(url, headers, "socks5h://" + proxy_url[len("socks5://"):], timeout_sec, force_ipv4=False)
 
     req = urllib.request.Request(url, method="GET", headers=headers)
     if proxy_url and proxy_url.lower().startswith(("http://", "https://")):

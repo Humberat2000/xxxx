@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { consoleApi, formatApiError } from '../../api/client';
-import type { AiFilterCounts, DownloadedFileItem } from '../../types/console';
+import type { AiFilterCounts, DownloadedFileItem, TgRecallSummary } from '../../types/console';
 import { extractTweetIdFromText, formatBytes, openExternalSafe } from '../../utils/xQuery';
 import { SelectField } from '../SelectField';
 
@@ -44,6 +44,24 @@ function getAllFolderAncestors(relPath: string): string[] {
     out.push(parts.slice(0, i).join('/'));
   }
   return out;
+}
+
+function formatTgRecallSuffix(recall?: TgRecallSummary, tgSentRemoved?: number): string {
+  const parts: string[] = [];
+  const deleted = Number(recall?.deleted || 0);
+  const attempted = Number(recall?.attempted || 0);
+  const failedChats = Number(recall?.failedChats || 0);
+  if (deleted > 0) {
+    parts.push(`并撤回 ${deleted} 条 TG 群消息`);
+  } else if (recall?.skippedOffline && (attempted > 0 || (tgSentRemoved || 0) > 0)) {
+    parts.push('TG 未登录已跳过群消息撤回');
+  } else if ((tgSentRemoved || 0) > 0 && failedChats === 0) {
+    parts.push('并清理 TG 发送去重记录');
+  }
+  if (failedChats > 0) {
+    parts.push(`${failedChats} 个 TG 对话撤回失败`);
+  }
+  return parts.length > 0 ? `（${parts.join('，')}）` : '';
 }
 
 export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir, onClose, onOpenUrl, onLedgerSynced }) => {
@@ -319,7 +337,8 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
     try {
       const res = await consoleApi.deleteDownloadFile(relPath, outputDir);
       setArmedDeletePath('');
-      setNotice('已删除选中文件，并同步更新去重与 AI 记录。');
+      const recallSuffix = formatTgRecallSuffix(res.tgRecall, res.tgSentRemoved);
+      setNotice(`已删除选中文件，并同步更新去重与 AI 记录${recallSuffix}。`);
       if (onLedgerSynced && (typeof res.historyTotal === 'number' || res.counts)) {
         onLedgerSynced({ historyTotal: res.historyTotal, counts: res.counts });
       }
@@ -345,10 +364,11 @@ export const DownloadsModal: React.FC<DownloadsModalProps> = ({ open, outputDir,
       if (onLedgerSynced && (typeof res.historyTotal === 'number' || res.counts)) {
         onLedgerSynced({ historyTotal: res.historyTotal, counts: res.counts });
       }
+      const recallSuffix = formatTgRecallSuffix(res.tgRecall, res.tgSentRemoved);
       if (res.failed && res.failed.length > 0) {
-        setError(`已删除 ${res.deletedCount} 个文件，另有 ${res.failed.length} 个删除失败。`);
+        setError(`已删除 ${res.deletedCount} 个文件${recallSuffix}，另有 ${res.failed.length} 个删除失败。`);
       } else {
-        setNotice(`已批量删除 ${res.deletedCount} 个文件，并同步更新去重与 AI 记录。`);
+        setNotice(`已批量删除 ${res.deletedCount} 个文件，并同步更新去重与 AI 记录${recallSuffix}。`);
       }
       await refreshList();
     } catch (err) {

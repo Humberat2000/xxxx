@@ -1243,6 +1243,7 @@ export interface AiFilterPromptPreset {
 export interface AiFilterSettings {
   ai_filter_enabled: boolean;
   ai_filter_batch_size: number;
+  ai_filter_prefetch_size: number;
   ai_filter_prompt: string;
   ai_filter_prompt_presets: AiFilterPromptPreset[];
   ai_filter_active_preset_id: string;
@@ -1433,11 +1434,13 @@ export const DEFAULT_AI_FILTER_PROMPT_PRESETS: AiFilterPromptPreset[] = [
 ];
 
 export const DEFAULT_AI_FILTER_BATCH_SIZE = 5;
+export const DEFAULT_AI_FILTER_PREFETCH_SIZE = 100;
 export const DEFAULT_AI_FILTER_MAX_IMAGES = 100;
 
 export const DEFAULT_AI_FILTER_SETTINGS: AiFilterSettings = {
   ai_filter_enabled: false,
   ai_filter_batch_size: DEFAULT_AI_FILTER_BATCH_SIZE,
+  ai_filter_prefetch_size: DEFAULT_AI_FILTER_PREFETCH_SIZE,
   ai_filter_prompt: DEFAULT_AI_FILTER_PROMPT,
   ai_filter_prompt_presets: DEFAULT_AI_FILTER_PROMPT_PRESETS.map((item) => ({
     ...item,
@@ -1501,6 +1504,12 @@ export function normalizeAiFilterBatchSize(raw: unknown): number {
   const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_AI_FILTER_BATCH_SIZE;
   return Math.min(100, Math.max(1, Math.round(n)));
+}
+
+export function normalizeAiFilterPrefetchSize(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_AI_FILTER_PREFETCH_SIZE;
+  return Math.min(500, Math.max(1, Math.round(n)));
 }
 
 export function normalizeAiFilterMaxImages(raw: unknown): number {
@@ -1731,6 +1740,10 @@ export function normalizeAiFilterSettings(
       'ai_filter_batch_size' in src
         ? normalizeAiFilterBatchSize(src.ai_filter_batch_size)
         : normalizeAiFilterBatchSize(fallback.ai_filter_batch_size),
+    ai_filter_prefetch_size:
+      'ai_filter_prefetch_size' in src
+        ? normalizeAiFilterPrefetchSize(src.ai_filter_prefetch_size)
+        : normalizeAiFilterPrefetchSize(fallback.ai_filter_prefetch_size),
     ai_filter_prompt: promptVal,
     ai_filter_prompt_presets: presets,
     ai_filter_active_preset_id: activePresetId,

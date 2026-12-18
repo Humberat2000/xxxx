@@ -25,6 +25,9 @@ import type {
   TaskStatusResponse,
   TgDialogFolder,
   TgDialogItem,
+  TgPushRescueSummary,
+  TgRecallSummary,
+  TgSessionExportBundle,
   TgStatus,
   TranslateLangCode,
   TranslationLangItem,
@@ -236,11 +239,13 @@ export const consoleApi = {
     verdict: 'all' | 'passed' | 'rejected' = 'all',
     q = '',
     presetId = '',
+    outputDir = '',
   ) => {
     const params = new URLSearchParams();
     params.set('verdict', verdict);
     if (q) params.set('q', q);
     if (presetId && presetId !== 'all') params.set('preset_id', presetId);
+    if (outputDir) params.set('output_dir', outputDir);
     return apiJson<{ ok: boolean; counts: AiFilterCounts; records: AiFilterRecord[] }>(
       `/api/ai-filter/records?${params.toString()}`,
     );
@@ -251,7 +256,13 @@ export const consoleApi = {
     presetId?: string;
     clearAll?: boolean;
   }) =>
-    apiJson<{ ok: boolean; removed: number; counts: AiFilterCounts }>('/api/ai-filter/records/delete', {
+    apiJson<{
+      ok: boolean;
+      removed: number;
+      tgSentRemoved?: number;
+      tgRecall?: TgRecallSummary;
+      counts: AiFilterCounts;
+    }>('/api/ai-filter/records/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -269,6 +280,8 @@ export const consoleApi = {
       deletedFile?: boolean;
       historyRemoved?: number;
       historyTotal: number;
+      tgSentRemoved?: number;
+      tgRecall?: TgRecallSummary;
       counts: AiFilterCounts;
     }>('/api/ai-filter/records/reject', {
       method: 'POST',
@@ -307,6 +320,7 @@ export const consoleApi = {
       savedCount?: number;
       downloaded?: number;
       details?: Array<{ key: string; ok: boolean; filename?: string; error?: string }>;
+      tgPush?: TgPushRescueSummary | null;
       counts: AiFilterCounts;
     }>('/api/ai-filter/rescue', {
       method: 'POST',
@@ -525,6 +539,31 @@ export const consoleApi = {
         body: JSON.stringify({ password }),
       },
     ),
+  tgLoginWithSession: (payload: {
+    session_string: string;
+    api_id?: number;
+    api_hash?: string;
+  }) =>
+    apiJson<{
+      ok: boolean;
+      stage?: string;
+      user?: TgStatus['user'];
+      dialogs?: TgDialogItem[];
+      folders?: TgDialogFolder[];
+    }>('/api/tg/auth/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  tgExportSession: () => apiJson<TgSessionExportBundle>('/api/tg/auth/export-session'),
+  tgRestoreSession: () =>
+    apiJson<
+      TgStatus & {
+        ok: boolean;
+        dialogs?: TgDialogItem[];
+        folders?: TgDialogFolder[];
+      }
+    >('/api/tg/auth/restore', { method: 'POST' }),
   tgLogout: () => apiJson<{ ok: boolean; status: TgStatus }>('/api/tg/auth/logout', { method: 'POST' }),
   getTgDialogs: (refresh = false) =>
     apiJson<{ ok: boolean; authorized: boolean; dialogs: TgDialogItem[]; folders: TgDialogFolder[] }>(
@@ -611,6 +650,8 @@ export const consoleApi = {
       message?: string;
       historyTotal?: number;
       aiMovedToRejected?: number;
+      tgSentRemoved?: number;
+      tgRecall?: TgRecallSummary;
       counts?: AiFilterCounts;
     }>('/api/downloads/delete', {
       method: 'POST',
@@ -625,6 +666,8 @@ export const consoleApi = {
       deletedCount: number;
       historyTotal?: number;
       aiMovedToRejected?: number;
+      tgSentRemoved?: number;
+      tgRecall?: TgRecallSummary;
       counts?: AiFilterCounts;
     }>('/api/downloads/batch-delete', {
       method: 'POST',
@@ -649,7 +692,13 @@ export const consoleApi = {
       `/api/history${q ? `?q=${encodeURIComponent(q)}` : ''}`,
     ),
   deleteHistory: (payload: { id?: number; lineIndex?: number; raw?: string; clearAll?: boolean }) =>
-    apiJson<{ ok: boolean; removed: number; total: number }>('/api/history/delete', {
+    apiJson<{
+      ok: boolean;
+      removed: number;
+      total: number;
+      tgSentRemoved?: number;
+      tgRecall?: TgRecallSummary;
+    }>('/api/history/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

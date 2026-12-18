@@ -179,6 +179,11 @@ class LocalTaskManager:
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
+        if "--proxy" not in cmd:
+            for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+                env.pop(k, None)
+            env["NO_PROXY"] = "*"
+            env["no_proxy"] = "*"
 
         popen_kwargs: Dict[str, Any] = {}
         if sys.platform == "win32":

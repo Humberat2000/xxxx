@@ -1,7 +1,20 @@
-import React, { useState } from 'react';
-import { CheckCircle2, LogOut, Send, ShieldAlert, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  LogOut,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Smartphone,
+  X,
+} from 'lucide-react';
 import { consoleApi, formatApiError } from '../../api/client';
-import type { TgDialogFolder, TgDialogItem, TgStatus } from '../../types/console';
+import type { TgDialogFolder, TgDialogItem, TgSessionExportBundle, TgStatus } from '../../types/console';
 
 interface TgAuthModalProps {
   open: boolean;
@@ -14,6 +27,12 @@ interface TgAuthModalProps {
   onLoggedOut: () => void;
 }
 
+function maskSessionString(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (clean.length <= 20) return '••••••••••••••••';
+  return `${clean.slice(0, 10)}••••••••••••${clean.slice(-8)}`;
+}
+
 export const TgAuthModal: React.FC<TgAuthModalProps> = ({
   open,
   tgStatus,
@@ -21,15 +40,36 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
   onAuthSuccess,
   onLoggedOut,
 }) => {
+  const [loginMode, setLoginMode] = useState<'phone' | 'session'>('phone');
   const [apiId, setApiId] = useState('');
   const [apiHash, setApiHash] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('+86');
+  const [sessionString, setSessionString] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [step, setStep] = useState<'credentials' | 'code' | 'password'>('credentials');
   const [localStepOverride, setLocalStepOverride] = useState<'credentials' | 'code' | 'password' | null>(null);
   const [loading, setLoading] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [exportingSession, setExportingSession] = useState(false);
+  const [exportedSession, setExportedSession] = useState<TgSessionExportBundle | null>(null);
+  const [showExportedSession, setShowExportedSession] = useState(false);
+  const [copiedSession, setCopiedSession] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open) {
+      setExportedSession(null);
+      setShowExportedSession(false);
+      setCopiedSession(false);
+      setError('');
+      return;
+    }
+    setError('');
+    if (tgStatus.apiIdSaved && !apiId.trim()) {
+      setApiId(String(tgStatus.apiIdSaved));
+    }
+  }, [open, tgStatus.apiIdSaved, apiId]);
 
   if (!open) return null;
 
@@ -40,6 +80,7 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
         ? 'code'
         : step;
   const activeStage = localStepOverride ?? backendStage;
+  const canReuseSavedApiMeta = Boolean(tgStatus.hasSavedSession || tgStatus.apiIdConfigured);
 
   const handleSendCode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +116,116 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
       setError(formatApiError(err, '发送验证码失败'));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSessionLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const sessionClean = sessionString.replace(/\s+/g, '');
+    const apiIdClean = apiId.trim();
+    const apiHashClean = apiHash.trim();
+
+    if (!sessionClean) {
+      setError('请输入有效的 Telegram StringSession 字符串');
+      return;
+    }
+    if (!/^[A-Za-z0-9+/_=-]{40,4096}$/.test(sessionClean)) {
+      setError('StringSession 格式无效，请确认已完整复制（40~4096 位 Base64 字符）');
+      return;
+    }
+
+    let apiIdNum: number | undefined;
+    if (apiIdClean) {
+      const parsed = Number(apiIdClean);
+      if (!/^\d+$/.test(apiIdClean) || !Number.isInteger(parsed) || parsed <= 0) {
+        setError('API ID 必须是正整数（可在 my.telegram.org 申请）');
+        return;
+      }
+      apiIdNum = parsed;
+    } else if (!canReuseSavedApiMeta) {
+      setError('首次使用 StringSession 登录请填写 API ID');
+      return;
+    }
+
+    if (apiHashClean) {
+      if (apiHashClean.length < 16) {
+        setError('请填写有效的 API Hash（至少 16 位字符）');
+        return;
+      }
+    } else if (!canReuseSavedApiMeta) {
+      setError('首次使用 StringSession 登录请填写 API Hash');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    try {
+      const res = await consoleApi.tgLoginWithSession({
+        session_string: sessionClean,
+        ...(apiIdNum ? { api_id: apiIdNum } : {}),
+        ...(apiHashClean ? { api_hash: apiHashClean } : {}),
+      });
+      setLocalStepOverride(null);
+      setSessionString('');
+      onAuthSuccess({ dialogs: res.dialogs, folders: res.folders });
+      onClose();
+    } catch (err) {
+      setError(formatApiError(err, 'StringSession 登录失败'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRestoreSession = async () => {
+    if (restoring || loading) return;
+    setRestoring(true);
+    setError('');
+    try {
+      const res = await consoleApi.tgRestoreSession();
+      setLocalStepOverride(null);
+      if (res.isAuthorized) {
+        onAuthSuccess({ dialogs: res.dialogs, folders: res.folders });
+        onClose();
+      } else {
+        setError(res.lastError || '本地会话已失效，请重新登录');
+      }
+    } catch (err) {
+      setError(formatApiError(err, '恢复本地会话失败'));
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleExportSession = async () => {
+    if (exportingSession) return;
+    setExportingSession(true);
+    setError('');
+    setCopiedSession(false);
+    try {
+      const bundle = await consoleApi.tgExportSession();
+      if (!bundle.session_string) {
+        setError('当前账号暂未生成可导出的 StringSession');
+        return;
+      }
+      setExportedSession(bundle);
+      setShowExportedSession(false);
+    } catch (err) {
+      setError(formatApiError(err, '导出 StringSession 失败'));
+    } finally {
+      setExportingSession(false);
+    }
+  };
+
+  const handleCopyExportedSession = async () => {
+    const val = exportedSession?.session_string || '';
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedSession(true);
+      window.setTimeout(() => setCopiedSession(false), 1800);
+    } catch {
+      setShowExportedSession(true);
+      setError('剪贴板写入受限，已展开明文字符串，请手动全选复制');
     }
   };
 
@@ -123,6 +274,8 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
       setStep('credentials');
       setCode('');
       setPassword('');
+      setSessionString('');
+      setExportedSession(null);
       onLoggedOut();
     } catch (err) {
       setError(formatApiError(err, '退出失败'));
@@ -172,7 +325,76 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
                   <p className="text-[var(--ui-text-secondary)] tabular-nums">
                     已加载 {tgStatus.dialogsCount} 个对话
                   </p>
+                  <p className="text-[11px] text-[var(--ui-text-muted)]">
+                    登录会话已持久化保存，重启后自动恢复，也可随配置备份导出迁移。
+                  </p>
                 </div>
+              </div>
+
+              <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-rail)] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-medium text-[var(--ui-text)]">
+                    <KeyRound className="w-3.5 h-3.5 text-[var(--ui-text-muted)]" />
+                    <span>StringSession 凭证</span>
+                  </div>
+                  <button
+                    id="btn-tg-export-session"
+                    type="button"
+                    disabled={exportingSession}
+                    onClick={() => void handleExportSession()}
+                    className="ui-btn-tactile ui-btn-secondary inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-medium cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${exportingSession ? 'animate-spin' : ''}`} />
+                    <span>{exportedSession?.session_string ? '重新读取' : '导出 / 复制 StringSession'}</span>
+                  </button>
+                </div>
+
+                {exportedSession?.session_string ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="input-tg-exported-session"
+                        type="text"
+                        readOnly
+                        value={
+                          showExportedSession
+                            ? exportedSession.session_string
+                            : maskSessionString(exportedSession.session_string)
+                        }
+                        onClick={(e) => {
+                          if (showExportedSession) e.currentTarget.select();
+                        }}
+                        className="ui-input-base flex-1 h-8 px-2.5 rounded-md font-mono text-[11px] text-[var(--ui-text)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowExportedSession((prev) => !prev)}
+                        title={showExportedSession ? '隐藏 StringSession' : '显示 StringSession 明文'}
+                        aria-label={showExportedSession ? '隐藏 StringSession' : '显示 StringSession 明文'}
+                        className="ui-btn-tactile ui-btn-secondary inline-flex items-center justify-center w-8 h-8 rounded-md cursor-pointer shrink-0"
+                      >
+                        {showExportedSession ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        id="btn-tg-copy-session"
+                        type="button"
+                        onClick={() => void handleCopyExportedSession()}
+                        className="ui-btn-tactile ui-btn-primary inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-[11px] font-medium cursor-pointer shrink-0"
+                      >
+                        {copiedSession ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedSession ? '已复制' : '复制'}</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[var(--ui-text-muted)] font-mono">
+                      API ID: {exportedSession.api_id || tgStatus.apiIdSaved || '—'}
+                      {exportedSession.phone_masked ? ` · ${exportedSession.phone_masked}` : ''}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[var(--ui-text-muted)] leading-relaxed">
+                    点击右上按钮可按需读取当前会话的 StringSession，用于免验证码迁移或快速登录（请妥善保管，切勿泄露）。
+                  </p>
+                )}
               </div>
 
               {error && (
@@ -280,69 +502,183 @@ export const TgAuthModal: React.FC<TgAuthModalProps> = ({
               </div>
             </form>
           ) : (
-            <form onSubmit={handleSendCode} className="space-y-3.5">
-              <div>
-                <label className="block font-medium text-[var(--ui-text-secondary)] mb-1.5">
-                  API ID
-                </label>
-                <input
-                  type="text"
-                  value={apiId}
-                  onChange={(e) => setApiId(e.target.value)}
-                  placeholder="API ID"
-                  className="ui-input-base w-full h-10 px-3 rounded-lg font-mono placeholder:text-[var(--ui-text-muted)]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[var(--ui-text-secondary)] mb-1.5">
-                  API Hash
-                </label>
-                <input
-                  type="text"
-                  value={apiHash}
-                  onChange={(e) => setApiHash(e.target.value)}
-                  placeholder="API Hash"
-                  className="ui-input-base w-full h-10 px-3 rounded-lg font-mono placeholder:text-[var(--ui-text-muted)]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[var(--ui-text-secondary)] mb-1.5">
-                  手机号
-                </label>
-                <input
-                  type="text"
-                  value={phoneNumber}
-                  onChange={(e) => setPhoneNumber(e.target.value)}
-                  placeholder="+8613800138000"
-                  className="ui-input-base w-full h-10 px-3 rounded-lg font-mono placeholder:text-[var(--ui-text-muted)]"
-                />
-              </div>
-              {error && (
-                <div className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3 py-2 flex items-start gap-2 text-rose-700 dark:text-rose-300">
-                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{error}</span>
+            <div className="space-y-3.5">
+              {tgStatus.hasSavedSession && (
+                <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-rail)] px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <KeyRound className="w-3.5 h-3.5 text-[var(--ui-accent-text)] shrink-0" />
+                    <span className="text-[var(--ui-text-secondary)] truncate">
+                      检测到本地已保存的 TG 会话
+                      {tgStatus.phoneMasked ? ` (${tgStatus.phoneMasked})` : ''}
+                    </span>
+                  </div>
+                  <button
+                    id="btn-tg-restore-session"
+                    type="button"
+                    disabled={restoring || loading}
+                    onClick={() => void handleRestoreSession()}
+                    className="ui-btn-tactile ui-btn-primary inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11px] font-medium cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${restoring ? 'animate-spin' : ''}`} />
+                    <span>{restoring ? '恢复中...' : '一键恢复登录'}</span>
+                  </button>
                 </div>
               )}
-              <div className="flex justify-end gap-2 pt-3 border-t border-[var(--ui-border)]">
+
+              <div
+                role="tablist"
+                aria-label="Telegram 登录方式"
+                className="grid grid-cols-2 p-0.5 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)]"
+              >
                 <button
+                  id="tab-tg-login-phone"
                   type="button"
-                  onClick={onClose}
-                  className="ui-btn-tactile ui-btn-secondary h-9 px-3.5 rounded-lg cursor-pointer"
+                  role="tab"
+                  aria-selected={loginMode === 'phone'}
+                  onClick={() => {
+                    setLoginMode('phone');
+                    setError('');
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                    loginMode === 'phone'
+                      ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-xs'
+                      : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
+                  }`}
                 >
-                  取消
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>手机号验证码登录</span>
                 </button>
                 <button
-                  type="submit"
-                  disabled={loading}
-                  className="ui-btn-tactile ui-btn-primary h-9 px-4 rounded-lg font-medium cursor-pointer"
+                  id="tab-tg-login-session"
+                  type="button"
+                  role="tab"
+                  aria-selected={loginMode === 'session'}
+                  onClick={() => {
+                    setLoginMode('session');
+                    setError('');
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                    loginMode === 'session'
+                      ? 'bg-[var(--ui-surface)] text-[var(--ui-text)] shadow-xs'
+                      : 'text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]'
+                  }`}
                 >
-                  {loading ? '发送中...' : '发送登录验证码'}
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>StringSession 登录</span>
                 </button>
               </div>
-            </form>
+
+              <form
+                onSubmit={loginMode === 'phone' ? handleSendCode : handleSessionLogin}
+                className="space-y-3.5"
+              >
+                <div>
+                  <label className="block font-medium text-[var(--ui-text-secondary)] mb-1.5">
+                    API ID
+                    {loginMode === 'session' && canReuseSavedApiMeta && (
+                      <span className="ml-1.5 font-normal text-[11px] text-[var(--ui-text-muted)]">
+                        (已保存可留空)
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    id="input-tg-api-id"
+                    type="text"
+                    value={apiId}
+                    onChange={(e) => setApiId(e.target.value)}
+                    placeholder="API ID"
+                    className="ui-input-base w-full h-10 px-3 rounded-lg font-mono placeholder:text-[var(--ui-text-muted)]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[var(--ui-text-secondary)] mb-1.5">
+                    API Hash
+                    {loginMode === 'session' && canReuseSavedApiMeta && (
+                      <span className="ml-1.5 font-normal text-[11px] text-[var(--ui-text-muted)]">
+                        (已保存可留空)
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    id="input-tg-api-hash"
+                    type="text"
+                    value={apiHash}
+                    onChange={(e) => setApiHash(e.target.value)}
+                    placeholder={
+                      loginMode === 'session' && canReuseSavedApiMeta
+                        ? '留空则复用已保存的 API Hash'
+                        : 'API Hash'
+                    }
+                    className="ui-input-base w-full h-10 px-3 rounded-lg font-mono placeholder:text-[var(--ui-text-muted)]"
+                  />
+                </div>
+
+                {loginMode === 'phone' ? (
+                  <div>
+                    <label className="block font-medium text-[var(--ui-text-secondary)] mb-1.5">
+                      手机号
+                    </label>
+                    <input
+                      id="input-tg-phone"
+                      type="text"
+                      value={phoneNumber}
+                      onChange={(e) => setPhoneNumber(e.target.value)}
+                      placeholder="+8613800138000"
+                      className="ui-input-base w-full h-10 px-3 rounded-lg font-mono placeholder:text-[var(--ui-text-muted)]"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-medium text-[var(--ui-text-secondary)] mb-1.5">
+                      StringSession
+                    </label>
+                    <textarea
+                      id="input-tg-session-string"
+                      value={sessionString}
+                      onChange={(e) => setSessionString(e.target.value)}
+                      rows={3}
+                      placeholder="粘贴 Telethon / GramJS StringSession 字符串，免收验证码直接登录"
+                      className="ui-input-base ui-scroll w-full p-2.5 rounded-lg font-mono text-[11px] leading-relaxed placeholder:text-[var(--ui-text-muted)] resize-y"
+                    />
+                  </div>
+                )}
+
+                {error && (
+                  <div className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3 py-2 flex items-start gap-2 text-rose-700 dark:text-rose-300">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-3 border-t border-[var(--ui-border)]">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="ui-btn-tactile ui-btn-secondary h-9 px-3.5 rounded-lg cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    id="btn-tg-submit-auth"
+                    type="submit"
+                    disabled={loading || restoring}
+                    className="ui-btn-tactile ui-btn-primary h-9 px-4 rounded-lg font-medium cursor-pointer"
+                  >
+                    {loginMode === 'phone'
+                      ? loading
+                        ? '发送中...'
+                        : '发送登录验证码'
+                      : loading
+                        ? '登录中...'
+                        : '使用 StringSession 登录'}
+                  </button>
+                </div>
+              </form>
+            </div>
           )}
         </div>
       </div>
     </div>
   );
 };
+

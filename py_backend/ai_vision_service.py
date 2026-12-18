@@ -265,6 +265,74 @@ def prepare_thumb_data_uri(raw_bytes: bytes, content_type: str = "", max_edge: i
     return f"data:{mime};base64,{encoded}", mime
 
 
+def _curl_fetch_binary_sync(
+    curl_bin: str,
+    url: str,
+    req_headers: Dict[str, str],
+    proxy_url: str,
+    timeout_sec: float,
+    max_bytes: int,
+    force_ipv4: bool = False,
+) -> Tuple[bytes, str]:
+    def _esc(val: str) -> str:
+        return str(val).replace("\\", "\\\\").replace('"', '\\"')
+
+    ua = req_headers.get("User-Agent") or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    max_sec = max(10, int(round(timeout_sec)))
+    cfg_lines = [
+        f'url = "{_esc(url)}"',
+        "location",
+        "connect-timeout = 10",
+        f"max-time = {max_sec}",
+        'write-out = "\\n__HTTP_CODE__:%{http_code}"',
+        "silent",
+        "show-error",
+        f'user-agent = "{ua}"',
+    ]
+    if proxy_url:
+        cfg_lines.append(f'proxy = "{_esc(proxy_url)}"')
+    else:
+        cfg_lines.append('noproxy = "*"')
+    for hk, hv in req_headers.items():
+        if hk.lower() != "user-agent":
+            cfg_lines.append(f'header = "{_esc(f"{hk}: {hv}")}"')
+
+    cmd = [curl_bin, "-K", "-"]
+    if force_ipv4:
+        cmd.insert(1, "-4")
+    proc = subprocess.run(
+        cmd,
+        input=("\n".join(cfg_lines) + "\n").encode("utf-8"),
+        capture_output=True,
+        timeout=timeout_sec + 5.0,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+    )
+    raw_out = proc.stdout or b""
+    err_s = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+    marker = b"\n__HTTP_CODE__:"
+    status_code = 0
+    body_bytes = raw_out
+    has_marker = marker in raw_out
+    if has_marker:
+        body_bytes, code_bytes = raw_out.rsplit(marker, 1)
+        try:
+            status_code = int(code_bytes.decode("ascii", errors="ignore").strip() or "0")
+        except ValueError:
+            status_code = 0
+
+    if proc.returncode != 0 and (not has_marker or status_code == 0):
+        raise RuntimeError(err_s or f"curl 拉取图片失败 (code {proc.returncode})")
+    if has_marker and status_code == 0:
+        raise RuntimeError(err_s or "代理未返回有效 HTTP 响应")
+    if status_code >= 400:
+        raise RuntimeError(f"HTTP {status_code}")
+    if len(body_bytes) > max_bytes:
+        raise ValueError("图片体积超出安全上限")
+    if not body_bytes:
+        raise RuntimeError("拉取到的图片为空")
+    return body_bytes, ""
+
+
 def fetch_binary_sync(
     url: str,
     proxy_url: str = "",
@@ -286,42 +354,17 @@ def fetch_binary_sync(
         curl_bin = shutil.which("curl.exe") or shutil.which("curl")
         if not curl_bin:
             raise RuntimeError("使用 SOCKS 代理拉取图片需要系统可用 curl")
-
-        def _esc(val: str) -> str:
-            return str(val).replace("\\", "\\\\").replace('"', '\\"')
-
-        max_sec = max(10, int(round(timeout_sec)))
-        cfg_lines = [
-            f'url = "{_esc(url)}"',
-            f'proxy = "{_esc(proxy_url)}"',
-            "location",
-            "fail-with-body",
-            "connect-timeout = 10",
-            f"max-time = {max_sec}",
-            "silent",
-            "show-error",
-            f'user-agent = "{ua}"',
-        ]
-        for hk, hv in req_headers.items():
-            if hk.lower() != "user-agent":
-                cfg_lines.append(f'header = "{_esc(f"{hk}: {hv}")}"')
-
-        proc = subprocess.run(
-            [curl_bin, "-K", "-"],
-            input=("\n".join(cfg_lines) + "\n").encode("utf-8"),
-            capture_output=True,
-            timeout=timeout_sec + 5.0,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
-        )
-        if proc.returncode != 0:
-            err_s = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
-            raise RuntimeError(err_s or f"curl 拉取图片失败 (code {proc.returncode})")
-        data = proc.stdout or b""
-        if len(data) > max_bytes:
-            raise ValueError("图片体积超出安全上限")
-        if not data:
-            raise RuntimeError("拉取到的图片为空")
-        return data, ""
+        try:
+            return _curl_fetch_binary_sync(curl_bin, url, req_headers, proxy_url, timeout_sec, max_bytes, force_ipv4=False)
+        except Exception as socks_exc:
+            if (
+                proxy_url.lower().startswith("socks5://")
+                and not str(socks_exc).startswith("HTTP ")
+                and not isinstance(socks_exc, ValueError)
+            ):
+                socks5h_url = "socks5h://" + proxy_url[len("socks5://"):]
+                return _curl_fetch_binary_sync(curl_bin, url, req_headers, socks5h_url, timeout_sec, max_bytes, force_ipv4=False)
+            raise
 
     req = urllib.request.Request(url, method="GET", headers=req_headers)
     if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
@@ -329,25 +372,43 @@ def fetch_binary_sync(
     else:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    with opener.open(req, timeout=timeout_sec) as resp:
-        status = int(getattr(resp, "status", 200) or 200)
-        if status >= 400:
-            raise RuntimeError(f"HTTP {status}")
-        ct = str(resp.headers.get("Content-Type") or "")
-        chunks: List[bytes] = []
-        total = 0
-        while True:
-            buf = resp.read(65536)
-            if not buf:
-                break
-            total += len(buf)
-            if total > max_bytes:
-                raise ValueError("图片体积超出安全上限")
-            chunks.append(buf)
-        data = b"".join(chunks)
-        if not data:
-            raise RuntimeError("拉取到的图片为空")
-        return data, ct
+    try:
+        with opener.open(req, timeout=timeout_sec) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            if status >= 400:
+                raise RuntimeError(f"HTTP {status}")
+            ct = str(resp.headers.get("Content-Type") or "")
+            chunks: List[bytes] = []
+            total = 0
+            while True:
+                buf = resp.read(65536)
+                if not buf:
+                    break
+                total += len(buf)
+                if total > max_bytes:
+                    raise ValueError("图片体积超出安全上限")
+                chunks.append(buf)
+            data = b"".join(chunks)
+            if not data:
+                raise RuntimeError("拉取到的图片为空")
+            return data, ct
+    except urllib.error.HTTPError as he:
+        raise RuntimeError(f"HTTP {he.code}") from he
+    except Exception as exc:
+        if isinstance(exc, ValueError):
+            raise
+        curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+        if curl_bin:
+            return _curl_fetch_binary_sync(
+                curl_bin,
+                url,
+                req_headers,
+                proxy_url,
+                timeout_sec,
+                max_bytes,
+                force_ipv4=not bool(proxy_url),
+            )
+        raise
 
 
 def _strip_think_and_fences(raw_text: str) -> str:
@@ -600,7 +661,7 @@ def analyze_image_with_ai_sync(
     except Exception:
         x_proxy = ""
     use_proxy = bool(cfg.get("use_proxy", False))
-    routes: List[str] = [x_proxy, ""] if (use_proxy and x_proxy) else (["", x_proxy] if x_proxy else [""])
+    routes: List[str] = config.build_proxy_route_candidates(x_proxy, prefer_proxy=use_proxy, include_socks5h=True)
 
     def _call_with_400_fallback(route_proxy: str) -> Tuple[int, str]:
         curr_payload = dict(payload)
@@ -672,43 +733,84 @@ def analyze_image_with_ai_sync(
     raise RuntimeError("AI 识图请求失败")
 
 
-def parse_gallery_dl_json_output(raw_stdout: str) -> List[Tuple[str, Dict[str, Any]]]:
-    decoder = json.JSONDecoder()
-    items: List[Tuple[str, Dict[str, Any]]] = []
-    seen_urls: set = set()
+class IncrementalGalleryDlStreamParser:
+    def __init__(self) -> None:
+        self._decoder = json.JSONDecoder()
+        self._buf = ""
+        self._entered_root = False
+        self._seen_urls: set = set()
 
-    def _walk(node: Any) -> None:
+    def _walk(self, node: Any, out: List[Tuple[str, Dict[str, Any]]]) -> None:
         if isinstance(node, list):
             if len(node) >= 3 and node[0] == 3 and isinstance(node[1], str) and isinstance(node[2], dict):
                 url = node[1].strip()
-                if url and url not in seen_urls:
-                    seen_urls.add(url)
-                    items.append((url, node[2]))
+                if url and url not in self._seen_urls:
+                    self._seen_urls.add(url)
+                    out.append((url, node[2]))
                 return
             for sub in node:
-                _walk(sub)
+                self._walk(sub, out)
 
-    text = raw_stdout or ""
-    idx = 0
-    n = len(text)
-    while idx < n:
-        while idx < n and text[idx].isspace():
-            idx += 1
-        if idx >= n:
-            break
-        if text[idx] not in "[{":
-            nl = text.find("\n", idx)
-            if nl == -1:
+    def feed(self, chunk: str, final: bool = False) -> List[Tuple[str, Dict[str, Any]]]:
+        if chunk:
+            self._buf += chunk
+        out: List[Tuple[str, Dict[str, Any]]] = []
+        buf = self._buf
+        n = len(buf)
+        idx = 0
+
+        while idx < n:
+            while idx < n and (buf[idx].isspace() or buf[idx] == ","):
+                idx += 1
+            if idx >= n:
                 break
-            idx = nl + 1
-            continue
-        try:
-            obj, end_idx = decoder.raw_decode(text, idx)
-            _walk(obj)
-            idx = end_idx
-        except Exception:
-            idx += 1
-    return items
+
+            ch = buf[idx]
+            if ch == "]":
+                self._entered_root = False
+                idx += 1
+                continue
+
+            if ch == "[" and not self._entered_root:
+                j = idx + 1
+                while j < n and buf[j].isspace():
+                    j += 1
+                if j >= n:
+                    if not final:
+                        break
+                    self._entered_root = True
+                elif buf[j] in "[]":
+                    self._entered_root = True
+                    idx += 1
+                    continue
+                else:
+                    self._entered_root = True
+
+            if buf[idx] not in "[{":
+                nl = buf.find("\n", idx)
+                if nl == -1:
+                    if final:
+                        idx = n
+                    break
+                idx = nl + 1
+                continue
+
+            try:
+                obj, end_idx = self._decoder.raw_decode(buf, idx)
+                self._walk(obj, out)
+                idx = end_idx
+            except json.JSONDecodeError:
+                if not final:
+                    break
+                idx += 1
+
+        self._buf = buf[idx:] if idx < n else ""
+        return out
+
+
+def parse_gallery_dl_json_output(raw_stdout: str) -> List[Tuple[str, Dict[str, Any]]]:
+    parser = IncrementalGalleryDlStreamParser()
+    return parser.feed(raw_stdout or "", final=True)
 
 
 def _format_meta_date(raw_date: Any, fmt: str = "") -> str:
@@ -1023,7 +1125,8 @@ def _build_gallery_dl_dump_args(
     if 0 < abort_after <= 100000:
         args.extend(["-A", str(abort_after)])
 
-    pool_cap = min(2000, max(int(max_images) * 8, int(max_images) + 120) + max(0, int(range_buffer)))
+    prefetch_size = int(ai_cfg.get("ai_filter_prefetch_size") or config.DEFAULT_AI_FILTER_PREFETCH_SIZE)
+    pool_cap = min(5000, max(int(max_images) * 15, prefetch_size * 4, int(max_images) + 160) + max(0, int(range_buffer)))
     args.extend(["--range", f"1-{max(1, pool_cap)}"])
 
     sleep_req = config.safe_simple_token(payload.get("sleep_request"), r"^[0-9]+(?:\.[0-9]+)?(?:-[0-9]+(?:\.[0-9]+)?)?$")
@@ -1035,63 +1138,6 @@ def _build_gallery_dl_dump_args(
     else:
         args.extend(urls)
     return args, {"extractor": {"twitter": twitter_cfg}}
-
-
-def _run_gallery_dl_dump_sync(
-    cmd: List[str],
-    stop_event: Optional[threading.Event],
-) -> Tuple[int, str, str]:
-    env = os.environ.copy()
-    env["PYTHONUTF8"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONUNBUFFERED"] = "1"
-
-    popen_kwargs: Dict[str, Any] = {}
-    if sys.platform == "win32":
-        popen_kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        )
-    else:
-        popen_kwargs["start_new_session"] = True
-
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(config.APP_DIR),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **popen_kwargs,
-    )
-    out_chunks: List[str] = []
-    err_chunks: List[str] = []
-
-    def _read_stream(stream, target: List[str]) -> None:
-        if not stream:
-            return
-        try:
-            target.append(stream.read())
-        except Exception:
-            pass
-
-    t_out = threading.Thread(target=_read_stream, args=(proc.stdout, out_chunks), daemon=True)
-    t_err = threading.Thread(target=_read_stream, args=(proc.stderr, err_chunks), daemon=True)
-    t_out.start()
-    t_err.start()
-
-    try:
-        while proc.poll() is None:
-            if stop_event and stop_event.is_set():
-                task_manager._kill_process_tree(proc)
-                break
-            threading.Event().wait(0.2)
-    finally:
-        t_out.join(timeout=2.0)
-        t_err.join(timeout=2.0)
-    return int(proc.returncode or 0), "".join(out_chunks), "".join(err_chunks)
 
 
 def _download_orig_image_bytes_sync(
@@ -1131,6 +1177,7 @@ def start_x_ai_filtered_task(
     base_root: Path = preset_ctx["base_root"]
 
     batch_size = int(ai_cfg["ai_filter_batch_size"])
+    prefetch_size = int(ai_cfg.get("ai_filter_prefetch_size") or config.DEFAULT_AI_FILTER_PREFETCH_SIZE)
     filter_prompt = str(ai_cfg["ai_filter_prompt"]).strip()
     if not filter_prompt:
         raise HTTPException(status_code=400, detail="请先填写 AI 识图筛选提示词")
@@ -1293,6 +1340,9 @@ def start_x_ai_filtered_task(
                 "preset_name": active_preset_name,
                 "preset_folder": preset_folder_name,
                 "batch_size": batch_size,
+                "prefetch_size": prefetch_size,
+                "max_images": max_images,
+                "fetch_done": False,
                 "batch_index": 0,
                 "total_batches": 0,
                 "total_candidates": 0,
@@ -1307,25 +1357,9 @@ def start_x_ai_filtered_task(
             }
             task_manager.set_ai_filter(state)
             task_manager.append_log(
-                f"[AI 筛选] {active_preset_name} · {active_model} ({effective_vision_effort}) · 并发 {batch_size} · 目标 {max_images}",
+                f"[AI 筛选] {active_preset_name} · {active_model} ({effective_vision_effort}) · 并发 {batch_size} · 预拉 {prefetch_size} · 目标 {max_images}",
                 "info",
             )
-
-            rc, raw_stdout, raw_stderr = await asyncio.to_thread(_run_gallery_dl_dump_sync, cmd, stop_ev)
-            if stop_ev and stop_ev.is_set():
-                return
-
-            if raw_stderr:
-                for err_line in raw_stderr.splitlines():
-                    clean_err = err_line.strip()
-                    if clean_err and ("[error]" in clean_err.lower() or "unauthorized" in clean_err.lower() or "could not authenticate" in clean_err.lower()):
-                        task_manager.append_log(clean_err, "error", "errors")
-                    elif clean_err and "[warning]" in clean_err.lower():
-                        task_manager.append_log(clean_err, "warn")
-
-            raw_items = parse_gallery_dl_json_output(raw_stdout)
-            if rc != 0 and not raw_items:
-                task_manager.append_log(f"未获取到可处理的新图条目 (退出码 {rc})", "warn")
 
             folder_mode = str(payload.get("folder_mode") or "flat")
             caption_mode = str(payload.get("caption_mode") or "txt")
@@ -1334,26 +1368,47 @@ def start_x_ai_filtered_task(
             size_preset = str(payload.get("size_preset") or "")
             fn_template = str(payload.get("filename_template") or "{tweet_id}_{num}.{extension}")
 
-            candidates: List[Dict[str, Any]] = []
-            videos_filtered = 0
-            dedup_skipped = 0
+            queue_cap = max(prefetch_size * 2, batch_size * 4, 150)
+            cand_queue: asyncio.Queue[Optional[Dict[str, Any]]] = asyncio.Queue(maxsize=queue_cap)
+            ready_ev = asyncio.Event()
+            target_reached_ev = asyncio.Event()
+            producer_done_ev = asyncio.Event()
+            loop = asyncio.get_running_loop()
+
             seen_cand_keys: set = set()
+            sim_preview_items: List[Dict[str, Any]] = []
+            sim_target_cap = min(max(prefetch_size, 40), max_images * 2)
+            active_proc_ref: Dict[str, Any] = {"proc": None}
 
-            for media_url, meta in raw_items:
+            async def _put_cand_with_backpressure(cand: Dict[str, Any]) -> bool:
+                while not (stop_ev and stop_ev.is_set()) and not target_reached_ev.is_set():
+                    try:
+                        await asyncio.wait_for(cand_queue.put(cand), timeout=0.25)
+                        state["queued_images"] += 1
+                        if state["queued_images"] >= prefetch_size and not ready_ev.is_set():
+                            ready_ev.set()
+                        task_manager.set_ai_filter(state)
+                        return True
+                    except asyncio.TimeoutError:
+                        continue
+                return False
+
+            def _handle_raw_media_item(media_url: str, meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 if is_video_or_gif_media(media_url, meta):
-                    videos_filtered += 1
-                    continue
+                    state["videos_filtered"] += 1
+                    state["total_candidates"] += 1
+                    return None
                 if not is_allowed_x_media_url(media_url):
-                    continue
-
+                    return None
                 tid = str(meta.get("tweet_id") or "").strip()
                 num = str(meta.get("num") if meta.get("num") not in (None, "") else "1").strip()
                 pair_key = f"{tid}_{num}" if tid else ""
                 if not pair_key:
                     pair_key = hashlib_key(media_url)
                 if pair_key in seen_cand_keys:
-                    continue
+                    return None
                 seen_cand_keys.add(pair_key)
+                state["total_candidates"] += 1
 
                 author_obj = meta.get("author") if isinstance(meta.get("author"), dict) else {}
                 author_name = str(author_obj.get("name") or meta.get("author_name") or "unknown").strip()
@@ -1362,7 +1417,6 @@ def start_x_ai_filtered_task(
                 stem_lower = strip_ext_lower(target_filename)
                 source_url = f"https://x.com/{author_name}/status/{tid}" if tid else ""
 
-                # Dedup checks strictly isolated to preset folder files / selected AI passed / selected AI rejected
                 is_dup = False
                 if not no_skip:
                     if skip_by_name and (
@@ -1377,63 +1431,175 @@ def start_x_ai_filtered_task(
                         is_dup = True
 
                 if is_dup:
-                    dedup_skipped += 1
-                    continue
+                    state["dedup_skipped"] += 1
+                    return None
 
                 thumb_url, orig_candidates = to_x_thumb_and_orig(media_url, meta, size_preset)
                 if not thumb_url or not orig_candidates:
-                    continue
+                    return None
 
-                candidates.append(
-                    {
-                        "pair_key": pair_key,
-                        "tweet_id": tid,
-                        "num": num,
-                        "author": author_name,
-                        "filename": target_filename,
-                        "media_url": media_url,
-                        "thumb_url": thumb_url,
-                        "orig_candidates": orig_candidates,
-                        "orig_url": orig_candidates[0],
-                        "source_url": source_url,
-                        "meta": meta,
-                    }
+                return {
+                    "pair_key": pair_key,
+                    "tweet_id": tid,
+                    "num": num,
+                    "author": author_name,
+                    "filename": target_filename,
+                    "media_url": media_url,
+                    "thumb_url": thumb_url,
+                    "orig_candidates": orig_candidates,
+                    "orig_url": orig_candidates[0],
+                    "source_url": source_url,
+                    "meta": meta,
+                }
+
+            def _enqueue_from_thread(cand: Dict[str, Any]) -> bool:
+                if is_sim:
+                    sim_preview_items.append(cand)
+                    state["queued_images"] = len(sim_preview_items)
+                    task_manager.set_ai_filter(state)
+                    if len(sim_preview_items) >= sim_target_cap:
+                        ready_ev.set()
+                        return False
+                    return True
+                fut = asyncio.run_coroutine_threadsafe(_put_cand_with_backpressure(cand), loop)
+                return bool(fut.result())
+
+            def _stream_gallery_dl_thread() -> Tuple[int, str]:
+                env = os.environ.copy()
+                env["PYTHONUTF8"] = "1"
+                env["PYTHONIOENCODING"] = "utf-8"
+                env["PYTHONUNBUFFERED"] = "1"
+                if "--proxy" not in cmd:
+                    for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+                        env.pop(k, None)
+                    env["NO_PROXY"] = "*"
+                    env["no_proxy"] = "*"
+
+                popen_kwargs: Dict[str, Any] = {}
+                if sys.platform == "win32":
+                    popen_kwargs["creationflags"] = (
+                        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    )
+                else:
+                    popen_kwargs["start_new_session"] = True
+
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(config.APP_DIR),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    **popen_kwargs,
                 )
-                cand_cap = min(1500, max(int(max_images) * 8, int(max_images) + 80))
-                if len(candidates) >= cand_cap:
+                active_proc_ref["proc"] = proc
+                err_lines: List[str] = []
+
+                def _read_err() -> None:
+                    if not proc.stderr:
+                        return
+                    try:
+                        for raw_line in proc.stderr:
+                            clean_err = raw_line.strip()
+                            if not clean_err:
+                                continue
+                            err_lines.append(clean_err)
+                            low_e = clean_err.lower()
+                            if "[error]" in low_e or "unauthorized" in low_e or "could not authenticate" in low_e:
+                                loop.call_soon_threadsafe(task_manager.append_log, clean_err, "error", "errors")
+                            elif "[warning]" in low_e:
+                                loop.call_soon_threadsafe(task_manager.append_log, clean_err, "warn")
+                    except Exception:
+                        pass
+
+                t_err = threading.Thread(target=_read_err, daemon=True)
+                t_err.start()
+
+                stream_parser = IncrementalGalleryDlStreamParser()
+                stop_producer = False
+                try:
+                    if proc.stdout:
+                        for line in proc.stdout:
+                            if (stop_ev and stop_ev.is_set()) or target_reached_ev.is_set():
+                                stop_producer = True
+                                break
+                            batch_items = stream_parser.feed(line, final=False)
+                            for m_url, m_meta in batch_items:
+                                if (stop_ev and stop_ev.is_set()) or target_reached_ev.is_set():
+                                    stop_producer = True
+                                    break
+                                cand = _handle_raw_media_item(m_url, m_meta)
+                                if cand is not None:
+                                    if not _enqueue_from_thread(cand):
+                                        stop_producer = True
+                                        break
+                            if stop_producer:
+                                break
+                    if not stop_producer and not (stop_ev and stop_ev.is_set()) and not target_reached_ev.is_set():
+                        for m_url, m_meta in stream_parser.feed("", final=True):
+                            cand = _handle_raw_media_item(m_url, m_meta)
+                            if cand is not None:
+                                if not _enqueue_from_thread(cand):
+                                    break
+                finally:
+                    if stop_producer or (stop_ev and stop_ev.is_set()) or target_reached_ev.is_set():
+                        task_manager._kill_process_tree(proc)
+                    else:
+                        try:
+                            proc.wait(timeout=5)
+                        except Exception:
+                            task_manager._kill_process_tree(proc)
+                    t_err.join(timeout=2.0)
+                    active_proc_ref["proc"] = None
+                    loop.call_soon_threadsafe(
+                        lambda: (
+                            state.__setitem__("fetch_done", True),
+                            task_manager.set_ai_filter(state),
+                            producer_done_ev.set(),
+                            ready_ev.set(),
+                        )
+                    )
+                return int(proc.returncode or 0), "\n".join(err_lines)
+
+            producer_task = asyncio.create_task(asyncio.to_thread(_stream_gallery_dl_thread))
+
+            # Wait until prefetch buffer fills OR producer finishes (whichever comes first)
+            while not ready_ev.is_set():
+                if stop_ev and stop_ev.is_set():
+                    target_reached_ev.set()
                     break
+                try:
+                    await asyncio.wait_for(ready_ev.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    task_manager.set_ai_filter(state)
 
-            state["total_candidates"] = len(raw_items)
-            state["videos_filtered"] = videos_filtered
-            state["dedup_skipped"] = dedup_skipped
-            state["queued_images"] = len(candidates)
-            total_batches = (len(candidates) + batch_size - 1) // batch_size if candidates else 0
-            state["total_batches"] = total_batches
-            task_manager.set_ai_filter(state)
-
-            extra_stats = []
-            if videos_filtered > 0:
-                extra_stats.append(f"过滤视频 {videos_filtered}")
-            if dedup_skipped > 0:
-                extra_stats.append(f"去重跳过 {dedup_skipped}")
-            suffix_note = f" · {' / '.join(extra_stats)}" if extra_stats else ""
-            task_manager.append_log(
-                f"[AI 筛选] 候选 {len(candidates)} 张 · {total_batches} 批{suffix_note}",
-                "info",
-            )
-
-            if not candidates:
-                state["phase"] = "done"
-                task_manager.set_ai_filter(state)
+            if stop_ev and stop_ev.is_set():
+                target_reached_ev.set()
+                proc_now = active_proc_ref.get("proc")
+                if proc_now:
+                    task_manager._kill_process_tree(proc_now)
+                await producer_task
                 return
 
             if is_sim:
+                await producer_task
                 state["phase"] = "done"
                 task_manager.set_ai_filter(state)
-                for c in candidates[:30]:
-                    task_manager.append_log(f"# [模拟送审] {c['filename']} -> {preset_folder_name}/ | {c['source_url'] or c['thumb_url']}", "simulate", "downloaded")
-                if len(candidates) > 30:
-                    task_manager.append_log(f"... 以及其余 {len(candidates) - 30} 张待送审缩略图（模拟模式未调用视觉 API）。", "info")
+                if not sim_preview_items:
+                    task_manager.append_log("未获取到可处理的新图候选", "warn")
+                    return
+                for c in sim_preview_items[:30]:
+                    task_manager.append_log(
+                        f"# [模拟送审] {c['filename']} -> {preset_folder_name}/ | {c['source_url'] or c['thumb_url']}",
+                        "simulate",
+                        "downloaded",
+                    )
+                if len(sim_preview_items) > 30:
+                    task_manager.append_log(f"... 以及其余 {len(sim_preview_items) - 30} 张待送审缩略图（模拟模式未调用视觉 API）。", "info")
                 if tg_push_opts.get("enabled"):
                     try:
                         from .tg_service import describe_ai_tg_target_preview
@@ -1449,6 +1615,19 @@ def start_x_ai_filtered_task(
                         )
                     except Exception:
                         pass
+                return
+
+            if producer_done_ev.is_set() and state["queued_images"] == 0:
+                rc_val, _ = await producer_task
+                if rc_val != 0:
+                    task_manager.append_log(f"未获取到可处理的新图条目 (退出码 {rc_val})", "warn")
+                else:
+                    task_manager.append_log(
+                        f"未发现可筛新图（过滤视频 {state['videos_filtered']} / 去重跳过 {state['dedup_skipped']}）",
+                        "info",
+                    )
+                state["phase"] = "done"
+                task_manager.set_ai_filter(state)
                 return
 
             x_proxy = str(config.user_settings.get("proxy") or "").strip()
@@ -1481,7 +1660,7 @@ def start_x_ai_filtered_task(
                         max_bytes=MAX_THUMB_BYTES,
                     )
                     data_uri, _ = prepare_thumb_data_uri(raw_bytes, ct, MAX_THUMB_EDGE)
-                    res = analyze_image_with_ai_sync(
+                    return analyze_image_with_ai_sync(
                         data_uri,
                         filter_prompt,
                         cand["meta"],
@@ -1489,7 +1668,6 @@ def start_x_ai_filtered_task(
                         vision_reasoning_override=vision_reasoning_override,
                         vision_params_override=vision_params_override,
                     )
-                    return res
 
                 try:
                     ai_res = await asyncio.to_thread(_worker)
@@ -1510,8 +1688,17 @@ def start_x_ai_filtered_task(
 
             state["phase"] = "filtering"
             task_manager.set_ai_filter(state)
+            if producer_done_ev.is_set():
+                task_manager.append_log(f"[AI 开筛] 共 {state['queued_images']} 张候选，启动 {batch_size} 路并发...", "info")
+            else:
+                task_manager.append_log(f"[AI 开筛] 已预拉 {state['queued_images']} 张，启动 {batch_size} 路并发（后台继续拉取中）...", "info")
+
             downloaded_count = 0
+            in_flight_clean = 0
+            quota_lock = asyncio.Lock()
+
             tg_push_enabled = bool(tg_push_opts.get("enabled"))
+            tg_album_batch = bool(tg_push_opts.get("album_batch", True))
             pending_tg_deliveries: List[Dict[str, Any]] = []
             tg_target_info: Optional[Dict[str, Any]] = None
             tg_sent_total = 0
@@ -1519,301 +1706,385 @@ def start_x_ai_filtered_task(
             tg_failed_total = 0
             tg_deleted_local = 0
             tg_push_aborted = False
+            tg_send_lock = asyncio.Lock()
 
-            async def _flush_tg_deliveries(force_all: bool = False) -> None:
+            async def _send_tg_items_locked(items_to_send: List[Dict[str, Any]], suppress_success_log: bool = False) -> Optional[Dict[str, Any]]:
                 nonlocal tg_target_info, tg_sent_total, tg_skipped_dup, tg_failed_total, tg_deleted_local, tg_push_aborted
-                if not tg_push_enabled or tg_push_aborted or not pending_tg_deliveries:
-                    return
-                flush_threshold = 10 if bool(tg_push_opts.get("album_batch", True)) else 1
-                if not force_all and len(pending_tg_deliveries) < flush_threshold:
-                    return
-                try:
-                    from .tg_service import tg_mgr, ensure_ai_tg_target_entity, deliver_ai_items_to_tg
+                if not tg_push_enabled or tg_push_aborted or not items_to_send:
+                    return None
+                async with tg_send_lock:
+                    if tg_push_aborted:
+                        return None
+                    try:
+                        from .tg_service import tg_mgr, ensure_ai_tg_target_entity, deliver_ai_items_to_tg
 
-                    if tg_mgr.stage != "authorized" or not tg_mgr.client:
-                        tg_push_aborted = True
-                        pending_tg_deliveries.clear()
-                        task_manager.append_log(
-                            "[TG 同步跳过] 尚未登录 Telegram，已保留本地图片（可在 AI 通过库补推）",
-                            "warn",
-                        )
-                        return
-                    client = tg_mgr.client
-                    if not client.is_connected():
-                        await client.connect()
-                    if tg_target_info is None:
-                        tg_target_info = await ensure_ai_tg_target_entity(
-                            client,
-                            preset_id=active_preset_id,
-                            preset_name=active_preset_name,
-                            opts=tg_push_opts,
-                            log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
-                        )
-                    to_send = list(pending_tg_deliveries)
-                    pending_tg_deliveries.clear()
-                    summary = await deliver_ai_items_to_tg(
-                        client,
-                        items=to_send,
-                        target_info=tg_target_info,
-                        opts=tg_push_opts,
-                        log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
-                        stop_ev=stop_ev,
-                    )
-                    tg_sent_total += int(summary.get("sent", 0))
-                    tg_skipped_dup += int(summary.get("skipped_dup", 0))
-                    tg_failed_total += int(summary.get("failed", 0))
-                    tg_deleted_local += int(summary.get("deleted_local", 0))
-                except Exception as push_exc:
-                    tg_push_aborted = True
-                    tg_failed_total += len(pending_tg_deliveries)
-                    pending_tg_deliveries.clear()
-                    task_manager.append_log(
-                        f"[TG 同步异常] 已停止本轮推送（本地已保留文件）: {push_exc}",
-                        "warn",
-                    )
-
-            for b_idx in range(total_batches):
-                if (stop_ev and stop_ev.is_set()) or downloaded_count >= max_images:
-                    break
-                start = b_idx * batch_size
-                batch = candidates[start : start + batch_size]
-                state["batch_index"] = b_idx + 1
-                task_manager.set_ai_filter(state)
-                task_manager.append_log(
-                    f"[AI 批次 {b_idx + 1}/{total_batches}] {len(batch)} 张（已保存 {downloaded_count}/{max_images}）",
-                    "info",
-                )
-
-                results = await asyncio.gather(*[_recognize_one(c) for c in batch])
-                if stop_ev and stop_ev.is_set():
-                    break
-
-                for item_res in results:
-                    if (stop_ev and stop_ev.is_set()) or downloaded_count >= max_images:
-                        break
-                    cand = item_res["cand"]
-                    st = item_res["status"]
-                    if st == "stopped":
-                        continue
-
-                    is_error = st == "error"
-                    should_download = False
-                    verdict_clean = False
-                    reason_text = ""
-                    model_used = str(item_res.get("model") or active_model)
-
-                    if not is_error:
-                        state["processed"] += 1
-                        matched = bool(item_res.get("match"))
-                        reason_text = str(item_res.get("reason") or "")
-                        if matched:
-                            should_download = True
-                            verdict_clean = True
-                        else:
-                            state["skipped"] += 1
-                            upsert_ai_filter_record(
-                                verdict="rejected",
-                                x_pair_key=cand["pair_key"],
-                                x_tweet_id=cand["tweet_id"],
-                                author=cand["author"],
-                                filename=cand["filename"],
-                                media_url=cand["media_url"],
-                                thumb_url=cand["thumb_url"],
-                                orig_url=cand["orig_url"],
-                                source_url=cand["source_url"],
-                                reason=reason_text,
-                                model=model_used,
+                        if tg_mgr.stage != "authorized" or not tg_mgr.client:
+                            tg_push_aborted = True
+                            task_manager.append_log(
+                                "[TG 同步跳过] 尚未登录 Telegram，已保留本地图片（可在 AI 通过库补推）",
+                                "warn",
+                            )
+                            return None
+                        client = await tg_mgr.ensure_connected()
+                        if tg_target_info is None:
+                            tg_target_info = await ensure_ai_tg_target_entity(
+                                client,
                                 preset_id=active_preset_id,
                                 preset_name=active_preset_name,
+                                opts=tg_push_opts,
+                                log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
                             )
-                            _push_recent(
-                                {
-                                    "preset_id": active_preset_id,
-                                    "preset_name": active_preset_name,
-                                    "x_pair_key": cand["pair_key"],
-                                    "x_tweet_id": cand["tweet_id"],
-                                    "author": cand["author"],
-                                    "filename": cand["filename"],
-                                    "media_url": cand["media_url"],
-                                    "verdict": "skip",
-                                    "reason": reason_text,
-                                    "source_url": cand["source_url"],
-                                    "thumb_url": cand["thumb_url"],
-                                    "orig_url": cand["orig_url"],
-                                }
-                            )
-                            task_manager.append_log(
-                                f"# [AI 跳过] {cand['filename']} | {reason_text} | {cand['source_url']}",
-                                "skip",
-                                "skipped",
-                            )
-                            task_manager.set_ai_filter(state)
+                        summary = await deliver_ai_items_to_tg(
+                            client,
+                            items=items_to_send,
+                            target_info=tg_target_info,
+                            opts=tg_push_opts,
+                            log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
+                            stop_ev=stop_ev,
+                            suppress_success_log=suppress_success_log,
+                        )
+                        tg_sent_total += int(summary.get("sent", 0))
+                        tg_skipped_dup += int(summary.get("skipped_dup", 0))
+                        tg_failed_total += int(summary.get("failed", 0))
+                        tg_deleted_local += int(summary.get("deleted_local", 0))
+                        return summary
+                    except Exception as push_exc:
+                        tg_push_aborted = True
+                        tg_failed_total += len(items_to_send)
+                        task_manager.append_log(
+                            f"[TG 同步异常] 已停止本轮推送（本地已保留文件）: {push_exc}",
+                            "warn",
+                        )
+                        return {"failed": len(items_to_send), "error": str(push_exc)}
+
+            async def _flush_tg_deliveries(force_all: bool = False) -> None:
+                if not tg_push_enabled or tg_push_aborted or not pending_tg_deliveries:
+                    return
+                flush_threshold = 10 if tg_album_batch else 1
+                if not force_all and len(pending_tg_deliveries) < flush_threshold:
+                    return
+                to_send = list(pending_tg_deliveries)
+                pending_tg_deliveries.clear()
+                await _send_tg_items_locked(to_send, suppress_success_log=False)
+
+            dl_queue: asyncio.Queue[Optional[Tuple[Dict[str, Any], bool, str, str]]] = asyncio.Queue(maxsize=max(16, batch_size * 3))
+
+            async def _dl_worker() -> None:
+                nonlocal downloaded_count, in_flight_clean
+                while True:
+                    job = await dl_queue.get()
+                    if job is None:
+                        dl_queue.task_done()
+                        break
+                    cand, verdict_clean, reason_text, model_used = job
+                    src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
+                    released_slot = False
+                    try:
+                        if (stop_ev and stop_ev.is_set()) or (verdict_clean and downloaded_count >= max_images):
+                            if verdict_clean:
+                                async with quota_lock:
+                                    in_flight_clean = max(0, in_flight_clean - 1)
+                                    released_slot = True
                             continue
-                    else:
-                        state["processed"] += 1
-                        state["errors"] += 1
-                        err_msg = str(item_res.get("error") or "未知错误")
-                        reason_text = f"识别异常: {err_msg[:36]}"
-                        if error_policy == "download":
-                            should_download = True
-                            src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
-                            task_manager.append_log(
-                                f"[AI 兜底保存] {cand['filename']} ({err_msg}){src_suffix}",
-                                "warn",
-                                "errors",
-                            )
+
+                        hd_bytes, real_ext, used_orig_url = await asyncio.to_thread(
+                            _download_orig_image_bytes_sync,
+                            cand["orig_candidates"],
+                            x_proxy,
+                        )
+                        final_name = render_x_filename(
+                            fn_template,
+                            cand["meta"],
+                            real_ext,
+                            cand["tweet_id"],
+                            cand["num"],
+                            win_names,
+                        )
+                        target_path = _resolve_target_file_path(
+                            preset_dir,
+                            folder_mode,
+                            cand["author"],
+                            final_name,
+                            include_twitter_subdir=False,
+                        )
+                        if target_path.exists() and not no_skip and skip_by_name:
+                            state["skipped"] += 1
+                            if verdict_clean:
+                                async with quota_lock:
+                                    in_flight_clean = max(0, in_flight_clean - 1)
+                                    released_slot = True
+                            task_manager.append_log(f"# [已存在跳过] {preset_folder_name}/{target_path.name}{src_suffix}", "skip", "skipped")
                         else:
-                            _push_recent(
+                            await asyncio.to_thread(_write_atomic_bytes, target_path, hd_bytes)
+                            invalidate_local_thumb_index_cache()
+                            await asyncio.to_thread(_apply_meta_mtime, target_path, cand["meta"], sync_mtime)
+                            if cand["tweet_id"] and cand["tweet_id"] not in written_sidecar_tids:
+                                await asyncio.to_thread(
+                                    _write_tweet_sidecar,
+                                    preset_dir,
+                                    folder_mode,
+                                    caption_mode,
+                                    cand["meta"],
+                                    cand["tweet_id"],
+                                    no_skip,
+                                    include_twitter_subdir=False,
+                                )
+                                written_sidecar_tids.add(cand["tweet_id"])
+
+                            append_history_entry(final_name, f"x:{cand['pair_key']}", cand["source_url"])
+
+                            rel = target_path.relative_to(base_root).as_posix()
+                            task_manager.add_artifact(
                                 {
-                                    "preset_id": active_preset_id,
-                                    "preset_name": active_preset_name,
-                                    "x_pair_key": cand["pair_key"],
-                                    "x_tweet_id": cand["tweet_id"],
-                                    "author": cand["author"],
-                                    "filename": cand["filename"],
-                                    "media_url": cand["media_url"],
-                                    "verdict": "error_skip",
-                                    "reason": reason_text,
-                                    "source_url": cand["source_url"],
-                                    "thumb_url": cand["thumb_url"],
-                                    "orig_url": cand["orig_url"],
+                                    "name": target_path.name,
+                                    "relPath": rel,
+                                    "kind": "image",
+                                    "size": len(hd_bytes),
                                 }
                             )
-                            src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
-                            task_manager.append_log(
-                                f"[错误] [AI 异常跳过] {cand['filename']} | {err_msg}{src_suffix}",
-                                "error",
-                                "errors",
-                            )
-                            task_manager.set_ai_filter(state)
-                            continue
 
-                    if should_download:
-                        if downloaded_count >= max_images:
-                            break
-                        try:
-                            hd_bytes, real_ext, used_orig_url = await asyncio.to_thread(
-                                _download_orig_image_bytes_sync,
-                                cand["orig_candidates"],
-                                x_proxy,
-                            )
-                            final_name = render_x_filename(
-                                fn_template,
-                                cand["meta"],
-                                real_ext,
-                                cand["tweet_id"],
-                                cand["num"],
-                                win_names,
-                            )
-                            target_path = _resolve_target_file_path(
-                                preset_dir,
-                                folder_mode,
-                                cand["author"],
-                                final_name,
-                                include_twitter_subdir=False,
-                            )
-                            if target_path.exists() and not no_skip and skip_by_name:
-                                state["skipped"] += 1
-                                src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
-                                task_manager.append_log(f"# [已存在跳过] {preset_folder_name}/{target_path.name}{src_suffix}", "skip", "skipped")
-                            else:
-                                await asyncio.to_thread(_write_atomic_bytes, target_path, hd_bytes)
-                                invalidate_local_thumb_index_cache()
-                                await asyncio.to_thread(_apply_meta_mtime, target_path, cand["meta"], sync_mtime)
-                                if cand["tweet_id"] and cand["tweet_id"] not in written_sidecar_tids:
-                                    await asyncio.to_thread(
-                                        _write_tweet_sidecar,
-                                        preset_dir,
-                                        folder_mode,
-                                        caption_mode,
-                                        cand["meta"],
-                                        cand["tweet_id"],
-                                        no_skip,
-                                        include_twitter_subdir=False,
-                                    )
-                                    written_sidecar_tids.add(cand["tweet_id"])
+                            if verdict_clean:
+                                async with quota_lock:
+                                    downloaded_count += 1
+                                    in_flight_clean = max(0, in_flight_clean - 1)
+                                    released_slot = True
+                                    state["matched"] = downloaded_count
+                                    if downloaded_count >= max_images:
+                                        target_reached_ev.set()
 
-                                # Record ALL genuinely downloaded files (including AI downloads) into 全局去重记录
-                                append_history_entry(final_name, f"x:{cand['pair_key']}", cand["source_url"])
-
-                                rel = target_path.relative_to(base_root).as_posix()
-                                task_manager.add_artifact(
+                                upsert_ai_filter_record(
+                                    verdict="passed",
+                                    x_pair_key=cand["pair_key"],
+                                    x_tweet_id=cand["tweet_id"],
+                                    author=cand["author"],
+                                    filename=final_name,
+                                    media_url=cand["media_url"],
+                                    thumb_url=cand["thumb_url"],
+                                    orig_url=used_orig_url,
+                                    source_url=cand["source_url"],
+                                    reason=reason_text,
+                                    model=model_used,
+                                    preset_id=active_preset_id,
+                                    preset_name=active_preset_name,
+                                    local_path=str(target_path),
+                                )
+                                _push_recent(
                                     {
-                                        "name": target_path.name,
-                                        "relPath": rel,
-                                        "kind": "image",
-                                        "size": len(hd_bytes),
+                                        "preset_id": active_preset_id,
+                                        "preset_name": active_preset_name,
+                                        "x_pair_key": cand["pair_key"],
+                                        "x_tweet_id": cand["tweet_id"],
+                                        "author": cand["author"],
+                                        "filename": final_name,
+                                        "media_url": cand["media_url"],
+                                        "verdict": "match",
+                                        "reason": reason_text,
+                                        "source_url": cand["source_url"],
+                                        "thumb_url": cand["thumb_url"],
+                                        "orig_url": used_orig_url,
                                     }
                                 )
 
-                                if verdict_clean:
-                                    downloaded_count += 1
-                                    state["matched"] = downloaded_count
-                                    upsert_ai_filter_record(
-                                        verdict="passed",
-                                        x_pair_key=cand["pair_key"],
-                                        x_tweet_id=cand["tweet_id"],
-                                        author=cand["author"],
-                                        filename=final_name,
-                                        media_url=cand["media_url"],
-                                        thumb_url=cand["thumb_url"],
-                                        orig_url=used_orig_url,
-                                        source_url=cand["source_url"],
-                                        reason=reason_text,
-                                        model=model_used,
-                                        preset_id=active_preset_id,
-                                        preset_name=active_preset_name,
-                                    )
-                                    _push_recent(
-                                        {
-                                            "preset_id": active_preset_id,
-                                            "preset_name": active_preset_name,
-                                            "x_pair_key": cand["pair_key"],
-                                            "x_tweet_id": cand["tweet_id"],
-                                            "author": cand["author"],
-                                            "filename": final_name,
-                                            "media_url": cand["media_url"],
-                                            "verdict": "match",
-                                            "reason": reason_text,
-                                            "source_url": cand["source_url"],
-                                            "thumb_url": cand["thumb_url"],
-                                            "orig_url": used_orig_url,
-                                        }
-                                    )
-                                    src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
-                                    task_manager.append_log(
-                                        f"[AI 命中] {rel} | {reason_text}{src_suffix}",
-                                        "success",
-                                        "downloaded",
-                                    )
-                                    if tg_push_enabled and not tg_push_aborted:
-                                        pending_tg_deliveries.append(
-                                            {
-                                                "media_key": f"x:{cand['pair_key']}",
-                                                "platform": "x",
-                                                "preset_id": active_preset_id,
-                                                "preset_name": active_preset_name,
-                                                "local_path": target_path,
-                                                "source_url": cand["source_url"],
-                                                "author": cand["author"],
-                                            }
-                                        )
-                                        await _flush_tg_deliveries(force_all=False)
-                                else:
-                                    src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
-                                    task_manager.append_log(
-                                        f"[AI 兜底保存] {rel}{src_suffix}",
-                                        "success",
-                                        "downloaded",
-                                    )
-                        except Exception as dl_exc:
-                            state["errors"] += 1
-                            task_manager.append_log(
-                                f"[错误] 原图失败 ({cand['filename']}): {dl_exc}",
-                                "error",
-                                "errors",
-                            )
+                                delivery_item = {
+                                    "media_key": f"x:{cand['pair_key']}",
+                                    "platform": "x",
+                                    "preset_id": active_preset_id,
+                                    "preset_name": active_preset_name,
+                                    "local_path": target_path,
+                                    "source_url": cand["source_url"],
+                                    "author": cand["author"],
+                                }
+                                tg_tag = ""
+                                if tg_push_enabled and not tg_push_aborted:
+                                    if not tg_album_batch:
+                                        summary = await _send_tg_items_locked([delivery_item], suppress_success_log=True)
+                                        if summary:
+                                            t_name = str(summary.get("target_title") or (tg_target_info or {}).get("title") or "")
+                                            if summary.get("forwarded", 0) > 0:
+                                                tg_tag = f" · TG已转发《{t_name}》" if t_name else " · TG已转发"
+                                            elif summary.get("uploaded", 0) > 0:
+                                                tg_tag = f" · TG已上传《{t_name}》" if t_name else " · TG已上传"
+                                            elif summary.get("sent", 0) > 0:
+                                                tg_tag = f" · TG已发《{t_name}》" if t_name else " · TG已发"
+                                            elif summary.get("skipped_dup", 0) > 0:
+                                                tg_tag = " · TG已发跳过"
+                                    else:
+                                        async with tg_send_lock:
+                                            pending_tg_deliveries.append(delivery_item)
+                                            if len(pending_tg_deliveries) >= 10:
+                                                to_send = list(pending_tg_deliveries)
+                                                pending_tg_deliveries.clear()
+                                                await _send_tg_items_locked(to_send, suppress_success_log=False)
+
+                                task_manager.append_log(
+                                    f"[AI 命中] {rel} | {reason_text}{tg_tag}{src_suffix}",
+                                    "success",
+                                    "downloaded",
+                                )
+                            else:
+                                task_manager.append_log(
+                                    f"[AI 兜底保存] {rel}{src_suffix}",
+                                    "success",
+                                    "downloaded",
+                                )
+                    except Exception as dl_exc:
+                        if verdict_clean and not released_slot:
+                            async with quota_lock:
+                                in_flight_clean = max(0, in_flight_clean - 1)
+                                released_slot = True
+                        state["errors"] += 1
+                        task_manager.append_log(
+                            f"[错误] 原图失败 ({cand['filename']}): {dl_exc}",
+                            "error",
+                            "errors",
+                        )
+                    finally:
                         task_manager.set_ai_filter(state)
+                        dl_queue.task_done()
+
+            async def _ai_worker() -> None:
+                nonlocal in_flight_clean
+                while not (stop_ev and stop_ev.is_set()) and not target_reached_ev.is_set():
+                    async with quota_lock:
+                        if downloaded_count >= max_images:
+                            target_reached_ev.set()
+                            break
+                    try:
+                        cand = await asyncio.wait_for(cand_queue.get(), timeout=0.25)
+                    except asyncio.TimeoutError:
+                        if producer_done_ev.is_set() and cand_queue.empty():
+                            break
+                        continue
+
+                    if cand is None:
+                        cand_queue.task_done()
+                        break
+
+                    try:
+                        if (stop_ev and stop_ev.is_set()) or target_reached_ev.is_set():
+                            break
+                        item_res = await _recognize_one(cand)
+                        st = item_res["status"]
+                        if st == "stopped" or (stop_ev and stop_ev.is_set()):
+                            break
+
+                        is_error = st == "error"
+                        model_used = str(item_res.get("model") or active_model)
+                        src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
+
+                        if not is_error:
+                            state["processed"] += 1
+                            matched = bool(item_res.get("match"))
+                            reason_text = str(item_res.get("reason") or "")
+                            if matched:
+                                can_enqueue = False
+                                while not (stop_ev and stop_ev.is_set()):
+                                    async with quota_lock:
+                                        if downloaded_count >= max_images:
+                                            target_reached_ev.set()
+                                            break
+                                        if downloaded_count + in_flight_clean < max_images:
+                                            in_flight_clean += 1
+                                            can_enqueue = True
+                                            break
+                                    await asyncio.sleep(0.1)
+                                if can_enqueue:
+                                    await dl_queue.put((cand, True, reason_text, model_used))
+                            else:
+                                state["skipped"] += 1
+                                upsert_ai_filter_record(
+                                    verdict="rejected",
+                                    x_pair_key=cand["pair_key"],
+                                    x_tweet_id=cand["tweet_id"],
+                                    author=cand["author"],
+                                    filename=cand["filename"],
+                                    media_url=cand["media_url"],
+                                    thumb_url=cand["thumb_url"],
+                                    orig_url=cand["orig_url"],
+                                    source_url=cand["source_url"],
+                                    reason=reason_text,
+                                    model=model_used,
+                                    preset_id=active_preset_id,
+                                    preset_name=active_preset_name,
+                                )
+                                _push_recent(
+                                    {
+                                        "preset_id": active_preset_id,
+                                        "preset_name": active_preset_name,
+                                        "x_pair_key": cand["pair_key"],
+                                        "x_tweet_id": cand["tweet_id"],
+                                        "author": cand["author"],
+                                        "filename": cand["filename"],
+                                        "media_url": cand["media_url"],
+                                        "verdict": "skip",
+                                        "reason": reason_text,
+                                        "source_url": cand["source_url"],
+                                        "thumb_url": cand["thumb_url"],
+                                        "orig_url": cand["orig_url"],
+                                    }
+                                )
+                                task_manager.append_log(
+                                    f"# [AI 跳过] {cand['filename']} | {reason_text}{src_suffix}",
+                                    "skip",
+                                    "skipped",
+                                )
+                        else:
+                            state["processed"] += 1
+                            state["errors"] += 1
+                            err_msg = str(item_res.get("error") or "未知错误")
+                            reason_text = f"识别异常: {err_msg[:36]}"
+                            if error_policy == "download":
+                                task_manager.append_log(
+                                    f"[AI 兜底保存] {cand['filename']} ({err_msg}){src_suffix}",
+                                    "warn",
+                                    "errors",
+                                )
+                                await dl_queue.put((cand, False, reason_text, model_used))
+                            else:
+                                _push_recent(
+                                    {
+                                        "preset_id": active_preset_id,
+                                        "preset_name": active_preset_name,
+                                        "x_pair_key": cand["pair_key"],
+                                        "x_tweet_id": cand["tweet_id"],
+                                        "author": cand["author"],
+                                        "filename": cand["filename"],
+                                        "media_url": cand["media_url"],
+                                        "verdict": "error_skip",
+                                        "reason": reason_text,
+                                        "source_url": cand["source_url"],
+                                        "thumb_url": cand["thumb_url"],
+                                        "orig_url": cand["orig_url"],
+                                    }
+                                )
+                                task_manager.append_log(
+                                    f"[错误] [AI 异常跳过] {cand['filename']} | {err_msg}{src_suffix}",
+                                    "error",
+                                    "errors",
+                                )
+                        task_manager.set_ai_filter(state)
+                    finally:
+                        cand_queue.task_done()
+
+            dl_worker_count = min(4, max(2, batch_size))
+            dl_tasks = [asyncio.create_task(_dl_worker()) for _ in range(dl_worker_count)]
+            ai_tasks = [asyncio.create_task(_ai_worker()) for _ in range(max(1, batch_size))]
+
+            await asyncio.gather(*ai_tasks)
+            if stop_ev and stop_ev.is_set():
+                target_reached_ev.set()
+            else:
+                # Signal producer if target reached so subprocess stops cleanly
+                if downloaded_count >= max_images:
+                    target_reached_ev.set()
+            proc_now = active_proc_ref.get("proc")
+            if proc_now and ((stop_ev and stop_ev.is_set()) or target_reached_ev.is_set()):
+                task_manager._kill_process_tree(proc_now)
+
+            for _ in range(dl_worker_count):
+                await dl_queue.put(None)
+            await asyncio.gather(*dl_tasks)
+            await producer_task
 
             if tg_push_enabled and pending_tg_deliveries and not (stop_ev and stop_ev.is_set()):
                 await _flush_tg_deliveries(force_all=True)
@@ -1877,6 +2148,7 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
 
     saved: List[Dict[str, Any]] = []
     failed: List[Dict[str, str]] = []
+    rescued_delivery_items: List[Dict[str, Any]] = []
 
     for item in raw_items[:100]:
         if not isinstance(item, dict):
@@ -1924,12 +2196,8 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
 
                 if tg_mgr.stage != "authorized" or not tg_mgr.client:
                     raise RuntimeError("请先登录 Telegram 后再补下载 TG 图片")
-                client = tg_mgr.client
-                if not client.is_connected():
-                    await client.connect()
-                ent = tg_mgr.entity_map.get(tg_cid_str) or await client.get_entity(
-                    int(tg_cid_str) if re.match(r"^-?\d+$", tg_cid_str) else tg_cid_str
-                )
+                client = await tg_mgr.ensure_connected()
+                ent = await tg_mgr.resolve_peer_entity(tg_cid_str, client=client)
                 msg = await client.get_messages(ent, ids=tg_mid_int)
                 if not msg:
                     raise RuntimeError(f"未找到 Telegram 消息 #{tg_mid_int}")
@@ -1979,6 +2247,7 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
                     model="manual_rescue",
                     preset_id=item_preset_id,
                     preset_name=item_preset_name,
+                    local_path=str(target_path),
                 )
                 rel = target_path.relative_to(base_root).as_posix()
                 saved.append({
@@ -1988,6 +2257,21 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
                     "relPath": rel,
                     "size": len(hd_bytes),
                 })
+                rescued_delivery_items.append(
+                    {
+                        "media_key": pair_key,
+                        "platform": "telegram",
+                        "preset_id": item_preset_id,
+                        "preset_name": item_preset_name,
+                        "local_path": target_path,
+                        "source_url": source_url,
+                        "author": author,
+                        "source_chat_id": tg_cid_str,
+                        "tg_msg_id": tg_mid_int,
+                        "tg_msg": msg,
+                        "allow_delete_local": True,
+                    }
+                )
             except Exception as exc:
                 failed.append({"x_pair_key": raw_pair_key or f"tg:{tg_cid_str}_{tg_mid_int}", "error": str(exc)})
             continue
@@ -2034,6 +2318,7 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
                 model="manual_rescue",
                 preset_id=item_preset_id,
                 preset_name=item_preset_name,
+                local_path=str(target_path),
             )
             rel = target_path.relative_to(base_root).as_posix()
             saved.append({
@@ -2043,8 +2328,90 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
                 "relPath": rel,
                 "size": len(hd_bytes),
             })
+            media_k = pair_key if pair_key.startswith("x:") else f"x:{pair_key}"
+            rescued_delivery_items.append(
+                {
+                    "media_key": media_k,
+                    "platform": "x",
+                    "preset_id": item_preset_id,
+                    "preset_name": item_preset_name,
+                    "local_path": target_path,
+                    "source_url": source_url,
+                    "author": author,
+                    "allow_delete_local": True,
+                }
+            )
         except Exception as exc:
             failed.append({"x_pair_key": raw_pair_key, "error": str(exc)})
+
+    tg_push_summary: Optional[Dict[str, Any]] = None
+    if bool(ai_cfg.get("ai_filter_tg_push_enabled")) and rescued_delivery_items:
+        from .tg_service import deliver_ai_items_to_tg, ensure_ai_tg_target_entity, tg_mgr
+
+        tg_push_summary = {
+            "enabled": True,
+            "skippedOffline": False,
+            "sentCount": 0,
+            "skippedDupCount": 0,
+            "failedCount": 0,
+            "deletedLocalCount": 0,
+            "targets": [],
+        }
+        if tg_mgr.stage != "authorized" or not tg_mgr.client:
+            try:
+                await tg_mgr.try_auto_restore_if_idle()
+            except Exception:
+                pass
+        if tg_mgr.stage != "authorized" or not tg_mgr.client:
+            tg_push_summary["skippedOffline"] = True
+        else:
+            try:
+                client = await tg_mgr.ensure_connected()
+                target_mode = str(ai_cfg.get("ai_filter_tg_target_mode") or "auto_preset")
+                eff_opts = {
+                    "target_mode": target_mode,
+                    "target_chat_id": str(ai_cfg.get("ai_filter_tg_target_chat_id") or ""),
+                    "target_title": str(ai_cfg.get("ai_filter_tg_target_title") or ""),
+                    "group_template": str(ai_cfg.get("ai_filter_tg_group_template") or config.DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE),
+                    "album_batch": bool(ai_cfg.get("ai_filter_tg_album_batch", True)),
+                    "include_source": bool(ai_cfg.get("ai_filter_tg_include_source", True)),
+                    "delete_local": bool(ai_cfg.get("ai_filter_tg_delete_local", False)),
+                }
+                buckets: Dict[str, Dict[str, Any]] = {}
+                for it in rescued_delivery_items:
+                    b_key = "__existing__" if target_mode == "existing" else str(it["preset_id"])
+                    bucket = buckets.setdefault(
+                        b_key,
+                        {"preset_id": it["preset_id"], "preset_name": it["preset_name"], "items": []},
+                    )
+                    bucket["items"].append(it)
+                for bucket in buckets.values():
+                    try:
+                        t_info = await ensure_ai_tg_target_entity(
+                            client,
+                            preset_id=str(bucket["preset_id"]),
+                            preset_name=str(bucket["preset_name"]),
+                            opts=eff_opts,
+                        )
+                        res = await deliver_ai_items_to_tg(
+                            client,
+                            items=bucket["items"],
+                            target_info=t_info,
+                            opts=eff_opts,
+                        )
+                        tg_push_summary["sentCount"] += int(res.get("sent", 0))
+                        tg_push_summary["skippedDupCount"] += int(res.get("skipped_dup", 0))
+                        tg_push_summary["failedCount"] += int(res.get("failed", 0))
+                        tg_push_summary["deletedLocalCount"] += int(res.get("deleted_local", 0))
+                        tg_push_summary["targets"].append(
+                            {"chat_id": t_info["chat_id"], "title": t_info["title"], **res}
+                        )
+                    except Exception as b_exc:
+                        tg_push_summary["failedCount"] += len(bucket["items"])
+                        tg_push_summary["error"] = str(b_exc)
+            except Exception as conn_exc:
+                tg_push_summary["skippedOffline"] = True
+                tg_push_summary["error"] = str(conn_exc)
 
     from .db import get_ai_filter_counts
 
@@ -2053,5 +2420,6 @@ async def rescue_rejected_items(body: Dict[str, Any]) -> Dict[str, Any]:
         "saved": saved,
         "failed": failed,
         "savedCount": len(saved),
+        "tgPush": tg_push_summary,
         "counts": get_ai_filter_counts(),
     }

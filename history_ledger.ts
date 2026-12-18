@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { sanitizePresetFolderName } from './ai_model_params.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -173,6 +174,50 @@ function normalizeRecordPresetName(raw: unknown, presetId: string): string {
   return presetId === LEGACY_ARCHIVE_PRESET_ID ? LEGACY_ARCHIVE_PRESET_NAME : presetId;
 }
 
+function normalizeTgUserId(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/[^0-9-]/g, '')
+    .slice(0, 32);
+}
+
+function migrateAiTgPresetGroupsTable(db: DatabaseSync): void {
+  const cols = (db.prepare('PRAGMA table_info(ai_tg_preset_groups)').all() as Array<{ name: string }>).map(
+    (c) => c.name,
+  );
+  if (cols.includes('tg_user_id')) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      CREATE TABLE ai_tg_preset_groups_migrated (
+        tg_user_id TEXT NOT NULL DEFAULT '',
+        preset_id TEXT NOT NULL,
+        group_title TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        access_hash TEXT DEFAULT '',
+        is_megagroup INTEGER DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tg_user_id, preset_id)
+      );
+      INSERT OR IGNORE INTO ai_tg_preset_groups_migrated (
+        tg_user_id, preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at
+      )
+      SELECT '', preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at
+      FROM ai_tg_preset_groups;
+      DROP TABLE ai_tg_preset_groups;
+      ALTER TABLE ai_tg_preset_groups_migrated RENAME TO ai_tg_preset_groups;
+    `);
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+}
+
 function migrateAiFilterRecordsTable(db: DatabaseSync): void {
   const cols = (db.prepare('PRAGMA table_info(ai_filter_records)').all() as Array<{ name: string }>).map(
     (c) => c.name,
@@ -202,6 +247,12 @@ function migrateAiFilterRecordsTable(db: DatabaseSync): void {
   }
 
   if (hasPresetCols && hasPresetUniqueIdx) {
+    if (!cols.includes('local_path')) {
+      db.exec("ALTER TABLE ai_filter_records ADD COLUMN local_path TEXT DEFAULT ''");
+    }
+    if (!cols.includes('local_pruned')) {
+      db.exec('ALTER TABLE ai_filter_records ADD COLUMN local_pruned INTEGER DEFAULT 0');
+    }
     db.prepare(
       `UPDATE ai_filter_records
        SET preset_id = '${LEGACY_ARCHIVE_PRESET_ID}',
@@ -217,6 +268,8 @@ function migrateAiFilterRecordsTable(db: DatabaseSync): void {
   const selPresetName = cols.includes('preset_name')
     ? `COALESCE(NULLIF(TRIM(preset_name), ''), '${LEGACY_ARCHIVE_PRESET_NAME}')`
     : `'${LEGACY_ARCHIVE_PRESET_NAME}'`;
+  const selLocalPath = cols.includes('local_path') ? "COALESCE(local_path, '')" : "''";
+  const selLocalPruned = cols.includes('local_pruned') ? 'COALESCE(local_pruned, 0)' : '0';
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -236,12 +289,14 @@ function migrateAiFilterRecordsTable(db: DatabaseSync): void {
         source_url TEXT DEFAULT '',
         reason TEXT DEFAULT '',
         model TEXT DEFAULT '',
+        local_path TEXT DEFAULT '',
+        local_pruned INTEGER DEFAULT 0,
         created_at TEXT NOT NULL,
         UNIQUE(preset_id, verdict, x_pair_key)
       );
       INSERT OR IGNORE INTO ai_filter_records_migrated (
         id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename,
-        media_url, thumb_url, orig_url, source_url, reason, model, created_at
+        media_url, thumb_url, orig_url, source_url, reason, model, local_path, local_pruned, created_at
       )
       SELECT
         id,
@@ -258,6 +313,8 @@ function migrateAiFilterRecordsTable(db: DatabaseSync): void {
         source_url,
         reason,
         model,
+        ${selLocalPath},
+        ${selLocalPruned},
         created_at
       FROM ai_filter_records;
       DROP TABLE ai_filter_records;
@@ -352,19 +409,35 @@ function getDb(): DatabaseSync {
       source_url TEXT DEFAULT '',
       reason TEXT DEFAULT '',
       model TEXT DEFAULT '',
+      local_path TEXT DEFAULT '',
+      local_pruned INTEGER DEFAULT 0,
       created_at TEXT NOT NULL,
       UNIQUE(preset_id, verdict, x_pair_key)
     );
     CREATE INDEX IF NOT EXISTS idx_ai_filter_verdict_tid ON ai_filter_records(verdict, x_tweet_id);
 
     CREATE TABLE IF NOT EXISTS ai_tg_preset_groups (
-      preset_id TEXT PRIMARY KEY,
+      tg_user_id TEXT NOT NULL DEFAULT '',
+      preset_id TEXT NOT NULL,
       group_title TEXT NOT NULL,
       chat_id TEXT NOT NULL,
       access_hash TEXT DEFAULT '',
       is_megagroup INTEGER DEFAULT 1,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (tg_user_id, preset_id)
     );
+
+    CREATE TABLE IF NOT EXISTS tg_peer_cache (
+      tg_user_id TEXT NOT NULL DEFAULT '',
+      chat_id TEXT NOT NULL,
+      access_hash TEXT DEFAULT '',
+      peer_type TEXT DEFAULT '',
+      username TEXT DEFAULT '',
+      title TEXT DEFAULT '',
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (tg_user_id, chat_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_tg_peer_cache_chat ON tg_peer_cache(chat_id);
 
     CREATE TABLE IF NOT EXISTS ai_tg_sent_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -382,6 +455,7 @@ function getDb(): DatabaseSync {
   `);
 
   migrateAiFilterRecordsTable(db);
+  migrateAiTgPresetGroupsTable(db);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_ai_filter_preset_verdict_tid ON ai_filter_records(preset_id, verdict, x_tweet_id);`);
 
   // One-time import from legacy downloaded_history.txt if SQLite table is empty
@@ -623,38 +697,211 @@ export function listHistoryEntries(query = ''): { total: number; path: string; d
   };
 }
 
+export interface TgRecallTargetGroup {
+  targetChatId: string;
+  msgIds: number[];
+}
+
+function expandTgMediaKeys(rawKeys: string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of rawKeys) {
+    const k = String(raw || '').trim();
+    if (!k) continue;
+    out.add(k);
+    if (k.startsWith('tg:')) {
+      continue;
+    }
+    if (k.startsWith('x:')) {
+      const bare = k.slice(2).trim();
+      if (bare) out.add(bare);
+    } else {
+      out.add(`x:${k}`);
+    }
+  }
+  return Array.from(out);
+}
+
+function consumeAiTgSentRecords(
+  db: DatabaseSync,
+  items: Array<{ presetId?: string; mediaKeys: string[] }>,
+  clearAll = false,
+): { removed: number; tgRecallTargets: TgRecallTargetGroup[] } {
+  const chatMsgMap = new Map<string, Set<number>>();
+  const addRecall = (chatIdRaw: unknown, msgIdRaw: unknown) => {
+    const cid = String(chatIdRaw || '').trim();
+    if (!cid) return;
+    for (const part of String(msgIdRaw || '').split(/[\s,]+/)) {
+      if (!part) continue;
+      const mid = Number.parseInt(part, 10);
+      if (!Number.isSafeInteger(mid) || mid <= 0) continue;
+      let set = chatMsgMap.get(cid);
+      if (!set) {
+        set = new Set<number>();
+        chatMsgMap.set(cid, set);
+      }
+      set.add(mid);
+    }
+  };
+
+  let removed = 0;
+  if (clearAll) {
+    const rows = db
+      .prepare('SELECT target_chat_id, tg_msg_id FROM ai_tg_sent_records')
+      .all() as Array<{ target_chat_id: string; tg_msg_id: string }>;
+    for (const r of rows) {
+      addRecall(r.target_chat_id, r.tg_msg_id);
+    }
+    const delInfo = db.prepare('DELETE FROM ai_tg_sent_records').run();
+    removed = Number(delInfo.changes || 0);
+  } else if (items.length > 0) {
+    const seenRowIds = new Set<number>();
+    for (const item of items) {
+      const keys = expandTgMediaKeys(item.mediaKeys || []);
+      if (keys.length === 0) continue;
+      const placeholders = keys.map(() => '?').join(', ');
+      const pid = String(item.presetId || '').trim();
+      let matchedRows: Array<{ id: number; target_chat_id: string; tg_msg_id: string }>;
+      if (pid) {
+        matchedRows = db
+          .prepare(
+            `SELECT id, target_chat_id, tg_msg_id
+             FROM ai_tg_sent_records
+             WHERE media_key IN (${placeholders}) AND (preset_id = ? OR preset_id = '' OR preset_id IS NULL)`,
+          )
+          .all(...keys, normalizeRecordPresetId(pid)) as Array<{
+          id: number;
+          target_chat_id: string;
+          tg_msg_id: string;
+        }>;
+      } else {
+        matchedRows = db
+          .prepare(
+            `SELECT id, target_chat_id, tg_msg_id
+             FROM ai_tg_sent_records
+             WHERE media_key IN (${placeholders})`,
+          )
+          .all(...keys) as Array<{
+          id: number;
+          target_chat_id: string;
+          tg_msg_id: string;
+        }>;
+      }
+      for (const r of matchedRows) {
+        if (!seenRowIds.has(r.id)) {
+          seenRowIds.add(r.id);
+          addRecall(r.target_chat_id, r.tg_msg_id);
+        }
+      }
+    }
+    const rowIds = Array.from(seenRowIds);
+    for (let i = 0; i < rowIds.length; i += 200) {
+      const chunk = rowIds.slice(i, i + 200);
+      const ph = chunk.map(() => '?').join(', ');
+      const delInfo = db.prepare(`DELETE FROM ai_tg_sent_records WHERE id IN (${ph})`).run(...chunk);
+      removed += Number(delInfo.changes || 0);
+    }
+  }
+
+  const tgRecallTargets: TgRecallTargetGroup[] = [];
+  for (const [targetChatId, idSet] of chatMsgMap.entries()) {
+    const msgIds = Array.from(idSet).sort((a, b) => a - b);
+    if (msgIds.length > 0) {
+      tgRecallTargets.push({ targetChatId, msgIds });
+    }
+  }
+  return { removed, tgRecallTargets };
+}
+
 export function deleteHistoryEntry(opts: { id?: number; lineIndex?: number; raw?: string; clearAll?: boolean }): {
   removed: number;
   total: number;
+  tgSentRemoved: number;
+  tgRecallTargets: TgRecallTargetGroup[];
 } {
   const db = getDb();
   if (opts.clearAll) {
-    const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
-    const removed = Number(cntRow?.cnt || 0);
-    db.exec('DELETE FROM history_records');
+    let removed = 0;
+    let tgCleanup = { removed: 0, tgRecallTargets: [] as TgRecallTargetGroup[] };
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+      removed = Number(cntRow?.cnt || 0);
+      tgCleanup = consumeAiTgSentRecords(db, [], true);
+      db.exec('DELETE FROM history_records');
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
     syncHistoryTxtFromDb(db);
-    return { removed, total: 0 };
+    return {
+      removed,
+      total: 0,
+      tgSentRemoved: tgCleanup.removed,
+      tgRecallTargets: tgCleanup.tgRecallTargets,
+    };
   }
 
   let removed = 0;
+  let targetRow:
+    | { id: number; platform: string; platform_id: string; x_pair_key: string; x_tweet_id: string; tg_key: string }
+    | undefined;
+
   if (typeof opts.id === 'number') {
-    const res = db.prepare('DELETE FROM history_records WHERE id = ?').run(opts.id);
-    removed = Number(res.changes || 0);
+    targetRow = db
+      .prepare('SELECT id, platform, platform_id, x_pair_key, x_tweet_id, tg_key FROM history_records WHERE id = ?')
+      .get(opts.id) as typeof targetRow;
   } else {
     const rows = db
-      .prepare('SELECT id, filename, platform_id, url, created_at FROM history_records ORDER BY id ASC')
-      .all() as Array<{ id: number; filename: string; platform_id: string; url: string; created_at: string }>;
-    let targetId: number | null = null;
-    rows.forEach((r, idx) => {
-      if (targetId !== null) return;
+      .prepare('SELECT id, filename, platform, platform_id, x_pair_key, x_tweet_id, tg_key, url, created_at FROM history_records ORDER BY id ASC')
+      .all() as Array<{
+      id: number;
+      filename: string;
+      platform: string;
+      platform_id: string;
+      x_pair_key: string;
+      x_tweet_id: string;
+      tg_key: string;
+      url: string;
+      created_at: string;
+    }>;
+    for (let idx = 0; idx < rows.length; idx += 1) {
+      const r = rows[idx];
       const rRaw = `${r.filename} | ${r.platform_id} | ${r.url} | ${r.created_at}`;
       if ((typeof opts.lineIndex === 'number' && idx === opts.lineIndex) || (opts.raw && rRaw.trim() === opts.raw.trim())) {
-        targetId = Number(r.id);
+        targetRow = r;
+        break;
       }
-    });
-    if (targetId !== null) {
-      const res = db.prepare('DELETE FROM history_records WHERE id = ?').run(targetId);
+    }
+  }
+
+  let tgCleanup = { removed: 0, tgRecallTargets: [] as TgRecallTargetGroup[] };
+  if (targetRow) {
+    const mediaKeys: string[] = [];
+    if (targetRow.platform_id) mediaKeys.push(String(targetRow.platform_id));
+    if (targetRow.tg_key) mediaKeys.push(`tg:${targetRow.tg_key}`);
+    if (targetRow.x_pair_key) mediaKeys.push(String(targetRow.x_pair_key));
+    else if (targetRow.x_tweet_id) mediaKeys.push(String(targetRow.x_tweet_id));
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const res = db.prepare('DELETE FROM history_records WHERE id = ?').run(targetRow.id);
       removed = Number(res.changes || 0);
+      if (mediaKeys.length > 0) {
+        tgCleanup = consumeAiTgSentRecords(db, [{ mediaKeys }], false);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
     }
   }
 
@@ -662,7 +909,12 @@ export function deleteHistoryEntry(opts: { id?: number; lineIndex?: number; raw?
     syncHistoryTxtFromDb(db);
   }
   const totalRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
-  return { removed, total: Number(totalRow?.cnt || 0) };
+  return {
+    removed,
+    total: Number(totalRow?.cnt || 0),
+    tgSentRemoved: tgCleanup.removed,
+    tgRecallTargets: tgCleanup.tgRecallTargets,
+  };
 }
 
 // ---------------- Unified SQLite Tasks & Logs Persistence ----------------
@@ -1081,6 +1333,8 @@ export interface AiFilterRecordRow {
   source_url: string;
   reason: string;
   model: string;
+  local_path?: string;
+  local_pruned?: number;
   created_at: string;
 }
 
@@ -1214,6 +1468,8 @@ export function upsertAiFilterRecord(input: {
   source_url?: string;
   reason?: string;
   model?: string;
+  local_path?: string;
+  local_pruned?: number | boolean;
   created_at?: string;
 }): void {
   const db = getDb();
@@ -1226,6 +1482,8 @@ export function upsertAiFilterRecord(input: {
   if (!pk) return;
   const tid = String(input.x_tweet_id || '').trim().slice(0, 64);
   const ts = String(input.created_at || formatNowTimestamp()).trim();
+  const localPath = v === 'passed' ? String(input.local_path || '').trim().slice(0, 1024) : '';
+  const localPruned = input.local_pruned ? 1 : 0;
 
   if (v === 'passed') {
     db.prepare(
@@ -1234,8 +1492,8 @@ export function upsertAiFilterRecord(input: {
   }
   db.prepare(
     `INSERT INTO ai_filter_records (
-       preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, local_path, local_pruned, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(preset_id, verdict, x_pair_key) DO UPDATE SET
        preset_name = CASE WHEN excluded.preset_name != '' THEN excluded.preset_name ELSE ai_filter_records.preset_name END,
        x_tweet_id = CASE WHEN excluded.x_tweet_id != '' THEN excluded.x_tweet_id ELSE ai_filter_records.x_tweet_id END,
@@ -1247,6 +1505,8 @@ export function upsertAiFilterRecord(input: {
        source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE ai_filter_records.source_url END,
        reason = excluded.reason,
        model = excluded.model,
+       local_path = CASE WHEN excluded.local_path != '' THEN excluded.local_path ELSE ai_filter_records.local_path END,
+       local_pruned = CASE WHEN excluded.local_path != '' THEN excluded.local_pruned ELSE ai_filter_records.local_pruned END,
        created_at = excluded.created_at`,
   ).run(
     presetId,
@@ -1262,8 +1522,58 @@ export function upsertAiFilterRecord(input: {
     String(input.source_url || '').trim().slice(0, 400),
     String(input.reason || '').trim().slice(0, 300),
     String(input.model || '').trim().slice(0, 120),
+    localPath,
+    localPruned,
     ts,
   );
+}
+
+export function markAiFilterLocalPruned(opts: {
+  presetId?: string;
+  mediaKey?: string;
+  localPath?: string;
+}): number {
+  const db = getDb();
+  const lp = String(opts.localPath || '').trim();
+  const rawMk = String(opts.mediaKey || '').trim();
+  const barePk = rawMk.startsWith('x:') ? rawMk.slice(2).trim() : rawMk;
+  const pid = opts.presetId ? normalizeRecordPresetId(opts.presetId) : '';
+  let changes = 0;
+
+  if (lp) {
+    const resolvedLp = path.resolve(lp);
+    const info = db
+      .prepare(
+        "UPDATE ai_filter_records SET local_pruned = 1 WHERE verdict = 'passed' AND (local_path = ? OR local_path = ?)",
+      )
+      .run(lp, resolvedLp);
+    changes += Number(info.changes || 0);
+  }
+
+  if (rawMk || barePk) {
+    const keys = expandTgMediaKeys([rawMk, barePk].filter(Boolean));
+    if (keys.length > 0) {
+      const ph = keys.map(() => '?').join(', ');
+      if (pid) {
+        const info = db
+          .prepare(
+            `UPDATE ai_filter_records SET local_pruned = 1
+             WHERE preset_id = ? AND verdict = 'passed' AND x_pair_key IN (${ph})`,
+          )
+          .run(pid, ...keys);
+        changes += Number(info.changes || 0);
+      } else {
+        const info = db
+          .prepare(
+            `UPDATE ai_filter_records SET local_pruned = 1
+             WHERE verdict = 'passed' AND x_pair_key IN (${ph})`,
+          )
+          .run(...keys);
+        changes += Number(info.changes || 0);
+      }
+    }
+  }
+  return changes;
 }
 
 export function listAiFilterRecords(
@@ -1287,7 +1597,7 @@ export function listAiFilterRecords(
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
   const rows = db
     .prepare(
-      `SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+      `SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, local_path, local_pruned, created_at
        FROM ai_filter_records
        ${whereSql}
        ORDER BY id DESC`,
@@ -1318,9 +1628,16 @@ export function deleteAiFilterRecords(opts: {
   verdict?: 'passed' | 'rejected';
   presetId?: string;
   clearAll?: boolean;
-}): { removed: number; counts: AiFilterCountsSummary } {
+}): {
+  removed: number;
+  tgSentRemoved: number;
+  tgRecallTargets: TgRecallTargetGroup[];
+  counts: AiFilterCountsSummary;
+} {
   const db = getDb();
   let removed = 0;
+  let tgCleanup = { removed: 0, tgRecallTargets: [] as TgRecallTargetGroup[] };
+
   if (opts.clearAll) {
     const whereClauses: string[] = [];
     const params: Array<string> = [];
@@ -1335,13 +1652,73 @@ export function deleteAiFilterRecords(opts: {
       params.push(normalizeRecordPresetId(pid));
     }
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-    const info = db.prepare(`DELETE FROM ai_filter_records ${whereSql}`).run(...params);
-    removed = Number(info.changes || 0);
+    const passedRows = db
+      .prepare(`SELECT preset_id, verdict, x_pair_key, x_tweet_id FROM ai_filter_records ${whereSql}`)
+      .all(...params) as Array<{ preset_id: string; verdict: string; x_pair_key: string; x_tweet_id: string }>;
+    const cleanupItems = passedRows
+      .filter((r) => String(r.verdict || '').toLowerCase() === 'passed')
+      .map((r) => ({
+        presetId: String(r.preset_id || ''),
+        mediaKeys: [String(r.x_pair_key || ''), String(r.x_tweet_id || '')].filter(Boolean),
+      }))
+      .filter((x) => x.mediaKeys.length > 0);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (cleanupItems.length > 0) {
+        tgCleanup = consumeAiTgSentRecords(db, cleanupItems, false);
+      }
+      const info = db.prepare(`DELETE FROM ai_filter_records ${whereSql}`).run(...params);
+      removed = Number(info.changes || 0);
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
   } else if (typeof opts.id === 'number') {
-    const info = db.prepare('DELETE FROM ai_filter_records WHERE id = ?').run(opts.id);
-    removed = Number(info.changes || 0);
+    const targetRow = db
+      .prepare('SELECT id, preset_id, verdict, x_pair_key, x_tweet_id FROM ai_filter_records WHERE id = ?')
+      .get(opts.id) as
+      | { id: number; preset_id: string; verdict: string; x_pair_key: string; x_tweet_id: string }
+      | undefined;
+    if (targetRow) {
+      const cleanupItems =
+        String(targetRow.verdict || '').toLowerCase() === 'passed'
+          ? [
+              {
+                presetId: String(targetRow.preset_id || ''),
+                mediaKeys: [String(targetRow.x_pair_key || ''), String(targetRow.x_tweet_id || '')].filter(Boolean),
+              },
+            ].filter((x) => x.mediaKeys.length > 0)
+          : [];
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (cleanupItems.length > 0) {
+          tgCleanup = consumeAiTgSentRecords(db, cleanupItems, false);
+        }
+        const info = db.prepare('DELETE FROM ai_filter_records WHERE id = ?').run(opts.id);
+        removed = Number(info.changes || 0);
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+    }
   }
-  return { removed, counts: getAiFilterCounts() };
+  return {
+    removed,
+    tgSentRemoved: tgCleanup.removed,
+    tgRecallTargets: tgCleanup.tgRecallTargets,
+    counts: getAiFilterCounts(),
+  };
 }
 
 export function renameAiFilterPresetRecords(presetId: string, newPresetName: string): number {
@@ -1407,7 +1784,7 @@ export function getAiFilterRecordById(recordId: number): AiFilterRecordRow | nul
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, created_at
+      `SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename, media_url, thumb_url, orig_url, source_url, reason, model, local_path, local_pruned, created_at
        FROM ai_filter_records
        WHERE id = ?`,
     )
@@ -1423,6 +1800,8 @@ export function rejectPassedAiFilterRecord(
   alreadyRejected: boolean;
   historyRemoved: number;
   historyTotal: number;
+  tgSentRemoved: number;
+  tgRecallTargets: TgRecallTargetGroup[];
   counts: AiFilterCountsSummary;
 } {
   const db = getDb();
@@ -1460,11 +1839,14 @@ export function rejectPassedAiFilterRecord(
       alreadyRejected: true,
       historyRemoved: 0,
       historyTotal: Number(cntRow?.cnt || 0),
+      tgSentRemoved: 0,
+      tgRecallTargets: [],
       counts: getAiFilterCounts(),
     };
   }
 
   let histRemoved = 0;
+  let tgCleanup = { removed: 0, tgRecallTargets: [] as TgRecallTargetGroup[] };
   const isTgRec = pk.startsWith('tg:');
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -1495,13 +1877,18 @@ export function rejectPassedAiFilterRecord(
       histRemoved += Number(r3.changes || 0);
     }
 
+    const mediaKeys = [pk, tid].filter(Boolean);
+    if (mediaKeys.length > 0) {
+      tgCleanup = consumeAiTgSentRecords(db, [{ presetId: pid, mediaKeys }], false);
+    }
+
     db.prepare(
       "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ? AND id != ?",
     ).run(pid, pk, recordId);
 
     const newReason = String(reason || '').trim().slice(0, 300) || '人工移入淘汰';
     db.prepare(
-      "UPDATE ai_filter_records SET verdict = 'rejected', reason = ?, created_at = ? WHERE id = ?",
+      "UPDATE ai_filter_records SET verdict = 'rejected', reason = ?, local_pruned = 0, created_at = ? WHERE id = ?",
     ).run(newReason, formatNowTimestamp(), recordId);
     db.exec('COMMIT');
   } catch (err) {
@@ -1522,6 +1909,8 @@ export function rejectPassedAiFilterRecord(
     alreadyRejected: false,
     historyRemoved: histRemoved,
     historyTotal: Number(cntRow?.cnt || 0),
+    tgSentRemoved: tgCleanup.removed,
+    tgRecallTargets: tgCleanup.tgRecallTargets,
     counts: getAiFilterCounts(),
   };
 }
@@ -1530,6 +1919,8 @@ export function syncDeletedFilesWithLedgers(relPaths: string[]): {
   historyRemoved: number;
   historyTotal: number;
   aiMovedToRejected: number;
+  tgSentRemoved: number;
+  tgRecallTargets: TgRecallTargetGroup[];
   counts: AiFilterCountsSummary;
 } {
   const db = getDb();
@@ -1543,12 +1934,16 @@ export function syncDeletedFilesWithLedgers(relPaths: string[]): {
       historyRemoved: 0,
       historyTotal: Number(cntRow?.cnt || 0),
       aiMovedToRejected: 0,
+      tgSentRemoved: 0,
+      tgRecallTargets: [],
       counts: getAiFilterCounts(),
     };
   }
 
   let historyRemoved = 0;
   let aiMovedToRejected = 0;
+  let tgCleanup = { removed: 0, tgRecallTargets: [] as TgRecallTargetGroup[] };
+  const cleanupItems: Array<{ presetId?: string; mediaKeys: string[] }> = [];
   const nowTs = formatNowTimestamp();
 
   db.exec('BEGIN IMMEDIATE');
@@ -1577,10 +1972,10 @@ export function syncDeletedFilesWithLedgers(relPaths: string[]): {
         historyRemoved += Number(r3.changes || 0);
       }
 
-      const matchedAiRows: Array<{ id: number; preset_id: string; x_pair_key: string }> = [];
+      const matchedAiRows: Array<{ id: number; preset_id: string; x_pair_key: string; x_tweet_id: string }> = [];
       const seenIds = new Set<number>();
       const pushRows = (
-        rows: Array<{ id: number; preset_id: string; x_pair_key: string }>,
+        rows: Array<{ id: number; preset_id: string; x_pair_key: string; x_tweet_id: string }>,
       ) => {
         for (const r of rows) {
           if (!seenIds.has(r.id)) {
@@ -1593,43 +1988,55 @@ export function syncDeletedFilesWithLedgers(relPaths: string[]): {
       if (pairKey) {
         pushRows(
           db
-            .prepare("SELECT id, preset_id, x_pair_key FROM ai_filter_records WHERE verdict = 'passed' AND x_pair_key = ?")
-            .all(pairKey) as Array<{ id: number; preset_id: string; x_pair_key: string }>,
+            .prepare("SELECT id, preset_id, x_pair_key, x_tweet_id FROM ai_filter_records WHERE verdict = 'passed' AND x_pair_key = ?")
+            .all(pairKey) as Array<{ id: number; preset_id: string; x_pair_key: string; x_tweet_id: string }>,
         );
       }
       if (base) {
         pushRows(
           db
-            .prepare("SELECT id, preset_id, x_pair_key FROM ai_filter_records WHERE verdict = 'passed' AND filename = ?")
-            .all(base) as Array<{ id: number; preset_id: string; x_pair_key: string }>,
+            .prepare("SELECT id, preset_id, x_pair_key, x_tweet_id FROM ai_filter_records WHERE verdict = 'passed' AND filename = ?")
+            .all(base) as Array<{ id: number; preset_id: string; x_pair_key: string; x_tweet_id: string }>,
         );
       }
       if (tweetId && !pairKey) {
         pushRows(
           db
-            .prepare("SELECT id, preset_id, x_pair_key FROM ai_filter_records WHERE verdict = 'passed' AND x_tweet_id = ? AND x_pair_key = ''")
-            .all(tweetId) as Array<{ id: number; preset_id: string; x_pair_key: string }>,
+            .prepare("SELECT id, preset_id, x_pair_key, x_tweet_id FROM ai_filter_records WHERE verdict = 'passed' AND x_tweet_id = ? AND x_pair_key = ''")
+            .all(tweetId) as Array<{ id: number; preset_id: string; x_pair_key: string; x_tweet_id: string }>,
         );
       }
 
       for (const aiRow of matchedAiRows) {
         const aiPk = String(aiRow.x_pair_key || '').trim();
+        const aiTid = String(aiRow.x_tweet_id || '').trim();
         if (aiPk.startsWith('tg:')) {
           const rTg = db
             .prepare('DELETE FROM history_records WHERE platform_id = ? OR tg_key = ?')
             .run(aiPk, aiPk.slice(3));
           historyRemoved += Number(rTg.changes || 0);
         }
+        const mkeys = [aiPk, aiTid].filter(Boolean);
+        if (mkeys.length > 0) {
+          cleanupItems.push({ presetId: String(aiRow.preset_id || ''), mediaKeys: mkeys });
+        }
         db.prepare(
           "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ? AND id != ?",
         ).run(aiRow.preset_id, aiPk, aiRow.id);
         const upd = db
           .prepare(
-            "UPDATE ai_filter_records SET verdict = 'rejected', reason = '图库已删除', created_at = ? WHERE id = ?",
+            "UPDATE ai_filter_records SET verdict = 'rejected', reason = '图库已删除', local_pruned = 0, created_at = ? WHERE id = ?",
           )
           .run(nowTs, aiRow.id);
         aiMovedToRejected += Number(upd.changes || 0);
       }
+
+      if (matchedAiRows.length === 0 && pairKey) {
+        cleanupItems.push({ mediaKeys: [pairKey] });
+      }
+    }
+    if (cleanupItems.length > 0) {
+      tgCleanup = consumeAiTgSentRecords(db, cleanupItems, false);
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -1649,11 +2056,330 @@ export function syncDeletedFilesWithLedgers(relPaths: string[]): {
     historyRemoved,
     historyTotal: Number(cntRow?.cnt || 0),
     aiMovedToRejected,
+    tgSentRemoved: tgCleanup.removed,
+    tgRecallTargets: tgCleanup.tgRecallTargets,
+    counts: getAiFilterCounts(),
+  };
+}
+
+function scanDirFilesQuick(dirPath: string): {
+  byName: Map<string, string>;
+  byPair: Map<string, string>;
+} {
+  const byName = new Map<string, string>();
+  const byPair = new Map<string, string>();
+  if (!dirPath || !fs.existsSync(dirPath)) return { byName, byPair };
+  const walk = (cur: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!ent.isFile() || ent.isSymbolicLink()) continue;
+      const ext = path.extname(ent.name).toLowerCase();
+      if (!MEDIA_EXTENSIONS.has(ext)) continue;
+      const nl = ent.name.toLowerCase();
+      if (!byName.has(nl)) byName.set(nl, full);
+      const pm = ent.name.match(/(?:^|[^0-9])(\d{15,20}_\d{1,3})(?:[^0-9]|$)/);
+      if (pm && !byPair.has(pm[1])) byPair.set(pm[1], full);
+    }
+  };
+  walk(dirPath);
+  return { byName, byPair };
+}
+
+export function reconcileLocallyDeletedAiFiles(opts: {
+  outputDir: string;
+  presets?: Array<{ id?: string; name?: string; folderName?: string }>;
+  deleteLocalEnabled?: boolean;
+}): {
+  movedToRejected: number;
+  historyRemoved: number;
+  historyTotal: number;
+  tgSentRemoved: number;
+  tgRecallTargets: TgRecallTargetGroup[];
+  counts: AiFilterCountsSummary;
+} {
+  const db = getDb();
+  const rootRaw = String(opts.outputDir || '').trim();
+  if (!rootRaw) {
+    const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+    return {
+      movedToRejected: 0,
+      historyRemoved: 0,
+      historyTotal: Number(cntRow?.cnt || 0),
+      tgSentRemoved: 0,
+      tgRecallTargets: [],
+      counts: getAiFilterCounts(),
+    };
+  }
+  const resolvedRoot = path.resolve(rootRaw);
+  try {
+    if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+      const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+      return {
+        movedToRejected: 0,
+        historyRemoved: 0,
+        historyTotal: Number(cntRow?.cnt || 0),
+        tgSentRemoved: 0,
+        tgRecallTargets: [],
+        counts: getAiFilterCounts(),
+      };
+    }
+  } catch {
+    const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+    return {
+      movedToRejected: 0,
+      historyRemoved: 0,
+      historyTotal: Number(cntRow?.cnt || 0),
+      tgSentRemoved: 0,
+      tgRecallTargets: [],
+      counts: getAiFilterCounts(),
+    };
+  }
+
+  const passedRows = db
+    .prepare(
+      `SELECT id, preset_id, preset_name, x_pair_key, x_tweet_id, filename, local_path, COALESCE(local_pruned, 0) AS local_pruned
+       FROM ai_filter_records
+       WHERE verdict = 'passed' AND COALESCE(local_pruned, 0) = 0`,
+    )
+    .all() as Array<{
+    id: number;
+    preset_id: string;
+    preset_name: string;
+    x_pair_key: string;
+    x_tweet_id: string;
+    filename: string;
+    local_path: string;
+    local_pruned: number;
+  }>;
+
+  if (passedRows.length === 0) {
+    const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+    return {
+      movedToRejected: 0,
+      historyRemoved: 0,
+      historyTotal: Number(cntRow?.cnt || 0),
+      tgSentRemoved: 0,
+      tgRecallTargets: [],
+      counts: getAiFilterCounts(),
+    };
+  }
+
+  const presetFolderLookup = new Map<string, string>();
+  for (const p of opts.presets || []) {
+    const pid = normalizeRecordPresetId(p?.id);
+    const folderRaw = String(p?.folderName || p?.name || '').trim();
+    if (pid && folderRaw) {
+      presetFolderLookup.set(pid, sanitizePresetFolderName(folderRaw, undefined, pid));
+    }
+  }
+
+  const resolvePresetDirForRow = (row: { preset_id: string; preset_name: string }): string => {
+    const pid = normalizeRecordPresetId(row.preset_id);
+    const safeFolder =
+      presetFolderLookup.get(pid) ||
+      sanitizePresetFolderName(String(row.preset_name || '').trim() || pid, undefined, pid);
+    const candidate = path.resolve(resolvedRoot, safeFolder);
+    if (candidate !== resolvedRoot && !candidate.startsWith(resolvedRoot + path.sep)) {
+      return '';
+    }
+    return candidate;
+  };
+
+  let sentMediaKeysSet: Set<string> | null = null;
+  const getSentMediaKeysSet = () => {
+    if (sentMediaKeysSet) return sentMediaKeysSet;
+    const s = new Set<string>();
+    const sRows = db.prepare('SELECT media_key FROM ai_tg_sent_records').all() as Array<{ media_key: string }>;
+    for (const r of sRows) {
+      const k = String(r.media_key || '').trim();
+      if (k) s.add(k);
+    }
+    sentMediaKeysSet = s;
+    return s;
+  };
+
+  const presetScanCache = new Map<string, { exists: boolean; byName: Map<string, string>; byPair: Map<string, string> }>();
+  const getPresetScan = (presetDir: string) => {
+    let cached = presetScanCache.get(presetDir);
+    if (cached) return cached;
+    let exists = false;
+    try {
+      exists = Boolean(presetDir) && fs.existsSync(presetDir) && fs.statSync(presetDir).isDirectory();
+    } catch {
+      exists = false;
+    }
+    const scanned = exists ? scanDirFilesQuick(presetDir) : { byName: new Map<string, string>(), byPair: new Map<string, string>() };
+    cached = { exists, ...scanned };
+    presetScanCache.set(presetDir, cached);
+    return cached;
+  };
+
+  const missingRows: typeof passedRows = [];
+  const repairPathUpdates: Array<{ id: number; localPath: string }> = [];
+  const pruneMarkIds: number[] = [];
+
+  for (const row of passedRows) {
+    const lp = String(row.local_path || '').trim();
+    const fname = row.filename ? path.basename(String(row.filename).trim()) : '';
+    const pk = String(row.x_pair_key || '').trim();
+    const presetDir = resolvePresetDirForRow(row);
+
+    if (lp) {
+      const lpResolved = path.resolve(lp);
+      if (lpResolved !== resolvedRoot && !lpResolved.startsWith(resolvedRoot + path.sep)) {
+        // File lives under a different root output_dir; do not false-positive
+        continue;
+      }
+      try {
+        if (fs.existsSync(lpResolved) && fs.statSync(lpResolved).isFile()) {
+          continue;
+        }
+      } catch {
+        // treat as missing below unless found in current presetDir
+      }
+      if (presetDir) {
+        const pScan = getPresetScan(presetDir);
+        const foundAlternative =
+          (fname ? pScan.byName.get(fname.toLowerCase()) : undefined) ||
+          (pk && !pk.startsWith('tg:') ? pScan.byPair.get(pk) : undefined);
+        if (foundAlternative) {
+          repairPathUpdates.push({ id: row.id, localPath: foundAlternative });
+          continue;
+        }
+      }
+      missingRows.push(row);
+      continue;
+    }
+
+    // Legacy row without recorded local_path: be conservative to avoid false positives
+    if (opts.deleteLocalEnabled) {
+      const sentSet = getSentMediaKeysSet();
+      const variants = expandTgMediaKeys([pk, String(row.x_tweet_id || '').trim()].filter(Boolean));
+      if (variants.some((v) => sentSet.has(v))) {
+        pruneMarkIds.push(row.id);
+        continue;
+      }
+    }
+    if (!presetDir) continue;
+    const pScan = getPresetScan(presetDir);
+    if (!pScan.exists) continue;
+    const found =
+      (fname ? pScan.byName.get(fname.toLowerCase()) : undefined) ||
+      (pk && !pk.startsWith('tg:') ? pScan.byPair.get(pk) : undefined);
+    if (found) {
+      repairPathUpdates.push({ id: row.id, localPath: found });
+    } else if (fname) {
+      missingRows.push(row);
+    }
+  }
+
+  let movedToRejected = 0;
+  let historyRemoved = 0;
+  let tgCleanup = { removed: 0, tgRecallTargets: [] as TgRecallTargetGroup[] };
+  const nowTs = formatNowTimestamp();
+
+  if (repairPathUpdates.length > 0 || pruneMarkIds.length > 0 || missingRows.length > 0) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const upd of repairPathUpdates) {
+        db.prepare("UPDATE ai_filter_records SET local_path = ? WHERE id = ? AND verdict = 'passed'").run(
+          upd.localPath,
+          upd.id,
+        );
+      }
+      for (const pidMark of pruneMarkIds) {
+        db.prepare("UPDATE ai_filter_records SET local_pruned = 1 WHERE id = ? AND verdict = 'passed'").run(pidMark);
+      }
+
+      const cleanupItems: Array<{ presetId?: string; mediaKeys: string[] }> = [];
+      for (const row of missingRows) {
+        const pid = normalizeRecordPresetId(row.preset_id);
+        const pk = String(row.x_pair_key || '').trim();
+        const tid = String(row.x_tweet_id || '').trim();
+        const fname = String(row.filename || '').trim();
+        const isTgRec = pk.startsWith('tg:');
+
+        if (pk) {
+          if (isTgRec) {
+            const r1 = db
+              .prepare('DELETE FROM history_records WHERE platform_id = ? OR tg_key = ?')
+              .run(pk, pk.slice(3));
+            historyRemoved += Number(r1.changes || 0);
+          } else {
+            const r1 = db
+              .prepare('DELETE FROM history_records WHERE x_pair_key = ? OR platform_id = ?')
+              .run(pk, `x:${pk}`);
+            historyRemoved += Number(r1.changes || 0);
+          }
+        }
+        if (fname) {
+          const r2 = db
+            .prepare('DELETE FROM history_records WHERE filename = ? AND platform = ?')
+            .run(fname, isTgRec ? 'telegram' : 'x');
+          historyRemoved += Number(r2.changes || 0);
+        }
+        if (tid && !pk) {
+          const r3 = db
+            .prepare("DELETE FROM history_records WHERE x_tweet_id = ? AND x_pair_key = ''")
+            .run(tid);
+          historyRemoved += Number(r3.changes || 0);
+        }
+
+        const mkeys = [pk, tid].filter(Boolean);
+        if (mkeys.length > 0) {
+          cleanupItems.push({ presetId: pid, mediaKeys: mkeys });
+        }
+
+        db.prepare(
+          "DELETE FROM ai_filter_records WHERE preset_id = ? AND verdict = 'rejected' AND x_pair_key = ? AND id != ?",
+        ).run(pid, pk, row.id);
+        const upd = db
+          .prepare(
+            "UPDATE ai_filter_records SET verdict = 'rejected', reason = '本地文件已删除', local_pruned = 0, created_at = ? WHERE id = ?",
+          )
+          .run(nowTs, row.id);
+        movedToRejected += Number(upd.changes || 0);
+      }
+      if (cleanupItems.length > 0) {
+        tgCleanup = consumeAiTgSentRecords(db, cleanupItems, false);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  if (historyRemoved > 0) {
+    syncHistoryTxtFromDb(db);
+  }
+  const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM history_records').get() as { cnt: number } | undefined;
+  return {
+    movedToRejected,
+    historyRemoved,
+    historyTotal: Number(cntRow?.cnt || 0),
+    tgSentRemoved: tgCleanup.removed,
+    tgRecallTargets: tgCleanup.tgRecallTargets,
     counts: getAiFilterCounts(),
   };
 }
 
 export interface AiTgPresetGroupRow {
+  tg_user_id: string;
   preset_id: string;
   group_title: string;
   chat_id: string;
@@ -1662,15 +2388,70 @@ export interface AiTgPresetGroupRow {
   updated_at: string;
 }
 
-export function getAiTgPresetGroup(presetId: string): AiTgPresetGroupRow | null {
+export interface TgPeerCacheRow {
+  tg_user_id: string;
+  chat_id: string;
+  access_hash: string;
+  peer_type: string;
+  username: string;
+  title: string;
+  updated_at: string;
+}
+
+export function getAiTgPresetGroup(presetId: string, tgUserId = ''): AiTgPresetGroupRow | null {
   const db = getDb();
   const pid = normalizeRecordPresetId(presetId);
+  const uid = normalizeTgUserId(tgUserId);
+  let row = db
+    .prepare(
+      'SELECT tg_user_id, preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at FROM ai_tg_preset_groups WHERE tg_user_id = ? AND preset_id = ?',
+    )
+    .get(uid, pid) as
+    | {
+        tg_user_id: string;
+        preset_id: string;
+        group_title: string;
+        chat_id: string;
+        access_hash: string;
+        is_megagroup: number;
+        updated_at: string;
+      }
+    | undefined;
+  if (!row && uid) {
+    row = db
+      .prepare(
+        "SELECT tg_user_id, preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at FROM ai_tg_preset_groups WHERE tg_user_id = '' AND preset_id = ?",
+      )
+      .get(pid) as typeof row;
+  }
+  if (!row) return null;
+  return {
+    tg_user_id: String(row.tg_user_id || ''),
+    preset_id: String(row.preset_id || ''),
+    group_title: String(row.group_title || ''),
+    chat_id: String(row.chat_id || ''),
+    access_hash: String(row.access_hash || ''),
+    is_megagroup: Boolean(row.is_megagroup),
+    updated_at: String(row.updated_at || ''),
+  };
+}
+
+export function getAiTgPresetGroupByChatId(chatId: string, tgUserId = ''): AiTgPresetGroupRow | null {
+  const db = getDb();
+  const cid = String(chatId || '').trim().slice(0, 64);
+  if (!cid) return null;
+  const uid = normalizeTgUserId(tgUserId);
   const row = db
     .prepare(
-      'SELECT preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at FROM ai_tg_preset_groups WHERE preset_id = ?',
+      `SELECT tg_user_id, preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at
+       FROM ai_tg_preset_groups
+       WHERE chat_id = ? AND (tg_user_id = ? OR tg_user_id = '')
+       ORDER BY CASE WHEN tg_user_id = ? THEN 0 ELSE 1 END, updated_at DESC
+       LIMIT 1`,
     )
-    .get(pid) as
+    .get(cid, uid, uid) as
     | {
+        tg_user_id: string;
         preset_id: string;
         group_title: string;
         chat_id: string;
@@ -1681,6 +2462,7 @@ export function getAiTgPresetGroup(presetId: string): AiTgPresetGroupRow | null 
     | undefined;
   if (!row) return null;
   return {
+    tg_user_id: String(row.tg_user_id || ''),
     preset_id: String(row.preset_id || ''),
     group_title: String(row.group_title || ''),
     chat_id: String(row.chat_id || ''),
@@ -1696,30 +2478,151 @@ export function upsertAiTgPresetGroup(params: {
   chatId: string;
   accessHash?: string;
   isMegagroup?: boolean;
+  tgUserId?: string;
 }): void {
   const db = getDb();
   const pid = normalizeRecordPresetId(params.presetId);
+  const uid = normalizeTgUserId(params.tgUserId || '');
   const cleanTitle = String(params.groupTitle || '').trim().slice(0, 128) || pid;
   const cleanChatId = String(params.chatId || '').trim().slice(0, 64);
   if (!cleanChatId) return;
   const cleanHash = String(params.accessHash || '').trim().slice(0, 64);
   const megaFlag = params.isMegagroup !== false ? 1 : 0;
   db.prepare(
-    `INSERT INTO ai_tg_preset_groups (preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(preset_id) DO UPDATE SET
+    `INSERT INTO ai_tg_preset_groups (tg_user_id, preset_id, group_title, chat_id, access_hash, is_megagroup, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(tg_user_id, preset_id) DO UPDATE SET
        group_title = excluded.group_title,
        chat_id = excluded.chat_id,
        access_hash = excluded.access_hash,
        is_megagroup = excluded.is_megagroup,
        updated_at = excluded.updated_at`,
-  ).run(pid, cleanTitle, cleanChatId, cleanHash, megaFlag, formatNowTimestamp());
+  ).run(uid, pid, cleanTitle, cleanChatId, cleanHash, megaFlag, formatNowTimestamp());
+  if (uid) {
+    db.prepare("DELETE FROM ai_tg_preset_groups WHERE tg_user_id = '' AND preset_id = ?").run(pid);
+  }
 }
 
-export function deleteAiTgPresetGroup(presetId: string): void {
+export function deleteAiTgPresetGroup(presetId: string, tgUserId = ''): void {
   const db = getDb();
   const pid = normalizeRecordPresetId(presetId);
-  db.prepare('DELETE FROM ai_tg_preset_groups WHERE preset_id = ?').run(pid);
+  const uid = normalizeTgUserId(tgUserId);
+  if (uid) {
+    db.prepare("DELETE FROM ai_tg_preset_groups WHERE (tg_user_id = ? OR tg_user_id = '') AND preset_id = ?").run(uid, pid);
+  } else {
+    db.prepare('DELETE FROM ai_tg_preset_groups WHERE preset_id = ?').run(pid);
+  }
+}
+
+export function upsertTgPeerCache(params: {
+  chatId: string;
+  accessHash?: string;
+  peerType?: string;
+  username?: string;
+  title?: string;
+  tgUserId?: string;
+}): void {
+  const db = getDb();
+  const cid = String(params.chatId || '').trim().slice(0, 64);
+  if (!cid) return;
+  const uid = normalizeTgUserId(params.tgUserId || '');
+  db.prepare(
+    `INSERT INTO tg_peer_cache (tg_user_id, chat_id, access_hash, peer_type, username, title, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(tg_user_id, chat_id) DO UPDATE SET
+       access_hash = CASE WHEN excluded.access_hash != '' THEN excluded.access_hash ELSE tg_peer_cache.access_hash END,
+       peer_type = CASE WHEN excluded.peer_type != '' THEN excluded.peer_type ELSE tg_peer_cache.peer_type END,
+       username = CASE WHEN excluded.username != '' THEN excluded.username ELSE tg_peer_cache.username END,
+       title = CASE WHEN excluded.title != '' THEN excluded.title ELSE tg_peer_cache.title END,
+       updated_at = excluded.updated_at`,
+  ).run(
+    uid,
+    cid,
+    String(params.accessHash || '').trim().slice(0, 64),
+    String(params.peerType || '').trim().slice(0, 32),
+    String(params.username || '').trim().slice(0, 128),
+    String(params.title || '').trim().slice(0, 128),
+    formatNowTimestamp(),
+  );
+}
+
+export function upsertTgPeersBulk(
+  peers: Array<{
+    chatId: string;
+    accessHash?: string;
+    peerType?: string;
+    username?: string;
+    title?: string;
+  }>,
+  tgUserId = '',
+): number {
+  const db = getDb();
+  if (!Array.isArray(peers) || peers.length === 0) return 0;
+  const uid = normalizeTgUserId(tgUserId);
+  const ts = formatNowTimestamp();
+  const stmt = db.prepare(
+    `INSERT INTO tg_peer_cache (tg_user_id, chat_id, access_hash, peer_type, username, title, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(tg_user_id, chat_id) DO UPDATE SET
+       access_hash = CASE WHEN excluded.access_hash != '' THEN excluded.access_hash ELSE tg_peer_cache.access_hash END,
+       peer_type = CASE WHEN excluded.peer_type != '' THEN excluded.peer_type ELSE tg_peer_cache.peer_type END,
+       username = CASE WHEN excluded.username != '' THEN excluded.username ELSE tg_peer_cache.username END,
+       title = CASE WHEN excluded.title != '' THEN excluded.title ELSE tg_peer_cache.title END,
+       updated_at = excluded.updated_at`,
+  );
+  let count = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const p of peers) {
+      const cid = String(p.chatId || '').trim().slice(0, 64);
+      if (!cid) continue;
+      stmt.run(
+        uid,
+        cid,
+        String(p.accessHash || '').trim().slice(0, 64),
+        String(p.peerType || '').trim().slice(0, 32),
+        String(p.username || '').trim().slice(0, 128),
+        String(p.title || '').trim().slice(0, 128),
+        ts,
+      );
+      count += 1;
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+  return count;
+}
+
+export function getTgPeerCache(chatId: string, tgUserId = ''): TgPeerCacheRow | null {
+  const db = getDb();
+  const cid = String(chatId || '').trim().slice(0, 64);
+  if (!cid) return null;
+  const uid = normalizeTgUserId(tgUserId);
+  const row = db
+    .prepare(
+      `SELECT tg_user_id, chat_id, access_hash, peer_type, username, title, updated_at
+       FROM tg_peer_cache
+       WHERE chat_id = ? AND (tg_user_id = ? OR tg_user_id = '')
+       ORDER BY CASE WHEN tg_user_id = ? THEN 0 ELSE 1 END, updated_at DESC
+       LIMIT 1`,
+    )
+    .get(cid, uid, uid) as TgPeerCacheRow | undefined;
+  if (!row) return null;
+  return {
+    tg_user_id: String(row.tg_user_id || ''),
+    chat_id: String(row.chat_id || ''),
+    access_hash: String(row.access_hash || ''),
+    peer_type: String(row.peer_type || ''),
+    username: String(row.username || ''),
+    title: String(row.title || ''),
+    updated_at: String(row.updated_at || ''),
+  };
 }
 
 export function loadAiTgSentKeys(targetChatId: string): Set<string> {
@@ -1804,7 +2707,7 @@ export function getAiFilterRecordsByIds(recordIds: number[]): AiFilterRecordRow[
   return db
     .prepare(
       `SELECT id, preset_id, preset_name, verdict, x_pair_key, x_tweet_id, author, filename,
-              media_url, thumb_url, orig_url, source_url, reason, model, created_at
+              media_url, thumb_url, orig_url, source_url, reason, model, local_path, local_pruned, created_at
        FROM ai_filter_records
        WHERE id IN (${placeholders})
        ORDER BY id DESC`,

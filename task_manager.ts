@@ -48,6 +48,9 @@ export interface AiFilterLiveState {
   batch_index: number;
   total_batches: number;
   batch_size: number;
+  prefetch_size?: number;
+  max_images?: number;
+  fetch_done?: boolean;
   total_candidates: number;
   queued_images: number;
   processed: number;
@@ -241,13 +244,26 @@ export class TaskManager {
     }
 
     const [exe, ...args] = cmd;
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUNBUFFERED: '1',
+    };
+    if (!args.includes('--proxy')) {
+      for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+        delete childEnv[k];
+      }
+      childEnv.NO_PROXY = '*';
+      childEnv.no_proxy = '*';
+    }
     let proc: ChildProcess;
     try {
       proc = spawn(exe, args, {
         cwd,
         detached: process.platform !== 'win32',
         windowsHide: true,
-        env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+        env: childEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (spawnErr) {

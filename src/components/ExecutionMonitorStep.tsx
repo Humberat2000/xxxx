@@ -112,7 +112,7 @@ function resolveLogLineDisplay(
   const raw = entry.text || '';
   const isCmdOrSummary =
     entry.level === 'cmd' ||
-    /^\s*(?:执行命令[:：]|开始任务[:：]|\[(?:AI 视觉筛选|AI 视觉筛选完成|AI 筛选|AI 完成|沙箱演练)\]|\[AI (?:第 \d+\/\d+ 批|批次 \d+\/\d+)\]|(?:正在解析目标|目标)[:：]|(?:提取配置|已载入去重|去重)[:：]|预设「.+」去重[:：]|gallery-dl\b)/i.test(
+    /^\s*(?:执行命令[:：]|开始任务[:：]|\[(?:AI 视觉筛选|AI 视觉筛选完成|AI 筛选|AI 开筛|AI 完成|预拉进度|TG 限流|TG 建群|TG 同步|TG 同步异常|限流保护|沙箱演练|试跑预览)\]|\[AI (?:第 \d+\/\d+ 批|批次 \d+\/\d+)\]|(?:正在解析目标|目标)[:：]|(?:提取配置|已载入去重|去重)[:：]|预设「.+」去重[:：]|gallery-dl\b)/i.test(
       raw,
     );
 
@@ -567,55 +567,70 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
           className="ui-view-switch flex-1 min-h-0 flex flex-col p-3 lg:p-3.5 gap-2.5 lg:gap-3 overflow-y-auto md:overflow-hidden"
         >
           {/* Live AI Vision Progress Strip */}
-          {aiFilter && (
-            <div
-              id="ai-filter-live-panel"
-              className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-rail)] p-3 space-y-2 text-xs shrink-0"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Eye className="w-3.5 h-3.5 text-[var(--ui-accent)] shrink-0" />
-                  <span className="font-semibold text-[var(--ui-text)] truncate">
-                    {aiFilter.phase === 'collecting'
-                      ? '抓图中...'
-                      : aiFilter.phase === 'done'
-                        ? 'AI 识图完成'
-                        : `第 ${Math.max(1, aiFilter.batch_index)}/${Math.max(1, aiFilter.total_batches)} 批`}
-                  </span>
-                  {aiFilter.preset_name && (
-                    <span className="text-[11px] text-[var(--ui-text-muted)] truncate max-w-[140px]">
-                      · {aiFilter.preset_name}
+          {aiFilter && (() => {
+            const hasTargetCap = typeof aiFilter.max_images === 'number' && aiFilter.max_images > 0;
+            const targetCap = hasTargetCap ? aiFilter.max_images! : 0;
+            const phaseLabel =
+              aiFilter.phase === 'collecting'
+                ? aiFilter.prefetch_size
+                  ? `预拉候选中 (${aiFilter.queued_images}/${aiFilter.prefetch_size})`
+                  : '预拉候选中...'
+                : aiFilter.phase === 'done'
+                  ? 'AI 识图完成'
+                  : aiFilter.fetch_done
+                    ? '并发识图中'
+                    : '边拉边筛中';
+            const barWidth =
+              aiFilter.phase === 'done'
+                ? 100
+                : hasTargetCap
+                  ? Math.max(6, Math.min(100, Math.round((aiFilter.matched / targetCap) * 100)))
+                  : aiFilter.queued_images > 0
+                    ? Math.max(6, Math.min(100, Math.round((aiFilter.processed / aiFilter.queued_images) * 100)))
+                    : 8;
+            return (
+              <div
+                id="ai-filter-live-panel"
+                className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-rail)] p-3 space-y-2 text-xs shrink-0"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Eye className="w-3.5 h-3.5 text-[var(--ui-accent)] shrink-0" />
+                    <span className="font-semibold text-[var(--ui-text)] truncate">{phaseLabel}</span>
+                    {aiFilter.preset_name && (
+                      <span className="text-[11px] text-[var(--ui-text-muted)] truncate max-w-[140px]">
+                        · {aiFilter.preset_name}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2.5 font-mono tabular-nums text-[11px]">
+                    {hasTargetCap ? (
+                      <span className="text-[var(--ui-text-secondary)]">
+                        已审 {aiFilter.processed}
+                      </span>
+                    ) : (
+                      <span className="text-[var(--ui-text-secondary)]">
+                        {aiFilter.processed}/{aiFilter.queued_images}
+                      </span>
+                    )}
+                    <span className="text-[var(--ui-success)]">
+                      {hasTargetCap ? `+${aiFilter.matched}/${targetCap}` : `+${aiFilter.matched}`}
                     </span>
-                  )}
+                    <span className="text-[var(--ui-warning)]">-{aiFilter.skipped}</span>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2.5 font-mono tabular-nums text-[11px]">
-                  <span className="text-[var(--ui-text-secondary)]">
-                    {aiFilter.processed}/{aiFilter.queued_images}
-                  </span>
-                  <span className="text-[var(--ui-success)]">+{aiFilter.matched}</span>
-                  <span className="text-[var(--ui-warning)]">-{aiFilter.skipped}</span>
+                <div className="w-full h-1.5 rounded-full bg-[var(--studio-track-bg)] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      aiFilter.phase !== 'done'
+                        ? 'ui-progress-active'
+                        : 'bg-[var(--ui-accent)]'
+                    }`}
+                    style={{ width: `${barWidth}%` }}
+                  />
                 </div>
-              </div>
-
-              <div className="w-full h-1.5 rounded-full bg-[var(--studio-track-bg)] overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    aiFilter.phase !== 'done'
-                      ? 'ui-progress-active'
-                      : 'bg-[var(--ui-accent)]'
-                  }`}
-                  style={{
-                    width: `${
-                      aiFilter.queued_images > 0
-                        ? Math.min(100, Math.round((aiFilter.processed / aiFilter.queued_images) * 100))
-                        : aiFilter.phase === 'done'
-                          ? 100
-                          : 8
-                    }%`,
-                  }}
-                />
-              </div>
 
               {Array.isArray(aiFilter.recent_items) && aiFilter.recent_items.length > 0 && (
                 <div className="space-y-1.5">
@@ -745,7 +760,8 @@ export const ExecutionMonitorStep: React.FC<ExecutionMonitorStepProps> = ({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* Multi-task Queue Strip */}
           {(taskQueue.length > 0 || queuePaused) && (

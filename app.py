@@ -1,9 +1,12 @@
+import asyncio
 import hashlib
 import mimetypes
 import os
 import re
 import subprocess
 import sys
+import time
+from typing import Any, Dict, Optional
 
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("application/javascript", ".mjs")
@@ -30,6 +33,7 @@ from py_backend.db import (
     list_task_runs,
     load_history_index,
     lookup_ai_record_media_urls,
+    reconcile_locally_deleted_ai_files,
     reject_passed_ai_filter_record,
     rename_ai_filter_preset_records,
     replace_custom_lexicon_entries,
@@ -57,7 +61,7 @@ from py_backend.files_service import (
 )
 from py_backend.translate_service import _is_proxy_tcp_reachable
 from py_backend.tasks import task_manager
-from py_backend.tg_service import push_ai_records_to_tg, start_tg_download_task, tg_mgr
+from py_backend.tg_service import push_ai_records_to_tg, recall_tg_messages_for_cleanup, start_tg_download_task, tg_mgr
 from py_backend.translate_service import (
     add_builtin_lexicon_category,
     add_builtin_lexicon_word,
@@ -116,11 +120,73 @@ app.mount(
 )
 
 
+_LAST_AUTO_RECONCILE_TS = 0.0
+_AUTO_RECONCILE_LOCK: Optional[asyncio.Lock] = None
+_AUTO_RECONCILE_BG_TASK: Optional[asyncio.Task] = None
+
+
+async def auto_reconcile_deleted_ai_files_and_sync_tg(
+    force: bool = False,
+    custom_dir: str = "",
+) -> Dict[str, Any]:
+    global _LAST_AUTO_RECONCILE_TS, _AUTO_RECONCILE_LOCK
+    if task_manager.is_running():
+        return {"movedToRejected": 0, "tgSentRemoved": 0, "tgRecall": None}
+    now = time.monotonic()
+    if not force and (now - _LAST_AUTO_RECONCILE_TS) < 2.0:
+        return {"movedToRejected": 0, "tgSentRemoved": 0, "tgRecall": None}
+    if _AUTO_RECONCILE_LOCK is None:
+        _AUTO_RECONCILE_LOCK = asyncio.Lock()
+    async with _AUTO_RECONCILE_LOCK:
+        if task_manager.is_running():
+            return {"movedToRejected": 0, "tgSentRemoved": 0, "tgRecall": None}
+        now2 = time.monotonic()
+        if not force and (now2 - _LAST_AUTO_RECONCILE_TS) < 2.0:
+            return {"movedToRejected": 0, "tgSentRemoved": 0, "tgRecall": None}
+        _LAST_AUTO_RECONCILE_TS = now2
+        ai_cfg = config.normalize_ai_filter_settings(config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS)
+        if custom_dir:
+            root_dir, _ = config.resolve_local_output_dir(custom_dir)
+        elif config.last_output_dir is not None:
+            root_dir = config.last_output_dir
+        else:
+            root_dir, _ = config.resolve_local_output_dir("./downloads")
+        rec_res = await asyncio.to_thread(
+            reconcile_locally_deleted_ai_files,
+            str(root_dir),
+            ai_cfg.get("ai_filter_prompt_presets") or [],
+            bool(ai_cfg.get("ai_filter_tg_delete_local", False)),
+        )
+        tg_recall = None
+        targets = rec_res.get("tgRecallTargets") or []
+        if targets:
+            tg_recall = await recall_tg_messages_for_cleanup(targets)
+        return {
+            "movedToRejected": int(rec_res.get("movedToRejected") or 0),
+            "tgSentRemoved": int(rec_res.get("tgSentRemoved") or 0),
+            "tgRecall": tg_recall,
+        }
+
+
+async def _idle_local_reconcile_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(5.0)
+            await auto_reconcile_deleted_ai_files_and_sync_tg(force=False)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+
+
 @app.on_event("startup")
 async def on_startup() -> None:
+    global _AUTO_RECONCILE_BG_TASK
     init_db()
     config.auto_sync_system_proxy()
     await tg_mgr.restore_from_disk_if_present()
+    if _AUTO_RECONCILE_BG_TASK is None or _AUTO_RECONCILE_BG_TASK.done():
+        _AUTO_RECONCILE_BG_TASK = asyncio.create_task(_idle_local_reconcile_loop())
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -163,6 +229,8 @@ npm run build</pre>
 async def api_health():
     init_db()
     config.auto_sync_system_proxy()
+    await tg_mgr.try_auto_restore_if_idle()
+    auto_sync_reconcile = await auto_reconcile_deleted_ai_files_and_sync_tg()
     bin_path = find_gallery_dl_binary()
     browser_path, browser_name = find_desktop_browser()
     hist = load_history_index()
@@ -193,6 +261,7 @@ async def api_health():
         "grok_model_params": config.normalize_ai_model_params(config.user_settings, config.DEFAULT_AI_MODEL_PARAMS, strict=False),
         "ai_filter_settings": config.normalize_ai_filter_settings(config.user_settings, config.DEFAULT_AI_FILTER_SETTINGS),
         "ai_filter_counts": get_ai_filter_counts(),
+        "auto_reconcile": auto_sync_reconcile,
         "is_windows": sys.platform == "win32",
         "history_count": hist["total"],
         "history_path": hist["path"],
@@ -830,6 +899,8 @@ async def api_open_folder(req: Request):
 @app.post("/api/run")
 async def api_run_x(req: Request):
     payload = await req.json()
+    raw_dir = str(payload.get("output_dir") or "") if isinstance(payload, dict) else ""
+    await auto_reconcile_deleted_ai_files_and_sync_tg(force=True, custom_dir=raw_dir)
     return start_x_download_task(payload)
 
 
@@ -865,6 +936,7 @@ async def api_pick_folder():
 
 @app.get("/api/downloads/list")
 async def api_downloads_list(dir: str = Query("")):
+    await auto_reconcile_deleted_ai_files_and_sync_tg(custom_dir=dir)
     return list_downloaded_files(dir)
 
 
@@ -904,12 +976,15 @@ async def api_downloads_delete(req: Request):
         target.unlink()
         invalidate_local_thumb_index_cache()
         sync_res = sync_deleted_files_with_ledgers([rel_path])
+        tg_recall = await recall_tg_messages_for_cleanup(sync_res.get("tgRecallTargets") or [])
         return {
             "ok": True,
             "deleted": rel_path,
             "message": "已删除文件",
             "historyTotal": sync_res["historyTotal"],
             "aiMovedToRejected": sync_res["aiMovedToRejected"],
+            "tgSentRemoved": sync_res.get("tgSentRemoved", 0),
+            "tgRecall": tg_recall,
             "counts": sync_res["counts"],
         }
     except Exception as exc:
@@ -927,8 +1002,11 @@ async def api_downloads_batch_delete(req: Request):
     if res.get("deletedCount", 0) > 0:
         invalidate_local_thumb_index_cache()
         sync_res = sync_deleted_files_with_ledgers(res.get("deleted") or [])
+        tg_recall = await recall_tg_messages_for_cleanup(sync_res.get("tgRecallTargets") or [])
         res["historyTotal"] = sync_res["historyTotal"]
         res["aiMovedToRejected"] = sync_res["aiMovedToRejected"]
+        res["tgSentRemoved"] = sync_res.get("tgSentRemoved", 0)
+        res["tgRecall"] = tg_recall
         res["counts"] = sync_res["counts"]
     return res
 
@@ -939,12 +1017,14 @@ async def api_backup_export(include_secrets: str = Query("0")):
     builtin_bundle = export_builtin_lexicon_bundle()
     custom_entries = export_all_custom_lexicon_entries()
     settings_bundle = config.export_user_settings_bundle(include_secrets=include_sec)
+    tg_session_bundle = tg_mgr.export_session_bundle(include_secrets=include_sec)
     return {
         "ok": True,
         "version": 1,
         "exported_at": config.now_timestamp(),
         "include_secrets": include_sec,
         "settings": settings_bundle,
+        "tg_session": tg_session_bundle,
         "builtin_lexicon": builtin_bundle,
         "custom_lexicon": custom_entries,
     }
@@ -964,6 +1044,8 @@ async def api_backup_import(req: Request):
     try:
         if import_settings_flag and isinstance(bundle.get("settings"), dict):
             summary["settings"] = config.import_user_settings_bundle(bundle["settings"])
+        if import_settings_flag and isinstance(bundle.get("tg_session"), dict):
+            summary["tg_session"] = await tg_mgr.import_session_bundle(bundle["tg_session"], try_connect=True)
         if import_lexicon_flag:
             bl = bundle.get("builtin_lexicon")
             if isinstance(bl, dict):
@@ -996,6 +1078,7 @@ async def api_downloads_file(path: str = Query(""), dir: str = Query(""), inline
 
 @app.get("/api/history")
 async def api_history_list(q: str = Query("")):
+    await auto_reconcile_deleted_ai_files_and_sync_tg()
     data = load_history_index()
     entries = data["entries"]
     ql = q.strip().lower()
@@ -1022,7 +1105,8 @@ async def api_history_delete(req: Request):
         raw=body.get("raw") if isinstance(body.get("raw"), str) else None,
         clear_all=bool(body.get("clearAll")),
     )
-    return {"ok": True, **res}
+    tg_recall = await recall_tg_messages_for_cleanup(res.pop("tgRecallTargets", []) or [])
+    return {"ok": True, **res, "tgRecall": tg_recall}
 
 
 @app.post("/api/history/open")
@@ -1044,7 +1128,9 @@ async def api_ai_filter_records(
     verdict: str = Query("all"),
     q: str = Query(""),
     preset_id: str = Query(""),
+    output_dir: str = Query(""),
 ):
+    await auto_reconcile_deleted_ai_files_and_sync_tg(custom_dir=output_dir)
     data = list_ai_filter_records(verdict, q, preset_id)
     return {"ok": True, **data}
 
@@ -1061,7 +1147,8 @@ async def api_ai_filter_records_delete(req: Request):
         preset_id=raw_pid if isinstance(raw_pid, str) else None,
         clear_all=bool(body.get("clearAll")),
     )
-    return {"ok": True, **res}
+    tg_recall = await recall_tg_messages_for_cleanup(res.pop("tgRecallTargets", []) or [])
+    return {"ok": True, **res, "tgRecall": tg_recall}
 
 
 @app.post("/api/ai-filter/records/reject")
@@ -1096,7 +1183,8 @@ async def api_ai_filter_records_reject(req: Request):
         )
 
     res = reject_passed_ai_filter_record(record_id, str(body.get("reason") or ""))
-    return {"ok": True, "deletedFile": deleted_file, **res}
+    tg_recall = await recall_tg_messages_for_cleanup(res.pop("tgRecallTargets", []) or [])
+    return {"ok": True, "deletedFile": deleted_file, **res, "tgRecall": tg_recall}
 
 
 @app.post("/api/ai-filter/rescue")
@@ -1308,12 +1396,8 @@ async def api_media_thumbnail(
     if tg_live_match and tg_mgr.stage == "authorized" and tg_mgr.client:
         tg_cid_str, tg_mid_str = tg_live_match.group(1), tg_live_match.group(2)
         try:
-            client = tg_mgr.client
-            if not client.is_connected():
-                await client.connect()
-            ent = tg_mgr.entity_map.get(tg_cid_str) or await client.get_entity(
-                int(tg_cid_str) if re.match(r"^-?\d+$", tg_cid_str) else tg_cid_str
-            )
+            client = await tg_mgr.ensure_connected()
+            ent = await tg_mgr.resolve_peer_entity(tg_cid_str, client=client)
             msg = await client.get_messages(ent, ids=int(tg_mid_str))
             if msg:
                 raw_tg_bytes = b""
@@ -1350,7 +1434,7 @@ async def api_media_thumbnail(
         x_proxy = config.normalize_proxy_url(x_proxy) if x_proxy else ""
     except Exception:
         x_proxy = ""
-    proxy_routes = [x_proxy, ""] if x_proxy else [""]
+    proxy_routes = config.build_proxy_route_candidates(x_proxy, prefer_proxy=True, include_socks5h=True)
 
     if not any(raw_urls) and eff_tid:
         syn_key = f"{eff_tid}:{eff_pair}"
@@ -1466,6 +1550,7 @@ async def api_media_thumbnail(
 
 @app.get("/api/tg/status")
 async def api_tg_status():
+    await tg_mgr.try_auto_restore_if_idle()
     return tg_mgr.get_status()
 
 
@@ -1496,6 +1581,42 @@ async def api_tg_verify_password(req: Request):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.post("/api/tg/auth/session")
+async def api_tg_login_session(req: Request):
+    body = await req.json()
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        return await tg_mgr.login_with_session(
+            str(body.get("session_string") or body.get("sessionString") or ""),
+            body.get("api_id") if body.get("api_id") is not None else body.get("apiId"),
+            str(body.get("api_hash") or body.get("apiHash") or ""),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/tg/auth/export-session")
+async def api_tg_export_session():
+    bundle = tg_mgr.export_session_bundle(include_secrets=True)
+    if not bundle or not bundle.get("session_string"):
+        raise HTTPException(status_code=400, detail="当前没有可导出的 Telegram StringSession（请先完成一次登录）")
+    return {"ok": True, **bundle}
+
+
+@app.post("/api/tg/auth/restore")
+async def api_tg_restore_session():
+    ok = await tg_mgr.try_auto_restore_if_idle(force=True)
+    if not ok and tg_mgr.stage != "authorized":
+        raise HTTPException(status_code=400, detail="本地保存的 StringSession 恢复失败或已过期，请重新登录")
+    return {
+        "ok": True,
+        **tg_mgr.get_status(),
+        "dialogs": tg_mgr.dialogs,
+        "folders": tg_mgr.folders,
+    }
+
+
 @app.post("/api/tg/auth/logout")
 async def api_tg_logout():
     await tg_mgr.logout()
@@ -1517,6 +1638,8 @@ async def api_tg_dialogs(refresh: str = Query("0")):
 @app.post("/api/tg/run")
 async def api_tg_run(req: Request):
     payload = await req.json()
+    raw_dir = str(payload.get("output_dir") or "") if isinstance(payload, dict) else ""
+    await auto_reconcile_deleted_ai_files_and_sync_tg(force=True, custom_dir=raw_dir)
     return await start_tg_download_task(payload)
 
 

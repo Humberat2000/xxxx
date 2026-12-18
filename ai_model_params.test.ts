@@ -8,12 +8,14 @@ import {
   countCustomizedExtraModelParams,
   countCustomizedModalParams,
   countVisibleModelParams,
+  DEFAULT_AI_FILTER_PREFETCH_SIZE,
   DEFAULT_AI_FILTER_PROMPT_PRESETS,
   DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
   DEFAULT_AI_MODEL_PARAMS,
   DEFAULT_AI_MODELS,
   getModelParamProfile,
   isRemovedMediaModel,
+  normalizeAiFilterPrefetchSize,
   normalizeAiFilterPromptPresets,
   normalizeAiFilterSettings,
   normalizeAiModelParams,
@@ -563,7 +565,22 @@ test('normalizeAiFilterSettings normalizes Telegram sync fields and renderAiTgGr
   assert.ok(renderAiTgGroupTitle('{preset}', 'A'.repeat(200)).length <= 128);
 });
 
+test('normalizeAiFilterPrefetchSize clamps bounds and normalizeAiFilterSettings preserves ai_filter_prefetch_size', () => {
+  assert.equal(DEFAULT_AI_FILTER_PREFETCH_SIZE, 100);
+  assert.equal(normalizeAiFilterPrefetchSize(undefined), 100);
+  assert.equal(normalizeAiFilterPrefetchSize('abc'), 100);
+  assert.equal(normalizeAiFilterPrefetchSize(0), 100);
+  assert.equal(normalizeAiFilterPrefetchSize(-5), 100);
+  assert.equal(normalizeAiFilterPrefetchSize(999), 500);
+  assert.equal(normalizeAiFilterPrefetchSize('64'), 64);
+  assert.equal(normalizeAiFilterPrefetchSize('64.7'), 65);
 
+  const defaulted = normalizeAiFilterSettings({});
+  assert.equal(defaulted.ai_filter_prefetch_size, 100);
 
+  const custom = normalizeAiFilterSettings({ ai_filter_prefetch_size: 40 });
+  assert.equal(custom.ai_filter_prefetch_size, 40);
 
-
+  const partial = normalizeAiFilterSettings({ ai_filter_enabled: true }, custom);
+  assert.equal(partial.ai_filter_prefetch_size, 40);
+});

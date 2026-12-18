@@ -249,6 +249,7 @@ const INITIAL_SAVE_OPTS: SaveOptionsState = {
   advNoSkip: false,
   aiFilterEnabled: DEFAULT_AI_FILTER_SETTINGS.ai_filter_enabled,
   aiFilterBatchSize: DEFAULT_AI_FILTER_SETTINGS.ai_filter_batch_size,
+  aiFilterPrefetchSize: DEFAULT_AI_FILTER_SETTINGS.ai_filter_prefetch_size,
   aiFilterPrompt: DEFAULT_AI_FILTER_SETTINGS.ai_filter_prompt,
   aiFilterPromptPresets: DEFAULT_AI_FILTER_SETTINGS.ai_filter_prompt_presets,
   aiFilterActivePresetId: DEFAULT_AI_FILTER_SETTINGS.ai_filter_active_preset_id || 'preset-default',
@@ -426,6 +427,8 @@ export function App() {
   const [tgDialogs, setTgDialogs] = useState<TgDialogItem[]>([]);
   const [tgDialogsLoading, setTgDialogsLoading] = useState(false);
   const [tgFolders, setTgFolders] = useState<TgDialogFolder[]>([]);
+  const lastAutoSyncedTgKeyRef = useRef<string>('');
+  const tgDialogsSyncInFlightRef = useRef<boolean>(false);
   const [historyCount, setHistoryCount] = useState(0);
   const [lexiconEntries, setLexiconEntries] = useState<BuiltinLexiconEntry[]>(INITIAL_LEXICON_ENTRIES);
   const [lexiconWords, setLexiconWords] = useState<string[]>(INITIAL_LEXICON_ZH_WORDS);
@@ -464,6 +467,7 @@ export function App() {
       {
         ai_filter_enabled: saved.aiFilterEnabled,
         ai_filter_batch_size: saved.aiFilterBatchSize,
+        ai_filter_prefetch_size: saved.aiFilterPrefetchSize,
         ai_filter_prompt: saved.aiFilterPrompt,
         ai_filter_prompt_presets: saved.aiFilterPromptPresets,
         ai_filter_active_preset_id: saved.aiFilterActivePresetId,
@@ -496,6 +500,7 @@ export function App() {
       skipExistingByName: typeof saved.skipExistingByName === 'boolean' ? saved.skipExistingByName : true,
       aiFilterEnabled: aiSaved.ai_filter_enabled,
       aiFilterBatchSize: aiSaved.ai_filter_batch_size,
+      aiFilterPrefetchSize: aiSaved.ai_filter_prefetch_size,
       aiFilterPrompt: aiSaved.ai_filter_prompt,
       aiFilterPromptPresets: aiSaved.ai_filter_prompt_presets,
       aiFilterActivePresetId: aiSaved.ai_filter_active_preset_id || '',
@@ -600,6 +605,7 @@ export function App() {
   const [toast, setToast] = useState<WorkflowToastItem | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const lastNotifiedTaskEndRef = useRef<string>('');
+  const lastFocusHealthRefreshRef = useRef<number>(0);
 
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current !== null) {
@@ -757,6 +763,8 @@ export function App() {
   // Refresh Telegram dialogs
   const refreshTgDialogs = useCallback(
     async (force = false) => {
+      if (tgDialogsSyncInFlightRef.current && !force) return;
+      tgDialogsSyncInFlightRef.current = true;
       setTgDialogsLoading(true);
       try {
         const res = await consoleApi.getTgDialogs(force);
@@ -782,6 +790,7 @@ export function App() {
           });
         }
       } finally {
+        tgDialogsSyncInFlightRef.current = false;
         setTgDialogsLoading(false);
       }
     },
@@ -817,6 +826,23 @@ export function App() {
           byPreset: data.ai_filter_counts.byPreset || {},
         });
       }
+      if (data.auto_reconcile && Number(data.auto_reconcile.movedToRejected || 0) > 0) {
+        const moved = Number(data.auto_reconcile.movedToRejected || 0);
+        const recalled = Number(data.auto_reconcile.tgRecall?.deleted || 0);
+        const tgOffline = Boolean(
+          data.auto_reconcile.tgRecall?.skippedOffline &&
+            (data.auto_reconcile.tgRecall?.attempted || data.auto_reconcile.tgSentRemoved),
+        );
+        const extra =
+          recalled > 0
+            ? `，并撤回 ${recalled} 条 TG 群消息`
+            : tgOffline
+              ? '（已清理 TG 去重，未登录跳过撤回）'
+              : data.auto_reconcile.tgSentRemoved
+                ? '（已清理 TG 发送去重）'
+                : '';
+        appendUiLog(`检测到本地图片已删除：已自动将 ${moved} 条 AI 通过记录移入淘汰${extra}`, 'info');
+      }
       if (!aiFilterPendingRef.current && data.ai_filter_settings && typeof data.ai_filter_settings === 'object') {
         const syncedAi = normalizeAiFilterSettings(data.ai_filter_settings, DEFAULT_AI_FILTER_SETTINGS);
         const sameIds = (a?: string[], b?: string[]) => {
@@ -828,6 +854,7 @@ export function App() {
           if (
             prev.aiFilterEnabled === syncedAi.ai_filter_enabled &&
             prev.aiFilterBatchSize === syncedAi.ai_filter_batch_size &&
+            prev.aiFilterPrefetchSize === syncedAi.ai_filter_prefetch_size &&
             prev.aiFilterPrompt === syncedAi.ai_filter_prompt &&
             areAiFilterPromptPresetsEqual(prev.aiFilterPromptPresets, syncedAi.ai_filter_prompt_presets) &&
             prev.aiFilterActivePresetId === (syncedAi.ai_filter_active_preset_id || '') &&
@@ -852,6 +879,7 @@ export function App() {
             ...prev,
             aiFilterEnabled: syncedAi.ai_filter_enabled,
             aiFilterBatchSize: syncedAi.ai_filter_batch_size,
+            aiFilterPrefetchSize: syncedAi.ai_filter_prefetch_size,
             aiFilterPrompt: syncedAi.ai_filter_prompt,
             aiFilterPromptPresets: syncedAi.ai_filter_prompt_presets,
             aiFilterActivePresetId: syncedAi.ai_filter_active_preset_id || '',
@@ -874,15 +902,24 @@ export function App() {
       }
       if (data.telegram) {
         setTgStatus(data.telegram);
-        if (data.telegram.isAuthorized && tgDialogs.length === 0 && data.telegram.dialogsCount > 0) {
-          refreshTgDialogs(false);
+        if (data.telegram.isAuthorized) {
+          const syncKey = `${data.telegram.user?.id || data.telegram.phoneMasked || ''}|${data.telegram.dialogsCount}`;
+          if (
+            !tgDialogsSyncInFlightRef.current &&
+            (lastAutoSyncedTgKeyRef.current !== syncKey || (data.telegram.dialogsCount > 0 && tgDialogs.length === 0))
+          ) {
+            lastAutoSyncedTgKeyRef.current = syncKey;
+            void refreshTgDialogs(false);
+          }
+        } else {
+          lastAutoSyncedTgKeyRef.current = '';
         }
       }
     } catch {
       setBackendAvailable(false);
       setHealthLoaded(true);
     }
-  }, [tgDialogs.length, refreshTgDialogs]);
+  }, [tgDialogs.length, refreshTgDialogs, appendUiLog]);
 
   const persistAiFilterSettings = useCallback(
     async (next: AiFilterSettings) => {
@@ -910,6 +947,7 @@ export function App() {
       const hasAiField =
         'aiFilterEnabled' in patch ||
         'aiFilterBatchSize' in patch ||
+        'aiFilterPrefetchSize' in patch ||
         'aiFilterPrompt' in patch ||
         'aiFilterPromptPresets' in patch ||
         'aiFilterActivePresetId' in patch ||
@@ -936,6 +974,7 @@ export function App() {
             {
               ai_filter_enabled: next.aiFilterEnabled,
               ai_filter_batch_size: next.aiFilterBatchSize,
+              ai_filter_prefetch_size: next.aiFilterPrefetchSize,
               ai_filter_prompt: next.aiFilterPrompt,
               ai_filter_prompt_presets: next.aiFilterPromptPresets,
               ai_filter_active_preset_id: next.aiFilterActivePresetId,
@@ -1057,16 +1096,30 @@ export function App() {
               },
             };
           });
-          appendUiLog(
-            `AI 识图错杀补下载完成：成功 ${savedTotal} 张${failedTotal ? `，失败 ${failedTotal} 张` : ''}。`,
-            'success',
-          );
+          const tgPushParts: string[] = [];
+          if (res.tgPush?.enabled) {
+            if (res.tgPush.skippedOffline) {
+              tgPushParts.push('TG 未登录已跳过同步推送');
+            } else {
+              if (res.tgPush.sentCount > 0) tgPushParts.push(`已同步推送 TG ${res.tgPush.sentCount} 张`);
+              if (res.tgPush.skippedDupCount > 0) tgPushParts.push(`跳过 TG 重复 ${res.tgPush.skippedDupCount} 张`);
+              if (res.tgPush.failedCount > 0) tgPushParts.push(`TG 推送失败 ${res.tgPush.failedCount} 张`);
+              if (res.tgPush.deletedLocalCount > 0) tgPushParts.push(`已清理本地原图 ${res.tgPush.deletedLocalCount} 张`);
+              if (tgPushParts.length === 0 && res.tgPush.error) tgPushParts.push(`TG 同步推送失败：${res.tgPush.error}`);
+            }
+          }
+          const tgSuffix = tgPushParts.length > 0 ? `，${tgPushParts.join('、')}` : '';
+          const rescueMsg = `AI 识图错杀补下载完成：成功 ${savedTotal} 张${failedTotal ? `，失败 ${failedTotal} 张` : ''}${tgSuffix}`;
+          appendUiLog(`${rescueMsg}。`, 'success');
           showToast({
             tone: 'success',
-            message: `AI 错杀补下载完成：成功 ${savedTotal} 张${failedTotal ? `，失败 ${failedTotal} 张` : ''}`,
+            message: rescueMsg,
             actionLabel: '查看已下载',
             onAction: () => setDownloadsModalOpen(true),
           });
+          if ((res.tgPush?.sentCount || 0) > 0) {
+            void refreshTgDialogs(false);
+          }
           refreshHealth();
         } else {
           const errMsg =
@@ -1105,6 +1158,7 @@ export function App() {
       saveOpts.aiFilterPromptPresets,
       appendUiLog,
       refreshHealth,
+      refreshTgDialogs,
       showToast,
     ],
   );
@@ -1746,9 +1800,21 @@ export function App() {
         // ignore if offline
       });
 
+    const triggerFocusHealthRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusHealthRefreshRef.current < 2500) return;
+      lastFocusHealthRefreshRef.current = now;
+      void refreshHealth();
+    };
+    window.addEventListener('focus', triggerFocusHealthRefresh);
+    document.addEventListener('visibilitychange', triggerFocusHealthRefresh);
+
     const healthInterval = window.setInterval(refreshHealth, 10000);
     return () => {
       window.clearInterval(healthInterval);
+      window.removeEventListener('focus', triggerFocusHealthRefresh);
+      document.removeEventListener('visibilitychange', triggerFocusHealthRefresh);
       if (statusTimerRef.current !== null) {
         window.clearInterval(statusTimerRef.current);
       }
@@ -3218,6 +3284,7 @@ export function App() {
         no_skip: saveOpts.advNoSkip,
         ai_filter_enabled: saveOpts.aiFilterEnabled,
         ai_filter_batch_size: saveOpts.aiFilterBatchSize,
+        ai_filter_prefetch_size: saveOpts.aiFilterPrefetchSize,
         ai_filter_prompt: aiRes.resolvedPrompt || saveOpts.aiFilterPrompt,
         ai_filter_active_preset_id: aiRes.resolvedActivePreset?.id || '',
         ai_filter_active_preset_name: aiRes.resolvedActivePreset?.name || '',
@@ -3331,6 +3398,7 @@ export function App() {
       tg_filename_template: tgTpl,
       ai_filter_enabled: saveOpts.aiFilterEnabled,
       ai_filter_batch_size: saveOpts.aiFilterBatchSize,
+      ai_filter_prefetch_size: saveOpts.aiFilterPrefetchSize,
       ai_filter_prompt: aiRes.resolvedPrompt || saveOpts.aiFilterPrompt,
       ai_filter_active_preset_id: aiRes.resolvedActivePreset?.id || '',
       ai_filter_active_preset_name: aiRes.resolvedActivePreset?.name || '',
@@ -3717,6 +3785,7 @@ export function App() {
           onLogoutTg={async () => {
             try {
               await consoleApi.tgLogout();
+              lastAutoSyncedTgKeyRef.current = '';
               setTgDialogs([]);
               setTgFolders([]);
               refreshHealth();
@@ -4047,6 +4116,7 @@ export function App() {
           showToast({ tone: 'success', message: 'Telegram 账号已登录，对话列表已同步' });
         }}
         onLoggedOut={() => {
+          lastAutoSyncedTgKeyRef.current = '';
           setTgDialogs([]);
           setTgFolders([]);
           refreshHealth();
@@ -4083,6 +4153,8 @@ export function App() {
         }}
         onAiPushedToTg={(msg) => {
           appendUiLog(msg, 'success');
+          void refreshTgDialogs(false);
+          refreshHealth();
           showToast({ tone: 'success', message: msg });
         }}
         outputDir={saveOpts.outputDir}

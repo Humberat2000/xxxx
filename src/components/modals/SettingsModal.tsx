@@ -239,6 +239,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     builtinCategoriesCount: number;
     builtinEntriesCount: number;
     customLexiconCount: number;
+    hasTgSession: boolean;
+    hasTgMeta: boolean;
   } | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -660,9 +662,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ? (obj.builtin_lexicon as Record<string, unknown>)
           : null;
       const customArr = Array.isArray(obj.custom_lexicon) ? obj.custom_lexicon : [];
+      const tgSessionObj =
+        obj.tg_session && typeof obj.tg_session === 'object' && !Array.isArray(obj.tg_session)
+          ? (obj.tg_session as Record<string, unknown>)
+          : null;
 
-      if (!settingsObj && !builtinObj && customArr.length === 0) {
-        setFeedback({ kind: 'error', text: '备份文件中未检测到 settings、builtin_lexicon 或 custom_lexicon 字段。' });
+      if (!settingsObj && !builtinObj && customArr.length === 0 && !tgSessionObj) {
+        setFeedback({ kind: 'error', text: '备份文件中未检测到 settings、tg_session、builtin_lexicon 或 custom_lexicon 字段。' });
         return;
       }
 
@@ -670,6 +676,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const modelsCount = Array.isArray(settingsObj?.ai_models) ? settingsObj.ai_models.length : 0;
       const builtinCategoriesCount = Array.isArray(builtinObj?.categories) ? builtinObj.categories.length : 0;
       const builtinEntriesCount = Array.isArray(builtinObj?.entries) ? builtinObj.entries.length : 0;
+      const hasTgSession = Boolean(typeof tgSessionObj?.session_string === 'string' && tgSessionObj.session_string.trim());
+      const hasTgMeta = Boolean(tgSessionObj?.hasSavedSession || tgSessionObj?.api_id);
 
       setImportDraft({
         fileName: file.name,
@@ -681,6 +689,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         builtinCategoriesCount,
         builtinEntriesCount,
         customLexiconCount: customArr.length,
+        hasTgSession,
+        hasTgMeta,
       });
     } catch {
       setFeedback({ kind: 'error', text: '读取或解析备份 JSON 失败，请检查文件是否完整。' });
@@ -707,6 +717,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (imp.settings) {
         summaryParts.push(`设置 (${imp.settings.groups_count ?? 0} 个 API 组)`);
       }
+      if (imp.tg_session) {
+        if (imp.tg_session.imported) {
+          summaryParts.push(
+            imp.tg_session.connected
+              ? 'TG 会话已导入并连接'
+              : imp.tg_session.error
+                ? `TG 会话已导入（离线待连接：${imp.tg_session.error}）`
+                : 'TG 会话已导入（离线待连接）',
+          );
+        } else if (imp.tg_session.error) {
+          summaryParts.push(`TG 会话导入异常：${imp.tg_session.error}`);
+        }
+      }
       if (imp.builtin_lexicon) {
         summaryParts.push(`内置词库 ${imp.builtin_lexicon.entriesCount ?? 0} 词`);
       }
@@ -718,7 +741,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onBackupImported?.();
       setImportDraft(null);
       setFeedback({
-        kind: 'success',
+        kind: imp.tg_session?.error && !imp.tg_session?.imported ? 'info' : 'success',
         text: `备份导入完成（${importMode === 'overwrite' ? '覆盖模式' : '合并模式'}）：${summaryParts.join(' · ') || '已更新'}`,
       });
     } catch (err) {
@@ -1320,7 +1343,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         导出备份
                       </h4>
                       <p className="text-xs text-[var(--ui-text-muted)] mt-0.5">
-                        导出配置、词库与翻译记忆。
+                        导出配置、词库、翻译记忆与 Telegram 会话。
                       </p>
                     </div>
                     <button
@@ -1337,12 +1360,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs text-[var(--ui-text-secondary)]">
                     <input
+                      id="opt-backup-include-secrets"
                       type="checkbox"
                       checked={backupIncludeSecrets}
                       onChange={(e) => setBackupIncludeSecrets(e.target.checked)}
                       className="ui-accent-checkbox rounded border-[var(--ui-border-strong)]"
                     />
-                    <span>包含 auth_token 与 API Key</span>
+                    <span>包含 auth_token、TG StringSession 与 API Key</span>
                   </label>
                 </div>
 
@@ -1353,7 +1377,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         恢复备份
                       </h4>
                       <p className="text-xs text-[var(--ui-text-muted)] mt-0.5">
-                        脱敏备份不会覆盖本地密钥。
+                        脱敏备份不会覆盖本地密钥或 TG StringSession。
                       </p>
                     </div>
                     <input
@@ -1385,7 +1409,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-[var(--ui-text-secondary)]">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-[11px] text-[var(--ui-text-secondary)]">
                         <div className="px-2.5 py-1.5 rounded bg-[var(--ui-surface)] border border-[var(--ui-border)]">
                           API 分组：{importDraft.groupsCount}
                         </div>
@@ -1397,6 +1421,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
                         <div className="px-2.5 py-1.5 rounded bg-[var(--ui-surface)] border border-[var(--ui-border)]">
                           自定义记忆：{importDraft.customLexiconCount} 条
+                        </div>
+                        <div className="px-2.5 py-1.5 rounded bg-[var(--ui-surface)] border border-[var(--ui-border)] col-span-2 sm:col-span-1">
+                          TG 会话：{importDraft.hasTgSession ? '含 StringSession' : importDraft.hasTgMeta ? '已保存元信息' : '无'}
                         </div>
                       </div>
 

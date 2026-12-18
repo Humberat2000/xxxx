@@ -9,6 +9,7 @@ import {
   LEGACY_ARCHIVE_PRESET_NAME,
   normalizeAiFilterBatchSize,
   normalizeAiFilterMaxImages,
+  normalizeAiFilterPrefetchSize,
   renderAiTgGroupTitle,
   sanitizePresetFolderName,
 } from '../../ai_model_params';
@@ -111,8 +112,10 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
   isActive = true,
 }) => {
   const [batchSizeDraft, setBatchSizeDraft] = useState(() => String(saveOpts.aiFilterBatchSize));
+  const [prefetchSizeDraft, setPrefetchSizeDraft] = useState(() => String(saveOpts.aiFilterPrefetchSize));
   const [maxImagesDraft, setMaxImagesDraft] = useState(() => String(saveOpts.aiFilterMaxImages));
   const [editingBatchSize, setEditingBatchSize] = useState(false);
+  const [editingPrefetchSize, setEditingPrefetchSize] = useState(false);
   const [editingMaxImages, setEditingMaxImages] = useState(false);
   const [addingPreset, setAddingPreset] = useState(false);
   const [presetNameDraft, setPresetNameDraft] = useState('');
@@ -155,6 +158,12 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
       setBatchSizeDraft(String(saveOpts.aiFilterBatchSize));
     }
   }, [saveOpts.aiFilterBatchSize, editingBatchSize]);
+
+  useEffect(() => {
+    if (!editingPrefetchSize) {
+      setPrefetchSizeDraft(String(saveOpts.aiFilterPrefetchSize));
+    }
+  }, [saveOpts.aiFilterPrefetchSize, editingPrefetchSize]);
 
   useEffect(() => {
     if (!editingMaxImages) {
@@ -616,18 +625,19 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
         )}
 
         {/* Numeric + Policy Controls Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div>
             <label
               htmlFor="opt-ai-filter-batch-size"
               className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5"
             >
-              单批并发
+              并发识图数
             </label>
             <input
               id="opt-ai-filter-batch-size"
               type="number"
               min={1}
+              max={100}
               step={1}
               value={batchSizeDraft}
               onFocus={() => setEditingBatchSize(true)}
@@ -648,6 +658,44 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                 onUpdateSaveOpts({ aiFilterBatchSize: committed });
                 setBatchSizeDraft(String(committed));
               }}
+              title="同时进行的 AI 识图并发数（滑动补位，先完成先处理下一张）"
+              className="ui-input-base w-full h-9 px-3 rounded-lg text-xs font-mono tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="opt-ai-filter-prefetch-size"
+              className="block text-xs font-medium text-[var(--ui-text-secondary)] mb-1.5"
+            >
+              起筛预拉数
+            </label>
+            <input
+              id="opt-ai-filter-prefetch-size"
+              type="number"
+              min={1}
+              max={500}
+              step={1}
+              value={prefetchSizeDraft}
+              onFocus={() => setEditingPrefetchSize(true)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setPrefetchSizeDraft(raw);
+                const trimmed = raw.trim();
+                if (/^\d+$/.test(trimmed)) {
+                  const parsed = Number(trimmed);
+                  if (Number.isFinite(parsed) && parsed >= 1) {
+                    onUpdateSaveOpts({ aiFilterPrefetchSize: normalizeAiFilterPrefetchSize(parsed) });
+                  }
+                }
+              }}
+              onBlur={() => {
+                setEditingPrefetchSize(false);
+                const committed = normalizeAiFilterPrefetchSize(prefetchSizeDraft);
+                onUpdateSaveOpts({ aiFilterPrefetchSize: committed });
+                setPrefetchSizeDraft(String(committed));
+              }}
+              title="先拉取到指定数量即刻开筛，后台继续边拉边筛（不足则拉完立刻开筛）"
               className="ui-input-base w-full h-9 px-3 rounded-lg text-xs font-mono tabular-nums"
             />
           </div>
@@ -1304,7 +1352,14 @@ export const AiVisionFilterPanel: React.FC<AiVisionFilterPanelProps> = ({
                   <button
                     id="btn-ai-tg-mode-existing"
                     type="button"
-                    onClick={() => onUpdateSaveOpts({ aiFilterTgTargetMode: 'existing' })}
+                    onClick={() =>
+                      onUpdateSaveOpts({
+                        aiFilterTgTargetMode: 'existing',
+                        ...(saveOpts.aiFilterTgTargetChatId
+                          ? {}
+                          : { aiFilterTgTargetChatId: 'me', aiFilterTgTargetTitle: 'Saved Messages' }),
+                      })
+                    }
                     className={`h-7 px-2.5 rounded-md text-xs cursor-pointer whitespace-nowrap transition-colors ${
                       saveOpts.aiFilterTgTargetMode === 'existing'
                         ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent-text)] font-medium'

@@ -48,10 +48,55 @@ export interface TgStatus {
   stage: 'idle' | 'awaiting_code' | 'awaiting_password' | 'authorized';
   isAuthorized: boolean;
   apiIdConfigured?: boolean;
+  apiIdSaved?: number | null;
+  hasSavedSession?: boolean;
   phoneMasked: string;
   user: TgUserInfo | null;
   dialogsCount: number;
   lastError: string;
+}
+
+export interface TgRecallSummary {
+  attempted: number;
+  deleted: number;
+  failedChats: number;
+  skippedOffline: boolean;
+}
+
+export interface TgPushRescueSummary {
+  enabled: boolean;
+  skippedOffline: boolean;
+  sentCount: number;
+  skippedDupCount: number;
+  failedCount: number;
+  deletedLocalCount: number;
+  targets: Array<{
+    chat_id?: string;
+    title?: string;
+    targetTitle?: string;
+    created?: boolean;
+    preset_id?: string;
+    preset_name?: string;
+    sent?: number;
+    forwarded?: number;
+    uploaded?: number;
+    skipped_dup?: number;
+    skippedDup?: number;
+    failed?: number;
+  }>;
+  error?: string;
+}
+
+export interface TgSessionExportBundle {
+  ok?: boolean;
+  hasSavedSession?: boolean;
+  api_id?: number;
+  api_hash?: string;
+  phone_number?: string;
+  phone_masked?: string;
+  user_id?: string;
+  username?: string;
+  session_string?: string;
 }
 
 export interface TgDialogItem {
@@ -101,6 +146,11 @@ export interface HealthData {
   grok_model_params?: AiModelParams;
   ai_filter_settings?: AiFilterSettings;
   ai_filter_counts?: AiFilterCounts;
+  auto_reconcile?: {
+    movedToRejected?: number;
+    tgSentRemoved?: number;
+    tgRecall?: TgRecallSummary | null;
+  };
   is_windows?: boolean;
   history_count?: number;
   history_path?: string;
@@ -166,6 +216,9 @@ export interface AiFilterLiveStatus {
   batch_index: number;
   total_batches: number;
   batch_size: number;
+  prefetch_size?: number;
+  max_images?: number;
+  fetch_done?: boolean;
   total_candidates: number;
   queued_images: number;
   processed: number;
@@ -221,6 +274,7 @@ export interface SettingsData {
   grok_use_proxy?: boolean;
   ai_filter_enabled?: boolean;
   ai_filter_batch_size?: number;
+  ai_filter_prefetch_size?: number;
   ai_filter_prompt?: string;
   ai_filter_prompt_presets?: AiFilterPromptPreset[];
   ai_filter_active_preset_id?: string;
@@ -438,6 +492,7 @@ export interface SaveOptionsState {
   advNoSkip: boolean;
   aiFilterEnabled: boolean;
   aiFilterBatchSize: number;
+  aiFilterPrefetchSize: number;
   aiFilterPrompt: string;
   aiFilterPromptPresets: AiFilterPromptPreset[];
   aiFilterActivePresetId: string;
@@ -551,6 +606,7 @@ export interface BackupExportBundle {
   exported_at: string;
   include_secrets: boolean;
   settings: Record<string, unknown>;
+  tg_session?: TgSessionExportBundle | null;
   builtin_lexicon: {
     categories: string[];
     entries: BuiltinLexiconEntry[];
@@ -563,6 +619,7 @@ export interface BackupImportResult {
   imported: {
     mode: 'merge' | 'overwrite';
     settings?: { proxy_updated?: boolean; models_count?: number; groups_count?: number };
+    tg_session?: { imported?: boolean; connected?: boolean; reason?: string; error?: string };
     builtin_lexicon?: { categoriesCount?: number; entriesCount?: number; importedCount?: number };
     custom_lexicon?: { importedCount?: number; totalCount?: number; imported?: number; total?: number };
   };

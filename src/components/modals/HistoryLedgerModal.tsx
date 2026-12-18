@@ -22,6 +22,8 @@ import type {
   AiFilterRecord,
   HistoryEntry,
   TgDialogItem,
+  TgPushRescueSummary,
+  TgRecallSummary,
   TgStatus,
 } from '../../types/console';
 import { extractTweetIdFromText, openExternalSafe, resolveRecordJumpUrl } from '../../utils/xQuery';
@@ -59,6 +61,36 @@ interface PreviewTarget {
 }
 
 const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|mkv|avi|ts|flv|wmv|m3u8|mpd|gifv|3gp|ogv)$/i;
+
+function formatTgRecallSuffix(recall?: TgRecallSummary, tgSentRemoved?: number): string {
+  const parts: string[] = [];
+  const deleted = Number(recall?.deleted || 0);
+  const attempted = Number(recall?.attempted || 0);
+  const failedChats = Number(recall?.failedChats || 0);
+  if (deleted > 0) {
+    parts.push(`并撤回 ${deleted} 条 TG 群消息`);
+  } else if (recall?.skippedOffline && (attempted > 0 || (tgSentRemoved || 0) > 0)) {
+    parts.push('TG 未登录已跳过群消息撤回');
+  } else if ((tgSentRemoved || 0) > 0 && failedChats === 0) {
+    parts.push('已清理 TG 发送去重记录');
+  }
+  if (failedChats > 0) {
+    parts.push(`${failedChats} 个 TG 对话撤回失败`);
+  }
+  return parts.length > 0 ? `（${parts.join('，')}）` : '';
+}
+
+function formatTgPushSuffix(tgPush?: TgPushRescueSummary | null): string {
+  if (!tgPush || !tgPush.enabled) return '';
+  if (tgPush.skippedOffline) return '，TG 未登录已跳过同步推送';
+  const parts: string[] = [];
+  if (tgPush.sentCount > 0) parts.push(`已同步推送 TG ${tgPush.sentCount} 张`);
+  if (tgPush.skippedDupCount > 0) parts.push(`跳过 TG 重复 ${tgPush.skippedDupCount} 张`);
+  if (tgPush.failedCount > 0) parts.push(`TG 推送失败 ${tgPush.failedCount} 张`);
+  if (tgPush.deletedLocalCount > 0) parts.push(`已清理本地原图 ${tgPush.deletedLocalCount} 张`);
+  if (parts.length === 0 && tgPush.error) return `，TG 同步推送失败：${tgPush.error}`;
+  return parts.length > 0 ? `，${parts.join('、')}` : '';
+}
 
 const LedgerThumbnail: React.FC<{
   src: string;
@@ -262,6 +294,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
           verdict,
           q.trim(),
           presetId && presetId !== 'all' ? presetId : '',
+          outputDir.trim() || '',
         );
         if (seq !== loadSeqRef.current) return;
         setAiRecords(res.records || []);
@@ -278,7 +311,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         }
       }
     },
-    [],
+    [outputDir],
   );
 
   const reloadCurrentTab = useCallback(
@@ -308,7 +341,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
     void reloadCurrentTab(initialTab, '', nextPreset);
     if (initialTab === 'history') {
       void consoleApi
-        .getAiFilterRecords('rejected', '')
+        .getAiFilterRecords('rejected', '', '', outputDir.trim() || '')
         .then((res) => {
           if (res.counts) {
             setAiCounts(res.counts);
@@ -317,7 +350,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         })
         .catch(() => {});
     }
-  }, [open, initialTab, initialPresetId, reloadCurrentTab]);
+  }, [open, initialTab, initialPresetId, outputDir, reloadCurrentTab]);
 
   useEffect(() => {
     setPreviewError(false);
@@ -383,6 +416,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         raw: entry.raw,
       });
       onChanged(res.total);
+      const recallSuffix = formatTgRecallSuffix(res.tgRecall, res.tgSentRemoved);
+      if (recallSuffix) {
+        setStatusNotice(`已移除去重记录${recallSuffix}`);
+      }
       await loadHistory(search);
     } catch (err) {
       setError(formatApiError(err, '移除记录失败'));
@@ -396,6 +433,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
       if (res.counts) {
         setAiCounts(res.counts);
         onAiCountsChanged?.(res.counts);
+      }
+      const recallSuffix = formatTgRecallSuffix(res.tgRecall, res.tgSentRemoved);
+      if (recallSuffix) {
+        setStatusNotice(`已移除 AI 记录${recallSuffix}`);
       }
       if (activeTab !== 'history') {
         await loadAiRecords(activeTab, search, selectedPresetFilter);
@@ -439,9 +480,13 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
       }
       const savedTotal = res.savedCount ?? res.downloaded ?? (res.saved?.length || 0);
       if (savedTotal > 0) {
-        const msg = `已补下载：${record.filename || record.x_pair_key}`;
+        const tgSuffix = formatTgPushSuffix(res.tgPush);
+        const msg = `已补下载：${record.filename || record.x_pair_key}${tgSuffix}`;
         setStatusNotice(msg);
         onAiRescued?.(msg);
+        if ((res.tgPush?.sentCount || 0) > 0) {
+          onRefreshTgDialogs?.();
+        }
       } else {
         const errDetail =
           (Array.isArray(res.failed) ? res.failed[0]?.error : undefined) ||
@@ -477,7 +522,11 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         setTotal(res.historyTotal);
         onChanged(res.historyTotal);
       }
-      const msg = `已移入淘汰${res.deletedFile ? '（并删本地图）' : ''}：${record.filename || record.x_pair_key}`;
+      const extras: string[] = [];
+      if (res.deletedFile) extras.push('并删本地图');
+      const recallInner = formatTgRecallSuffix(res.tgRecall, res.tgSentRemoved).replace(/^[（(]|[）)]$/g, '');
+      if (recallInner) extras.push(recallInner);
+      const msg = `已移入淘汰${extras.length ? `（${extras.join('，')}）` : ''}：${record.filename || record.x_pair_key}`;
       setStatusNotice(msg);
       await loadAiRecords('passed', search, selectedPresetFilter);
     } catch (err) {
@@ -549,8 +598,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
       if (targetSummary) parts.push(`目标：${targetSummary}`);
       const msg = parts.join('，');
 
-      if (res.sentCount > 0) {
+      if (res.sentCount > 0 || res.skippedDupCount > 0) {
         setStatusNotice(msg);
+      }
+      if (res.sentCount > 0) {
         onAiPushedToTg?.(msg);
       }
       if (res.failedCount > 0) {
@@ -578,6 +629,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         const res = await consoleApi.deleteHistory({ clearAll: true });
         setArmedClearAll(false);
         onChanged(res.total);
+        const recallSuffix = formatTgRecallSuffix(res.tgRecall, res.tgSentRemoved);
+        if (recallSuffix) {
+          setStatusNotice(`已清空全局去重记录${recallSuffix}`);
+        }
         await loadHistory('');
       } else {
         const scopedPreset = selectedPresetFilter !== 'all' ? selectedPresetFilter : undefined;
@@ -590,6 +645,10 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
         if (res.counts) {
           setAiCounts(res.counts);
           onAiCountsChanged?.(res.counts);
+        }
+        const recallSuffix = formatTgRecallSuffix(res.tgRecall, res.tgSentRemoved);
+        if (recallSuffix) {
+          setStatusNotice(`已清空 AI 记录${recallSuffix}`);
         }
         await loadAiRecords(activeTab, '', selectedPresetFilter);
       }
@@ -940,7 +999,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                 return (
                   <div
                     key={`${entry.id ?? entry.lineIndex}-${idx}`}
-                    className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-[var(--ui-surface-hover)] transition-colors"
+                    className="px-4 sm:px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 hover:bg-[var(--ui-surface-hover)] transition-colors"
                   >
                     <div className="min-w-0 flex-1 flex items-center gap-3">
                       <LedgerThumbnail
@@ -957,8 +1016,8 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                         }
                       />
                       <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-mono font-medium text-[var(--ui-text)] truncate">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                          <span className="font-mono font-medium text-[var(--ui-text)] truncate max-w-full">
                             {displayTitle}
                           </span>
                           {entry.platformId && (
@@ -985,7 +1044,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center justify-end gap-1.5 shrink-0">
                       {jumpUrl && (
                         <button
                           type="button"
@@ -1091,7 +1150,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
               return (
                 <div
                   key={rec.id}
-                  className={`px-5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                  className={`px-4 sm:px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 transition-colors ${
                     isRowSelected ? 'bg-[var(--ui-accent-soft)]/35' : 'hover:bg-[var(--ui-surface-hover)]'
                   }`}
                 >
@@ -1126,7 +1185,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                     />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-                        <span className="font-mono font-medium text-[var(--ui-text)] truncate">
+                        <span className="font-mono font-medium text-[var(--ui-text)] truncate max-w-full">
                           {displayTitle}
                         </span>
                         <span className="text-[11px] text-[var(--ui-text-secondary)] shrink-0">
@@ -1148,14 +1207,14 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ui-text-secondary)]">
-                        <span className="truncate max-w-xl">原因：{rec.reason || '—'}</span>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ui-text-secondary)] min-w-0">
+                        <span className="truncate max-w-full sm:max-w-xl">原因：{rec.reason || '—'}</span>
                         {jumpUrl && (
                           <button
                             type="button"
                             onClick={() => openTargetUrl(jumpUrl)}
                             title={jumpUrl}
-                            className="font-mono text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] hover:underline truncate max-w-xs cursor-pointer"
+                            className="font-mono text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] hover:underline truncate max-w-full sm:max-w-xs cursor-pointer text-left"
                           >
                             · {jumpUrl}
                           </button>
@@ -1164,7 +1223,7 @@ export const HistoryLedgerModal: React.FC<HistoryLedgerModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center justify-end gap-1.5 shrink-0">
                     {jumpUrl && (
                       <button
                         type="button"

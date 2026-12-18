@@ -25,6 +25,7 @@ import {
   loadAiFilterIndex,
   loadHistoryIndex,
   lookupAiRecordMediaUrls,
+  reconcileLocallyDeletedAiFiles,
   recordXDownloadLine,
   rejectPassedAiFilterRecord,
   renameAiFilterPresetRecords,
@@ -64,25 +65,31 @@ import {
 } from './ai_model_params.ts';
 import {
   configureTgAiVisionProvider,
+  configureTgPairedProxiesProvider,
   configureTgProxyProvider,
   deliverExternalItemsToTg,
   describeAiTgTargetPreview,
   downloadTgMessageOrigBytes,
+  exportTgSessionBundle,
   fetchTgMessageThumbBytes,
   getTgDialogsCached,
   getTgFoldersCached,
   getTgStatus,
+  importTgSessionBundle,
   IS_CLOUD_SANDBOX,
   listDownloadedFiles,
   listDownloadedFilesDetailed,
+  loginTgWithSession,
   logoutTg,
   pushAiRecordsToTg,
+  recallTgMessagesForCleanup,
   refreshTgDialogs,
   resolveConfinedFilePath,
   resolveConfinedOutputDir,
   restoreTgSessionFromDisk,
   sendTgLoginCode,
   startTelegramTask,
+  tryAutoRestoreTgIfIdle,
   type TgAiVisionResolvedContext,
   type TgDeliveryItem,
   type TgPushOpts,
@@ -225,6 +232,7 @@ interface RunTaskPayload {
   simulate?: boolean;
   ai_filter_enabled?: boolean;
   ai_filter_batch_size?: number;
+  ai_filter_prefetch_size?: number;
   ai_filter_prompt?: string;
   ai_filter_error_policy?: AiFilterErrorPolicy;
   ai_filter_skip_rejected?: boolean;
@@ -258,7 +266,7 @@ function maskSecretKey(rawKey: string): string {
 }
 
 function isFakeIpAddress(rawIp: string): boolean {
-  const ip = String(rawIp || '').split('%')[0].trim().toLowerCase();
+  const ip = String(rawIp || '').split('%')[0].trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!ip) return false;
   const v4Mapped = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
   const parts = v4Mapped.split('.').map((n) => Number(n));
@@ -268,25 +276,41 @@ function isFakeIpAddress(rawIp: string): boolean {
   return !IS_CLOUD_SANDBOX && /^fc00:/i.test(ip);
 }
 
-function isPrivateOrLoopbackIp(rawIp: string, allowFakeIp = false): boolean {
-  const ip = String(rawIp || '').split('%')[0].trim().toLowerCase();
+function isBlockedApiIp(rawIp: string, allowFakeIp = false): boolean {
+  const ip = String(rawIp || '').split('%')[0].trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!ip) return true;
-  if (allowFakeIp && isFakeIpAddress(ip)) {
-    return false;
-  }
-  if (ip === '::1' || ip === '::' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) {
+  if (ip === '::' || ip.startsWith('fe80:') || ip.startsWith('ff')) {
     return true;
   }
   const v4Mapped = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
   const parts = v4Mapped.split('.').map((n) => Number(n));
   if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
     const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 0) return true;
     if (a === 169 && b === 254) return true;
+    if (a >= 224 && a <= 239) return true; // multicast
+    if (!IS_CLOUD_SANDBOX) {
+      if (a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return false;
+      if (a === 100 && b >= 64 && b <= 127) return false;
+      if (a === 198 && (b === 18 || b === 19)) return false;
+      if (a >= 240) return true;
+      return false;
+    }
+    if (allowFakeIp && a === 198 && (b === 18 || b === 19)) return false;
+    if (a === 10 || a === 127) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
-    if (!allowFakeIp && a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 240) return true;
+    return false;
+  }
+  if (!IS_CLOUD_SANDBOX) {
+    if (ip === '::1' || ip.startsWith('fc') || ip.startsWith('fd')) return false;
+    return false;
+  }
+  if (ip === '::1' || ip.startsWith('fc') || ip.startsWith('fd')) {
+    return true;
   }
   return false;
 }
@@ -295,9 +319,9 @@ async function assertSafeGrokApiBase(rawBase: string): Promise<string> {
   const val = normalizeGrokApiBaseSync(rawBase);
   if (!val) return '';
   const parsed = new URL(val);
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
   if (net.isIP(host)) {
-    if (isPrivateOrLoopbackIp(host, false)) {
+    if (isBlockedApiIp(host, !IS_CLOUD_SANDBOX)) {
       throw new Error('API 地址不支持内网、本机回环或元数据地址');
     }
     return val;
@@ -305,8 +329,8 @@ async function assertSafeGrokApiBase(rawBase: string): Promise<string> {
   try {
     const records = await dns.lookup(host, { all: true });
     for (const rec of records) {
-      if (isPrivateOrLoopbackIp(rec.address, true)) {
-        throw new Error('API 地址解析到内网或保留地址，已拦截');
+      if (isBlockedApiIp(rec.address, true)) {
+        throw new Error('API 地址解析到保留或元数据地址，已拦截');
       }
     }
   } catch (err) {
@@ -339,16 +363,14 @@ function normalizeGrokApiBaseSync(rawBase: string): string {
   if (parsed.username || parsed.password) {
     throw new Error('API 地址中请勿包含用户名或密码');
   }
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-  if (
-    !host ||
-    host === 'localhost' ||
-    host === 'metadata.google.internal' ||
-    host === 'metadata' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    (net.isIP(host) && isPrivateOrLoopbackIp(host))
-  ) {
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  if (!host || host === 'metadata.google.internal' || host === 'metadata' || host === '169.254.169.254') {
+    throw new Error('API 地址不支持内网、本机回环或元数据地址');
+  }
+  if (IS_CLOUD_SANDBOX && (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local'))) {
+    throw new Error('API 地址不支持内网、本机回环或元数据地址');
+  }
+  if (net.isIP(host) && isBlockedApiIp(host, !IS_CLOUD_SANDBOX)) {
     throw new Error('API 地址不支持内网、本机回环或元数据地址');
   }
   const cleaned = val.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
@@ -1020,6 +1042,7 @@ const proxySyncState = {
   auto_synced: false,
   last_sync_at: '',
   detail: '',
+  socks_proxy: '',
 };
 
 const xBrowserState = {
@@ -1042,8 +1065,8 @@ function normalizeProxyUrl(proxy: string): string {
   } catch {
     throw new Error('代理地址格式无效，示例：http://127.0.0.1:7890');
   }
-  if (!['http:', 'https:', 'socks5:', 'socks4:'].includes(parsed.protocol)) {
-    throw new Error('代理仅支持 http / https / socks4 / socks5 协议');
+  if (!['http:', 'https:', 'socks5:', 'socks5h:', 'socks4:', 'socks4a:'].includes(parsed.protocol.toLowerCase())) {
+    throw new Error('代理仅支持 http / https / socks4 / socks4a / socks5 / socks5h 协议');
   }
   return normalized;
 }
@@ -1073,15 +1096,99 @@ function getEffectiveRuntimeProxy(rawProxy = userSettings.proxy): string {
   return clean;
 }
 
+function upgradeSocksRemoteDns(proxyUrl: string): string {
+  const clean = String(proxyUrl || '').trim();
+  if (/^socks5:\/\//i.test(clean)) return `socks5h://${clean.slice(9)}`;
+  if (/^socks4:\/\//i.test(clean)) return `socks4a://${clean.slice(9)}`;
+  return clean;
+}
+
+const PAIRED_PORT_OFFSETS = new Map<string, [string, number]>([
+  ['http:10809', ['socks5', 10808]],
+  ['socks5:10808', ['http', 10809]],
+  ['http:7890', ['socks5', 7891]],
+  ['socks5:7891', ['http', 7890]],
+  ['http:2081', ['socks5', 2080]],
+  ['socks5:2080', ['http', 2081]],
+  ['http:7897', ['socks5', 7897]],
+  ['socks5:7897', ['http', 7897]],
+]);
+
+function getPairedProxyCandidates(proxyUrl: string, opts: { includeSocks5h?: boolean } = {}): string[] {
+  const includeSocks5h = opts.includeSocks5h ?? true;
+  let clean = '';
+  try {
+    clean = proxyUrl ? normalizeProxyUrl(proxyUrl) : '';
+  } catch {
+    return [];
+  }
+  if (!clean) return [];
+
+  const out: string[] = [];
+  const add = (u: string) => {
+    const val = String(u || '').trim();
+    if (val && !out.includes(val)) out.push(val);
+  };
+
+  add(clean);
+  try {
+    const parsed = new URL(clean);
+    const scheme = parsed.protocol.replace(':', '').toLowerCase();
+    const host = parsed.hostname.trim();
+    const port = Number(parsed.port || 0) || (scheme.startsWith('socks') ? 1080 : scheme === 'https' ? 443 : 80);
+    const authPrefix = parsed.username
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+      : '';
+    const hostFmt = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    if (includeSocks5h && scheme === 'socks5') {
+      add(`socks5h://${authPrefix}${hostFmt}:${port}`);
+    }
+    const pairedWinSocks = String(proxySyncState.socks_proxy || '').trim();
+    if (pairedWinSocks) {
+      add(pairedWinSocks);
+      if (includeSocks5h && /^socks5:\/\//i.test(pairedWinSocks)) {
+        add(upgradeSocksRemoteDns(pairedWinSocks));
+      }
+    }
+    if (!IS_CLOUD_SANDBOX && isLoopbackHost(host)) {
+      const baseScheme = scheme.startsWith('socks5') ? 'socks5' : scheme === 'http' || scheme === 'https' ? 'http' : scheme;
+      const mapped = PAIRED_PORT_OFFSETS.get(`${baseScheme}:${port}`);
+      if (mapped) {
+        const [mScheme, mPort] = mapped;
+        add(`${mScheme}://${authPrefix}${hostFmt}:${mPort}`);
+        if (includeSocks5h && mScheme === 'socks5') {
+          add(`socks5h://${authPrefix}${hostFmt}:${mPort}`);
+        }
+      }
+      if (scheme === 'http' || scheme === 'https') {
+        add(`socks5://${authPrefix}${hostFmt}:${port}`);
+        if (includeSocks5h) add(`socks5h://${authPrefix}${hostFmt}:${port}`);
+      } else if (scheme.startsWith('socks')) {
+        add(`http://${authPrefix}${hostFmt}:${port}`);
+      }
+    }
+  } catch {
+    // keep normalized clean url only
+  }
+  return out;
+}
+
+function buildProxyRouteCandidates(proxyUrl: string, preferProxy = true, includeSocks5h = true): string[] {
+  const paired = proxyUrl ? getPairedProxyCandidates(proxyUrl, { includeSocks5h }) : [];
+  if (paired.length === 0) return [''];
+  return preferProxy ? [...paired, ''] : ['', ...paired];
+}
+
 interface SystemProxyProbeResult {
   enabled: boolean;
   proxy: string;
+  socksProxy: string;
   detail: string;
 }
 
-function parseWindowsProxyServer(rawServer: string): string {
+function parseWindowsProxyEndpoints(rawServer: string): { primary: string; socksProxy: string } {
   const raw = (rawServer || '').trim();
-  if (!raw) return '';
+  if (!raw) return { primary: '', socksProxy: '' };
   if (raw.includes('=')) {
     const parts = new Map<string, string>();
     for (const item of raw.split(';')) {
@@ -1091,29 +1198,46 @@ function parseWindowsProxyServer(rawServer: string): string {
       const val = item.slice(eqIdx + 1).trim();
       if (key && val) parts.set(key, val);
     }
-    let chosenKey = '';
-    let chosenVal = '';
-    for (const pref of ['https', 'http', 'socks', 'socks5', 'socks4']) {
+    const normVal = (k: string, v: string): string => {
+      if (!v) return '';
+      let target = v;
+      if (!target.includes('://') && k.startsWith('socks')) {
+        const scheme = k === 'socks4a' ? 'socks4a' : k === 'socks4' ? 'socks4' : k === 'socks5h' ? 'socks5h' : 'socks5';
+        target = `${scheme}://${target}`;
+      }
+      try {
+        return normalizeProxyUrl(target);
+      } catch {
+        return '';
+      }
+    };
+    let primary = '';
+    for (const pref of ['https', 'http']) {
       if (parts.has(pref)) {
-        chosenKey = pref;
-        chosenVal = parts.get(pref) || '';
-        break;
+        primary = normVal(pref, parts.get(pref) || '');
+        if (primary) break;
       }
     }
-    if (!chosenVal && parts.size > 0) {
+    let socksProxy = '';
+    for (const sp of ['socks5', 'socks5h', 'socks', 'socks4', 'socks4a']) {
+      if (parts.has(sp)) {
+        socksProxy = normVal(sp, parts.get(sp) || '');
+        if (socksProxy) break;
+      }
+    }
+    if (!primary) primary = socksProxy;
+    if (!primary && parts.size > 0) {
       const first = parts.entries().next().value as [string, string];
-      chosenKey = first[0];
-      chosenVal = first[1];
+      primary = normVal(first[0], first[1]);
     }
-    if (chosenVal) {
-      if (!chosenVal.includes('://') && chosenKey.startsWith('socks')) {
-        const scheme = chosenKey === 'socks4' ? 'socks4' : 'socks5';
-        chosenVal = `${scheme}://${chosenVal}`;
-      }
-      return normalizeProxyUrl(chosenVal);
-    }
+    return { primary, socksProxy };
   }
-  return normalizeProxyUrl(raw);
+  try {
+    const single = normalizeProxyUrl(raw);
+    return { primary: single, socksProxy: single.toLowerCase().startsWith('socks') ? single : '' };
+  } catch {
+    return { primary: '', socksProxy: '' };
+  }
 }
 
 let systemProxyCache: { checkedAt: number; result: SystemProxyProbeResult } | null = null;
@@ -1135,13 +1259,19 @@ function readSystemProxy(force = false): SystemProxyProbeResult {
       const enabledMatch = regOut.match(/ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/i);
       const serverMatch = regOut.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
       if (enabledMatch && parseInt(enabledMatch[1], 16) === 1 && serverMatch) {
-        const normalized = parseWindowsProxyServer(serverMatch[1]);
-        if (normalized) {
-          result = { enabled: true, proxy: normalized, detail: `已读取 Windows 系统代理: ${normalized}` };
+        const { primary, socksProxy } = parseWindowsProxyEndpoints(serverMatch[1]);
+        if (primary) {
+          const splitNote = socksProxy && socksProxy !== primary ? `（SOCKS: ${socksProxy}）` : '';
+          result = {
+            enabled: true,
+            proxy: primary,
+            socksProxy,
+            detail: `已读取 Windows 系统代理: ${primary}${splitNote}`,
+          };
         }
       }
       if (!result) {
-        result = { enabled: false, proxy: '', detail: 'Windows 系统代理当前未开启' };
+        result = { enabled: false, proxy: '', socksProxy: '', detail: 'Windows 系统代理当前未开启' };
       }
     } catch {
       // fall through to env vars
@@ -1154,7 +1284,12 @@ function readSystemProxy(force = false): SystemProxyProbeResult {
     if (envProxy.trim()) {
       try {
         const normalized = normalizeProxyUrl(envProxy);
-        result = { enabled: true, proxy: normalized, detail: `已读取环境代理: ${normalized}` };
+        result = {
+          enabled: true,
+          proxy: normalized,
+          socksProxy: normalized.toLowerCase().startsWith('socks') ? normalized : '',
+          detail: `已读取环境代理: ${normalized}`,
+        };
       } catch {
         // ignore invalid env proxy
       }
@@ -1165,6 +1300,7 @@ function readSystemProxy(force = false): SystemProxyProbeResult {
     result = {
       enabled: false,
       proxy: '',
+      socksProxy: '',
       detail: '未检测到开启的系统代理，请手动填写（如 http://127.0.0.1:7890）',
     };
   }
@@ -1186,6 +1322,7 @@ function autoSyncSystemProxy(opts: { forceProbe?: boolean; forceEnableAuto?: boo
 
   if (userSettings.proxy_mode === 'manual') {
     proxySyncState.auto_synced = false;
+    proxySyncState.socks_proxy = '';
     proxySyncState.detail = '当前使用手动设置的代理地址';
     return {
       enabled: false,
@@ -1203,6 +1340,7 @@ function autoSyncSystemProxy(opts: { forceProbe?: boolean; forceEnableAuto?: boo
       proxy: detected.proxy,
       proxy_mode: 'auto',
     };
+    proxySyncState.socks_proxy = detected.socksProxy || '';
     if (changed || forceEnableAuto) {
       saveLocalUserSettings(userSettings);
     }
@@ -1219,7 +1357,13 @@ function autoSyncSystemProxy(opts: { forceProbe?: boolean; forceEnableAuto?: boo
     };
   }
 
-  if (forceEnableAuto) {
+  const hadProxy = Boolean(userSettings.proxy || proxySyncState.socks_proxy);
+  userSettings = {
+    ...userSettings,
+    proxy: '',
+  };
+  proxySyncState.socks_proxy = '';
+  if (hadProxy || forceEnableAuto) {
     saveLocalUserSettings(userSettings);
   }
   proxySyncState.auto_synced = false;
@@ -1227,7 +1371,7 @@ function autoSyncSystemProxy(opts: { forceProbe?: boolean; forceEnableAuto?: boo
   return {
     enabled: false,
     synced: false,
-    proxy: userSettings.proxy,
+    proxy: '',
     detail: detected.detail,
   };
 }
@@ -1868,11 +2012,11 @@ function buildSimulatedSteps(
     }
 
     const maxNewImages = Math.max(1, aiCfg.ai_filter_max_images);
-    const totalBatches = candidates.length > 0 ? Math.ceil(candidates.length / Math.max(1, batchSize)) : 0;
+    const prefetchSize = aiCfg.ai_filter_prefetch_size;
 
     steps.push({
       delayMs: 360,
-      text: `[AI 筛选] ${activePresetName} · ${visionModel} (${visionEffortEffective}) · 并发 ${batchSize} · 候选 ${candidates.length}（目标 ${maxNewImages}）`,
+      text: `[AI 筛选] ${activePresetName} · ${visionModel} (${visionEffortEffective}) · 并发 ${batchSize} · 预拉 ${prefetchSize} · 目标 ${maxNewImages}`,
       level: 'info',
       onTrigger: (mgr) => {
         mgr.setAiFilter({
@@ -1883,8 +2027,11 @@ function buildSimulatedSteps(
           preset_name: activePresetName,
           preset_folder: presetFolderName,
           batch_index: 0,
-          total_batches: totalBatches,
+          total_batches: 0,
           batch_size: batchSize,
+          prefetch_size: prefetchSize,
+          max_images: maxNewImages,
+          fetch_done: true,
           total_candidates: samplePool.length + 1,
           queued_images: candidates.length,
           processed: 0,
@@ -1929,8 +2076,11 @@ function buildSimulatedSteps(
             preset_name: activePresetName,
             preset_folder: presetFolderName,
             batch_index: 0,
-            total_batches: totalBatches,
+            total_batches: 0,
             batch_size: batchSize,
+            prefetch_size: prefetchSize,
+            max_images: maxNewImages,
+            fetch_done: true,
             total_candidates: samplePool.length + 1,
             queued_images: candidates.length,
             processed: 0,
@@ -2041,6 +2191,7 @@ function buildSimulatedSteps(
               source_url: sourceUrl,
               reason: s.reason,
               model: visionModel,
+              local_path: targetFile,
             });
             mgr.addArtifact({
               name: fname,
@@ -2084,9 +2235,12 @@ function buildSimulatedSteps(
             preset_id: activePresetId,
             preset_name: activePresetName,
             preset_folder: presetFolderName,
-            batch_index: Math.floor(i / Math.max(1, batchSize)) + 1,
-            total_batches: totalBatches,
+            batch_index: 0,
+            total_batches: 0,
             batch_size: batchSize,
+            prefetch_size: prefetchSize,
+            max_images: maxNewImages,
+            fetch_done: true,
             total_candidates: samplePool.length + 1,
             queued_images: candidates.length,
             processed: i + 1,
@@ -2238,8 +2392,61 @@ async function createServer() {
   });
   app.use(express.json({ limit: '10mb' }));
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  let lastTrackedOutputDir = './downloads';
+  let lastAutoReconcileAt = 0;
+  let autoReconcilePromise: Promise<{
+    movedToRejected: number;
+    tgSentRemoved: number;
+    tgRecall: Awaited<ReturnType<typeof recallTgMessagesForCleanup>> | null;
+  }> | null = null;
+
+  const autoReconcileDeletedAiFilesAndSyncTg = async (force = false, customDir = '') => {
+    if (customDir && customDir.trim()) {
+      lastTrackedOutputDir = customDir.trim();
+    }
+    if (taskManager.isRunning()) {
+      return { movedToRejected: 0, tgSentRemoved: 0, tgRecall: null };
+    }
+    const now = Date.now();
+    if (!force && now - lastAutoReconcileAt < 2000) {
+      return { movedToRejected: 0, tgSentRemoved: 0, tgRecall: null };
+    }
+    if (autoReconcilePromise) {
+      return await autoReconcilePromise;
+    }
+    lastAutoReconcileAt = now;
+    autoReconcilePromise = (async () => {
+      try {
+        const aiCfg = normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS);
+        const targetRawDir = (customDir && customDir.trim()) || lastTrackedOutputDir || './downloads';
+        const { resolvedDir } = resolveConfinedOutputDir(targetRawDir);
+        const recRes = reconcileLocallyDeletedAiFiles({
+          outputDir: resolvedDir,
+          presets: aiCfg.ai_filter_prompt_presets,
+          deleteLocalEnabled: Boolean(aiCfg.ai_filter_tg_delete_local),
+        });
+        let tgRecall: Awaited<ReturnType<typeof recallTgMessagesForCleanup>> | null = null;
+        if (recRes.tgRecallTargets.length > 0) {
+          tgRecall = await recallTgMessagesForCleanup(recRes.tgRecallTargets);
+        }
+        return {
+          movedToRejected: recRes.movedToRejected,
+          tgSentRemoved: recRes.tgSentRemoved,
+          tgRecall,
+        };
+      } catch {
+        return { movedToRejected: 0, tgSentRemoved: 0, tgRecall: null };
+      } finally {
+        autoReconcilePromise = null;
+      }
+    })();
+    return await autoReconcilePromise;
+  };
+
+  app.get('/api/health', async (_req: Request, res: Response) => {
     autoSyncSystemProxy();
+    await tryAutoRestoreTgIfIdle();
+    const autoReconcile = await autoReconcileDeletedAiFilesAndSyncTg(false);
     const bin = findGalleryDlBinary();
     const hist = loadHistoryIndex();
     res.json({
@@ -2266,6 +2473,7 @@ async function createServer() {
       grok_model_params: normalizeAiModelParams(userSettings, DEFAULT_AI_MODEL_PARAMS, false),
       ai_filter_settings: normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS),
       ai_filter_counts: getAiFilterCounts(),
+      auto_reconcile: autoReconcile,
       is_windows: process.platform === 'win32',
       history_count: hist.total,
       history_path: IS_CLOUD_SANDBOX ? 'downloaded_history.txt' : hist.path,
@@ -2393,28 +2601,41 @@ async function createServer() {
     const started = Date.now();
     const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
     if (proxyUrl) {
-      try {
-        const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
-        const { stdout } = await execFileAsync(
-          curlBin,
-          ['-sS', '-o', process.platform === 'win32' ? 'NUL' : '/dev/null', '-w', '%{http_code}', '-I', '-m', String(Math.ceil(timeoutMs / 1000)), '--proxy', proxyUrl, '-A', ua, url],
-          { timeout: timeoutMs + 2000, maxBuffer: 64 * 1024 },
-        );
-        const code = parseInt(String(stdout || '').trim(), 10) || 0;
-        return {
-          reachable: code >= 200 && code < 500,
-          status: code,
-          latencyMs: Date.now() - started,
-          error: code === 0 ? '代理无响应' : '',
-        };
-      } catch (err) {
-        return {
-          reachable: false,
-          status: 0,
-          latencyMs: Date.now() - started,
-          error: err instanceof Error ? err.message : String(err),
-        };
+      const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+      const upgraded = upgradeSocksRemoteDns(proxyUrl);
+      const tryProxies = upgraded !== proxyUrl ? [proxyUrl, upgraded] : [proxyUrl];
+      let lastErrMsg = '';
+      for (let i = 0; i < tryProxies.length; i += 1) {
+        const curProxy = tryProxies[i];
+        try {
+          const { stdout } = await execFileAsync(
+            curlBin,
+            ['-sS', '-o', process.platform === 'win32' ? 'NUL' : '/dev/null', '-w', '%{http_code}', '-I', '-m', String(Math.ceil(timeoutMs / 1000)), '--proxy', curProxy, '-A', ua, url],
+            { timeout: timeoutMs + 2000, maxBuffer: 64 * 1024 },
+          );
+          const code = parseInt(String(stdout || '').trim(), 10) || 0;
+          if (code > 0 || i + 1 === tryProxies.length) {
+            return {
+              reachable: code >= 200 && code < 500,
+              status: code,
+              latencyMs: Date.now() - started,
+              error: code === 0 ? '代理无响应' : '',
+            };
+          }
+          lastErrMsg = '代理无响应';
+        } catch (err) {
+          lastErrMsg = err instanceof Error ? err.message : String(err);
+          if (i + 1 === tryProxies.length) {
+            return {
+              reachable: false,
+              status: 0,
+              latencyMs: Date.now() - started,
+              error: lastErrMsg,
+            };
+          }
+        }
       }
+      return { reachable: false, status: 0, latencyMs: Date.now() - started, error: lastErrMsg || '代理无响应' };
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -2450,38 +2671,48 @@ async function createServer() {
     const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
     if (proxyUrl) {
       const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
-      const args = ['-sS', '-i', '-m', String(Math.ceil(timeoutMs / 1000)), '--proxy', proxyUrl, '-A', ua];
-      for (const [hk, hv] of Object.entries(headersObj)) {
-        if (!/[\r\n\x00]/.test(hk) && !/[\r\n\x00]/.test(hv)) {
-          args.push('-H', `${hk}: ${hv}`);
-        }
-      }
-      args.push(endpoint);
-      const { stdout } = await execFileAsync(curlBin, args, {
-        timeout: timeoutMs + 2000,
-        maxBuffer: 512 * 1024,
-      });
-      const raw = String(stdout || '');
-      let rest = raw;
-      let lastStatus = 0;
-      const setCookies: string[] = [];
-      while (/^HTTP\/[0-9.]+\s+\d{3}/i.test(rest)) {
-        const sepIdx = rest.search(/\r?\n\r?\n/);
-        if (sepIdx === -1) break;
-        const headerBlock = rest.slice(0, sepIdx);
-        const sepMatch = rest.slice(sepIdx).match(/^\r?\n\r?\n/);
-        rest = rest.slice(sepIdx + (sepMatch ? sepMatch[0].length : 2));
-        const lines = headerBlock.split(/\r?\n/);
-        const statusMatch = lines[0]?.match(/^HTTP\/[0-9.]+\s+(\d{3})/i);
-        if (statusMatch) lastStatus = parseInt(statusMatch[1], 10) || 0;
-        for (let i = 1; i < lines.length; i += 1) {
-          const line = lines[i];
-          if (/^set-cookie:/i.test(line)) {
-            setCookies.push(line.replace(/^set-cookie:\s*/i, '').trim());
+      const upgraded = upgradeSocksRemoteDns(proxyUrl);
+      const tryProxies = upgraded !== proxyUrl ? [proxyUrl, upgraded] : [proxyUrl];
+      let lastErr: unknown = null;
+      for (let idx = 0; idx < tryProxies.length; idx += 1) {
+        try {
+          const args = ['-sS', '-i', '-m', String(Math.ceil(timeoutMs / 1000)), '--proxy', tryProxies[idx], '-A', ua];
+          for (const [hk, hv] of Object.entries(headersObj)) {
+            if (!/[\r\n\x00]/.test(hk) && !/[\r\n\x00]/.test(hv)) {
+              args.push('-H', `${hk}: ${hv}`);
+            }
           }
+          args.push(endpoint);
+          const { stdout } = await execFileAsync(curlBin, args, {
+            timeout: timeoutMs + 2000,
+            maxBuffer: 512 * 1024,
+          });
+          const raw = String(stdout || '');
+          let rest = raw;
+          let lastStatus = 0;
+          const setCookies: string[] = [];
+          while (/^HTTP\/[0-9.]+\s+\d{3}/i.test(rest)) {
+            const sepIdx = rest.search(/\r?\n\r?\n/);
+            if (sepIdx === -1) break;
+            const headerBlock = rest.slice(0, sepIdx);
+            const sepMatch = rest.slice(sepIdx).match(/^\r?\n\r?\n/);
+            rest = rest.slice(sepIdx + (sepMatch ? sepMatch[0].length : 2));
+            const lines = headerBlock.split(/\r?\n/);
+            const statusMatch = lines[0]?.match(/^HTTP\/[0-9.]+\s+(\d{3})/i);
+            if (statusMatch) lastStatus = parseInt(statusMatch[1], 10) || 0;
+            for (let i = 1; i < lines.length; i += 1) {
+              const line = lines[i];
+              if (/^set-cookie:/i.test(line)) {
+                setCookies.push(line.replace(/^set-cookie:\s*/i, '').trim());
+              }
+            }
+          }
+          return { status: lastStatus, setCookies, body: rest };
+        } catch (err) {
+          lastErr = err;
         }
       }
-      return { status: lastStatus, setCookies, body: rest };
+      throw lastErr;
     }
 
     const ctrl = new AbortController();
@@ -3328,21 +3559,9 @@ async function createServer() {
     );
   }
 
-  async function isProxyTcpReachable(proxyUrl: string, timeoutMs = PROXY_PRECHECK_TIMEOUT_MS): Promise<boolean> {
-    if (!proxyUrl) return true;
-    let host = '';
-    let port = 0;
-    try {
-      const parsed = new URL(proxyUrl);
-      host = parsed.hostname;
-      port = Number(parsed.port) || (parsed.protocol.startsWith('socks') ? 1080 : parsed.protocol === 'https:' ? 443 : 80);
-    } catch {
-      return false;
-    }
-    if (!host || !port) return false;
-    if (IS_CLOUD_SANDBOX && isLoopbackHost(host)) return false;
+  function tcpCheckOnce(targetHost: string, port: number, timeoutMs: number): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
-      const socket = net.connect({ host, port });
+      const socket = net.connect({ host: targetHost, port });
       let settled = false;
       const done = (ok: boolean) => {
         if (settled) return;
@@ -3357,6 +3576,27 @@ async function createServer() {
     });
   }
 
+  async function isProxyTcpReachable(proxyUrl: string, timeoutMs = PROXY_PRECHECK_TIMEOUT_MS): Promise<boolean> {
+    if (!proxyUrl) return true;
+    let host = '';
+    let port = 0;
+    try {
+      const parsed = new URL(proxyUrl);
+      host = parsed.hostname;
+      port = Number(parsed.port) || (parsed.protocol.startsWith('socks') ? 1080 : parsed.protocol === 'https:' ? 443 : 80);
+    } catch {
+      return false;
+    }
+    if (!host || !port) return false;
+    if (IS_CLOUD_SANDBOX && isLoopbackHost(host)) return false;
+    if (host.toLowerCase() === 'localhost') {
+      if (await tcpCheckOnce('127.0.0.1', port, Math.min(timeoutMs, 800))) {
+        return true;
+      }
+    }
+    return tcpCheckOnce(host, port, timeoutMs);
+  }
+
   async function httpPostJsonWithOptionalProxy(
     url: string,
     headers: Record<string, string>,
@@ -3369,6 +3609,8 @@ async function createServer() {
 
     if (proxyUrl) {
       const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+      const upgraded = upgradeSocksRemoteDns(proxyUrl);
+      const tryProxies = upgraded !== proxyUrl ? [proxyUrl, upgraded] : [proxyUrl];
       const tmpBodyFile = path.join(
         os.tmpdir(),
         `gdl-grok-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`,
@@ -3377,79 +3619,90 @@ async function createServer() {
       try {
         const escapeCurlCfg = (v: string) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
         const maxSec = Math.max(10, Math.ceil(timeoutMs / 1000));
-        const cfgLines = [
-          `url = "${escapeCurlCfg(url)}"`,
-          `proxy = "${escapeCurlCfg(proxyUrl)}"`,
-          'request = "POST"',
-          'connect-timeout = 10',
-          `max-time = ${maxSec}`,
-          'write-out = "\\n__HTTP_CODE__:%{http_code}"',
-          'silent',
-          'show-error',
-          `user-agent = "${ua}"`,
-          'header = "Content-Type: application/json"',
-          'header = "Accept: application/json"',
-          ...Object.entries(headers).map(([k, v]) => `header = "${escapeCurlCfg(`${k}: ${v}`)}"`),
-          `data-binary = "@${escapeCurlCfg(tmpBodyFile)}"`,
-        ];
+        let lastErr: unknown = null;
+        for (let pIdx = 0; pIdx < tryProxies.length; pIdx += 1) {
+          const curProxy = tryProxies[pIdx];
+          const cfgLines = [
+            `url = "${escapeCurlCfg(url)}"`,
+            `proxy = "${escapeCurlCfg(curProxy)}"`,
+            'request = "POST"',
+            'connect-timeout = 10',
+            `max-time = ${maxSec}`,
+            'write-out = "\\n__HTTP_CODE__:%{http_code}"',
+            'silent',
+            'show-error',
+            `user-agent = "${ua}"`,
+            'header = "Content-Type: application/json"',
+            'header = "Accept: application/json"',
+            ...Object.entries(headers).map(([k, v]) => `header = "${escapeCurlCfg(`${k}: ${v}`)}"`),
+            `data-binary = "@${escapeCurlCfg(tmpBodyFile)}"`,
+          ];
+          try {
+            const rawOut = await new Promise<string>((resolve, reject) => {
+              const child = spawn(curlBin, ['-K', '-'], {
+                stdio: ['pipe', 'pipe', 'pipe'],
+                windowsHide: true,
+              });
+              let out = '';
+              let errOut = '';
+              let killedByTimer = false;
+              const timer = setTimeout(() => {
+                killedByTimer = true;
+                child.kill();
+                reject(new GrokTimeoutError('请求超时（超过45秒未响应），请检查网络或稍后重试'));
+              }, timeoutMs + 5000);
+              child.stdout.on('data', (d) => {
+                out += d.toString('utf-8');
+              });
+              child.stderr.on('data', (d) => {
+                errOut += d.toString('utf-8');
+              });
+              child.on('error', (err) => {
+                clearTimeout(timer);
+                reject(err);
+              });
+              child.on('close', (code) => {
+                clearTimeout(timer);
+                if (killedByTimer) return;
+                const marker = '\n__HTTP_CODE__:';
+                const markerIdx = out.lastIndexOf(marker);
+                const parsedCode =
+                  markerIdx !== -1 ? parseInt(out.slice(markerIdx + marker.length).trim(), 10) || 0 : 0;
 
-        const rawOut = await new Promise<string>((resolve, reject) => {
-          const child = spawn(curlBin, ['-K', '-'], {
-            stdio: ['pipe', 'pipe', 'pipe'],
-            windowsHide: true,
-          });
-          let out = '';
-          let errOut = '';
-          let killedByTimer = false;
-          const timer = setTimeout(() => {
-            killedByTimer = true;
-            child.kill();
-            reject(new GrokTimeoutError('请求超时（超过45秒未响应），请检查网络或稍后重试'));
-          }, timeoutMs + 5000);
-          child.stdout.on('data', (d) => {
-            out += d.toString('utf-8');
-          });
-          child.stderr.on('data', (d) => {
-            errOut += d.toString('utf-8');
-          });
-          child.on('error', (err) => {
-            clearTimeout(timer);
-            reject(err);
-          });
-          child.on('close', (code) => {
-            clearTimeout(timer);
-            if (killedByTimer) return;
+                if (code === 28) {
+                  reject(new GrokTimeoutError('请求超时（超过45秒未响应），请检查网络或稍后重试'));
+                  return;
+                }
+                if (code !== 0 && (markerIdx === -1 || parsedCode === 0)) {
+                  reject(new Error(errOut.trim() || `代理请求失败 (curl 退出码 ${code})`));
+                  return;
+                }
+                if (markerIdx !== -1 && parsedCode === 0) {
+                  reject(new Error(errOut.trim() || '代理未收到有效的 HTTP 响应'));
+                  return;
+                }
+                resolve(out);
+              });
+              child.stdin.write(`${cfgLines.join('\n')}\n`);
+              child.stdin.end();
+            });
+
             const marker = '\n__HTTP_CODE__:';
-            const markerIdx = out.lastIndexOf(marker);
-            const parsedCode =
-              markerIdx !== -1 ? parseInt(out.slice(markerIdx + marker.length).trim(), 10) || 0 : 0;
-
-            if (code === 28) {
-              reject(new GrokTimeoutError('请求超时（超过45秒未响应），请检查网络或稍后重试'));
-              return;
+            const idx = rawOut.lastIndexOf(marker);
+            if (idx !== -1) {
+              const respBody = rawOut.slice(0, idx);
+              const status = parseInt(rawOut.slice(idx + marker.length).trim(), 10) || 0;
+              return { status, text: respBody };
             }
-            if (code !== 0 && (markerIdx === -1 || parsedCode === 0)) {
-              reject(new Error(errOut.trim() || `代理请求失败 (curl 退出码 ${code})`));
-              return;
+            return { status: 200, text: rawOut };
+          } catch (err) {
+            if (err instanceof GrokTimeoutError || pIdx + 1 === tryProxies.length) {
+              throw err;
             }
-            if (markerIdx !== -1 && parsedCode === 0) {
-              reject(new Error(errOut.trim() || '代理未收到有效的 HTTP 响应'));
-              return;
-            }
-            resolve(out);
-          });
-          child.stdin.write(`${cfgLines.join('\n')}\n`);
-          child.stdin.end();
-        });
-
-        const marker = '\n__HTTP_CODE__:';
-        const idx = rawOut.lastIndexOf(marker);
-        if (idx !== -1) {
-          const respBody = rawOut.slice(0, idx);
-          const status = parseInt(rawOut.slice(idx + marker.length).trim(), 10) || 0;
-          return { status, text: respBody };
+            lastErr = err;
+          }
         }
-        return { status: 200, text: rawOut };
+        throw lastErr;
       } finally {
         try {
           if (fs.existsSync(tmpBodyFile)) fs.unlinkSync(tmpBodyFile);
@@ -3614,13 +3867,7 @@ async function createServer() {
     });
     const headers = { Authorization: `Bearer ${cfg.apiKey}` };
 
-    const proxyCandidates = cfg.useProxy
-      ? proxyUrl
-        ? [proxyUrl, '']
-        : ['']
-      : proxyUrl
-        ? ['', proxyUrl]
-        : [''];
+    const proxyCandidates = buildProxyRouteCandidates(proxyUrl, cfg.useProxy, true);
 
     let timeoutOccurred = false;
     let primaryErr: Error | null = null;
@@ -4637,7 +4884,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/run', (req: Request, res: Response) => {
+  app.post('/api/run', async (req: Request, res: Response) => {
     if (taskManager.isRunning()) {
       res.status(409).json({ detail: '已有任务正在运行，请先停止当前任务。' });
       return;
@@ -4645,6 +4892,7 @@ async function createServer() {
 
     autoSyncSystemProxy({ forceProbe: true });
     const payload = (req.body || {}) as RunTaskPayload;
+    await autoReconcileDeletedAiFilesAndSyncTg(true, typeof payload.output_dir === 'string' ? payload.output_dir : '');
     let urls: string[];
     let resolvedDir = '';
     let displayDir = './downloads';
@@ -4850,7 +5098,8 @@ async function createServer() {
   });
 
   // ---------------- Telegram MTProto Routes ----------------
-  app.get('/api/tg/status', (_req: Request, res: Response) => {
+  app.get('/api/tg/status', async (_req: Request, res: Response) => {
+    await tryAutoRestoreTgIfIdle();
     res.json(getTgStatus());
   });
 
@@ -4886,6 +5135,44 @@ async function createServer() {
     }
   });
 
+  app.post('/api/tg/auth/session', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const result = await loginTgWithSession(
+        String(body.session_string || body.sessionString || ''),
+        body.api_id !== undefined ? body.api_id : body.apiId,
+        String(body.api_hash || body.apiHash || ''),
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/tg/auth/export-session', (_req: Request, res: Response) => {
+    const bundle = exportTgSessionBundle(true);
+    if (!bundle || !bundle.session_string) {
+      res.status(400).json({ detail: '当前没有可导出的 Telegram StringSession（请先完成一次登录）' });
+      return;
+    }
+    res.json({ ok: true, ...bundle });
+  });
+
+  app.post('/api/tg/auth/restore', async (_req: Request, res: Response) => {
+    const ok = await tryAutoRestoreTgIfIdle(true);
+    const status = getTgStatus();
+    if (!ok && !status.isAuthorized) {
+      res.status(400).json({ detail: '本地保存的 StringSession 恢复失败或已过期，请重新登录' });
+      return;
+    }
+    res.json({
+      ok: true,
+      ...status,
+      dialogs: getTgDialogsCached(),
+      folders: getTgFoldersCached(),
+    });
+  });
+
   app.post('/api/tg/auth/logout', async (_req: Request, res: Response) => {
     await logoutTg();
     res.json({ ok: true, status: getTgStatus() });
@@ -4909,9 +5196,10 @@ async function createServer() {
     }
   });
 
-  app.post('/api/tg/run', (req: Request, res: Response) => {
+  app.post('/api/tg/run', async (req: Request, res: Response) => {
     try {
       const payload = (req.body || {}) as TgRunPayload;
+      await autoReconcileDeletedAiFilesAndSyncTg(true, typeof payload.output_dir === 'string' ? payload.output_dir : '');
       const result = startTelegramTask(taskManager, payload);
       res.json(result);
     } catch (err) {
@@ -4971,7 +5259,10 @@ async function createServer() {
                 if (!['http:', 'https:'].includes(parsed.protocol) || !allowedHostRe.test(parsed.hostname)) {
                   continue;
                 }
-                const { buf, mime } = await fetchThumbViaProxyOrDirect(u);
+                const { buf, mime } = await fetchThumbViaProxyOrDirect(u, {
+                  maxBytes: 32 * 1024 * 1024,
+                  timeoutMs: 30000,
+                });
                 const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : 'jpg';
                 return { bytes: buf, ext };
               } catch (err) {
@@ -5022,9 +5313,10 @@ async function createServer() {
     }
   });
 
-  app.get('/api/downloads/list', (req: Request, res: Response) => {
+  app.get('/api/downloads/list', async (req: Request, res: Response) => {
     try {
       const customDir = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
+      await autoReconcileDeletedAiFilesAndSyncTg(false, customDir);
       const rootInfo = customDir ? resolveConfinedOutputDir(customDir) : null;
       const detailed = listDownloadedFilesDetailed(customDir || undefined);
       res.json({
@@ -5090,7 +5382,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/downloads/delete', (req: Request, res: Response) => {
+  app.post('/api/downloads/delete', async (req: Request, res: Response) => {
     try {
       const relPath = String(req.body?.path || '');
       const customDir = typeof req.body?.dir === 'string' ? req.body.dir.trim() : '';
@@ -5102,12 +5394,15 @@ async function createServer() {
       fs.unlinkSync(fullPath);
       invalidateLocalThumbIndexCache();
       const syncRes = syncDeletedFilesWithLedgers([relPath]);
+      const tgRecall = await recallTgMessagesForCleanup(syncRes.tgRecallTargets);
       res.json({
         ok: true,
         deleted: relPath,
         message: '已删除文件',
         historyTotal: syncRes.historyTotal,
         aiMovedToRejected: syncRes.aiMovedToRejected,
+        tgSentRemoved: syncRes.tgSentRemoved,
+        tgRecall,
         counts: syncRes.counts,
       });
     } catch (err) {
@@ -5115,7 +5410,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/downloads/batch-delete', (req: Request, res: Response) => {
+  app.post('/api/downloads/batch-delete', async (req: Request, res: Response) => {
     const rawPaths = req.body?.paths;
     if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
       res.status(400).json({ detail: '请至少选择一个要删除的文件' });
@@ -5140,9 +5435,11 @@ async function createServer() {
       }
     }
     let syncRes: ReturnType<typeof syncDeletedFilesWithLedgers> | null = null;
+    let tgRecall: Awaited<ReturnType<typeof recallTgMessagesForCleanup>> | undefined;
     if (deleted.length > 0) {
       invalidateLocalThumbIndexCache();
       syncRes = syncDeletedFilesWithLedgers(deleted);
+      tgRecall = await recallTgMessagesForCleanup(syncRes.tgRecallTargets);
     }
     res.json({
       ok: true,
@@ -5153,6 +5450,8 @@ async function createServer() {
         ? {
             historyTotal: syncRes.historyTotal,
             aiMovedToRejected: syncRes.aiMovedToRejected,
+            tgSentRemoved: syncRes.tgSentRemoved,
+            tgRecall,
             counts: syncRes.counts,
           }
         : {}),
@@ -5174,6 +5473,7 @@ async function createServer() {
     }));
     const currentLex = reloadTranslationLexicon();
     const customEntries = exportAllCustomLexiconEntries();
+    const tgSessionBundle = exportTgSessionBundle(includeSecrets);
     res.json({
       ok: true,
       version: 1,
@@ -5196,6 +5496,7 @@ async function createServer() {
         ai_models: Array.isArray(userSettings.ai_models) ? [...userSettings.ai_models] : [...DEFAULT_AI_MODELS],
         ai_api_groups: groups,
       },
+      tg_session: tgSessionBundle,
       builtin_lexicon: {
         categories: [...currentLex.categories],
         entries: currentLex.entries.map((e) => ({
@@ -5353,6 +5654,10 @@ async function createServer() {
         };
       }
 
+      if (importSettingsFlag && bundle.tg_session && typeof bundle.tg_session === 'object' && !Array.isArray(bundle.tg_session)) {
+        summary.tg_session = await importTgSessionBundle(bundle.tg_session, true);
+      }
+
       if (importLexiconFlag) {
         if (bundle.builtin_lexicon && typeof bundle.builtin_lexicon === 'object' && !Array.isArray(bundle.builtin_lexicon)) {
           const bl = bundle.builtin_lexicon as { entries?: unknown; categories?: unknown };
@@ -5493,7 +5798,8 @@ async function createServer() {
   });
 
   // ---------------- Global Deduplication History Ledger ----------------
-  app.get('/api/history', (req: Request, res: Response) => {
+  app.get('/api/history', async (req: Request, res: Response) => {
+    await autoReconcileDeletedAiFilesAndSyncTg(false);
     const q = String(req.query.q || '');
     const data = listHistoryEntries(q);
     res.json({
@@ -5505,15 +5811,16 @@ async function createServer() {
     });
   });
 
-  app.post('/api/history/delete', (req: Request, res: Response) => {
+  app.post('/api/history/delete', async (req: Request, res: Response) => {
     const body = (req.body || {}) as { id?: number; lineIndex?: number; raw?: string; clearAll?: boolean };
-    const result = deleteHistoryEntry({
+    const { tgRecallTargets, ...rest } = deleteHistoryEntry({
       id: typeof body.id === 'number' ? body.id : undefined,
       lineIndex: typeof body.lineIndex === 'number' ? body.lineIndex : undefined,
       raw: typeof body.raw === 'string' ? body.raw : undefined,
       clearAll: Boolean(body.clearAll),
     });
-    res.json({ ok: true, ...result });
+    const tgRecall = await recallTgMessagesForCleanup(tgRecallTargets);
+    res.json({ ok: true, ...rest, tgRecall });
   });
 
   app.post('/api/history/open', (_req: Request, res: Response) => {
@@ -5535,7 +5842,9 @@ async function createServer() {
     });
   });
 
-  app.get('/api/ai-filter/records', (req: Request, res: Response) => {
+  app.get('/api/ai-filter/records', async (req: Request, res: Response) => {
+    const outputDir = String(req.query.output_dir || '').trim();
+    await autoReconcileDeletedAiFilesAndSyncTg(false, outputDir);
     const rawVerdict = String(req.query.verdict || 'all').trim().toLowerCase();
     const verdict = rawVerdict === 'passed' || rawVerdict === 'rejected' ? rawVerdict : 'all';
     const q = String(req.query.q || '');
@@ -5544,7 +5853,7 @@ async function createServer() {
     res.json({ ok: true, ...data });
   });
 
-  app.post('/api/ai-filter/records/delete', (req: Request, res: Response) => {
+  app.post('/api/ai-filter/records/delete', async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       id?: number;
       verdict?: string;
@@ -5554,16 +5863,17 @@ async function createServer() {
     };
     const v = body.verdict === 'passed' || body.verdict === 'rejected' ? body.verdict : undefined;
     const rawPid = typeof body.preset_id === 'string' ? body.preset_id : typeof body.presetId === 'string' ? body.presetId : undefined;
-    const result = deleteAiFilterRecords({
+    const { tgRecallTargets, ...rest } = deleteAiFilterRecords({
       id: typeof body.id === 'number' ? body.id : undefined,
       verdict: v,
       presetId: rawPid,
       clearAll: Boolean(body.clearAll),
     });
-    res.json({ ok: true, ...result });
+    const tgRecall = await recallTgMessagesForCleanup(tgRecallTargets);
+    res.json({ ok: true, ...rest, tgRecall });
   });
 
-  app.post('/api/ai-filter/records/reject', (req: Request, res: Response) => {
+  app.post('/api/ai-filter/records/reject', async (req: Request, res: Response) => {
     const recordId = Number(req.body?.id);
     if (!Number.isInteger(recordId) || recordId <= 0) {
       res.status(400).json({ detail: '无效的记录 ID' });
@@ -5578,6 +5888,7 @@ async function createServer() {
     let deletedFile = false;
     try {
       const rawOutputDir = String(req.body?.output_dir || './downloads');
+      lastTrackedOutputDir = rawOutputDir;
       const { resolvedDir } = resolveConfinedOutputDir(rawOutputDir);
       const aiCfg = normalizeAiFilterSettings(userSettings, DEFAULT_AI_FILTER_SETTINGS);
       const matchedPreset = aiCfg.ai_filter_prompt_presets.find((p) => p.id === rec.preset_id);
@@ -5645,8 +5956,9 @@ async function createServer() {
       }
 
       const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
-      const result = rejectPassedAiFilterRecord(recordId, reason);
-      res.json({ ok: true, deletedFile, ...result });
+      const { tgRecallTargets, ...result } = rejectPassedAiFilterRecord(recordId, reason);
+      const tgRecall = await recallTgMessagesForCleanup(tgRecallTargets);
+      res.json({ ok: true, deletedFile, ...result, tgRecall });
     } catch (err) {
       res.status(400).json({ detail: err instanceof Error ? err.message : String(err) });
     }
@@ -5659,6 +5971,7 @@ async function createServer() {
       return;
     }
     const rawOutputDir = String(req.body?.output_dir || './downloads');
+    lastTrackedOutputDir = rawOutputDir;
     const { resolvedDir } = resolveConfinedOutputDir(rawOutputDir);
     fs.mkdirSync(resolvedDir, { recursive: true });
     const folderMode = String(req.body?.folder_mode || 'flat').trim().toLowerCase();
@@ -5666,6 +5979,7 @@ async function createServer() {
     const presetLookup = new Map(aiCfg.ai_filter_prompt_presets.map((p) => [p.id, p]));
     const saved: Array<{ preset_id: string; x_pair_key: string; filename: string; relPath: string; size: number }> = [];
     const failed: Array<{ x_pair_key: string; error: string }> = [];
+    const rescuedDeliveryItems: Array<{ presetId: string; presetName: string; item: TgDeliveryItem }> = [];
     const allowedHostRe = /(?:^|\.)(?:twimg\.com|x\.com|twitter\.com)$/i;
 
     for (const item of rawItems.slice(0, 100)) {
@@ -5734,6 +6048,7 @@ async function createServer() {
             source_url: sourceUrl,
             reason: '人工复核补下载',
             model: 'manual_rescue',
+            local_path: targetPath,
           });
           invalidateLocalThumbIndexCache();
           saved.push({
@@ -5742,6 +6057,22 @@ async function createServer() {
             filename: fname,
             relPath: path.relative(resolvedDir, targetPath).replace(/\\/g, '/'),
             size: dl.bytes.length,
+          });
+          rescuedDeliveryItems.push({
+            presetId: itemPresetId,
+            presetName: itemPresetName,
+            item: {
+              mediaKey: effectivePair,
+              platform: 'telegram',
+              presetId: itemPresetId,
+              presetName: itemPresetName,
+              localPath: targetPath,
+              sourceUrl,
+              author,
+              sourceChatId: tgChatId,
+              tgMsgId,
+              allowDeleteLocal: true,
+            },
           });
         } catch (err) {
           failed.push({ x_pair_key: pairKey, error: err instanceof Error ? err.message : String(err) });
@@ -5769,12 +6100,13 @@ async function createServer() {
           fs.writeFileSync(targetPath, buf);
           const tid = String(item.x_tweet_id || '').trim();
           const sourceUrl = String(item.source_url || (tid ? `https://x.com/${author}/status/${tid}` : '')).trim();
-          appendHistoryEntry({ filename: fname, platformId: `x:${pairKey || fname}`, url: sourceUrl });
+          const effectivePair = pairKey || fname;
+          appendHistoryEntry({ filename: fname, platformId: `x:${effectivePair}`, url: sourceUrl });
           upsertAiFilterRecord({
             preset_id: itemPresetId,
             preset_name: itemPresetName,
             verdict: 'passed',
-            x_pair_key: pairKey || fname,
+            x_pair_key: effectivePair,
             x_tweet_id: tid,
             author,
             filename: fname,
@@ -5784,6 +6116,7 @@ async function createServer() {
             source_url: sourceUrl,
             reason: '人工复核补下载',
             model: 'manual_rescue',
+            local_path: targetPath,
           });
           if (saved.length >= 0) invalidateLocalThumbIndexCache();
           saved.push({
@@ -5793,6 +6126,20 @@ async function createServer() {
             relPath: path.relative(resolvedDir, targetPath).replace(/\\/g, '/'),
             size: buf.length,
           });
+          rescuedDeliveryItems.push({
+            presetId: itemPresetId,
+            presetName: itemPresetName,
+            item: {
+              mediaKey: effectivePair.startsWith('x:') ? effectivePair : `x:${effectivePair}`,
+              platform: 'x',
+              presetId: itemPresetId,
+              presetName: itemPresetName,
+              localPath: targetPath,
+              sourceUrl,
+              author,
+              allowDeleteLocal: true,
+            },
+          });
         } finally {
           clearTimeout(timer);
         }
@@ -5800,7 +6147,83 @@ async function createServer() {
         failed.push({ x_pair_key: pairKey, error: err instanceof Error ? err.message : String(err) });
       }
     }
-    res.json({ ok: true, saved, failed, savedCount: saved.length, counts: getAiFilterCounts() });
+
+    let tgPush: {
+      enabled: boolean;
+      skippedOffline: boolean;
+      sentCount: number;
+      skippedDupCount: number;
+      failedCount: number;
+      deletedLocalCount: number;
+      targets: Array<Record<string, unknown>>;
+      error?: string;
+    } | null = null;
+
+    if (aiCfg.ai_filter_tg_push_enabled && rescuedDeliveryItems.length > 0) {
+      tgPush = {
+        enabled: true,
+        skippedOffline: false,
+        sentCount: 0,
+        skippedDupCount: 0,
+        failedCount: 0,
+        deletedLocalCount: 0,
+        targets: [],
+      };
+      if (!getTgStatus().isAuthorized) {
+        await tryAutoRestoreTgIfIdle();
+      }
+      if (!getTgStatus().isAuthorized) {
+        tgPush.skippedOffline = true;
+      } else {
+        const pushOpts: TgPushOpts = {
+          enabled: true,
+          targetMode: aiCfg.ai_filter_tg_target_mode === 'existing' ? 'existing' : 'auto_preset',
+          targetChatId: normalizeAiTgTargetChatId(aiCfg.ai_filter_tg_target_chat_id),
+          targetTitle: String(aiCfg.ai_filter_tg_target_title || '').trim(),
+          groupTemplate: normalizeAiTgGroupTemplate(
+            aiCfg.ai_filter_tg_group_template || DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
+          ),
+          albumBatch: aiCfg.ai_filter_tg_album_batch !== false,
+          includeSource: aiCfg.ai_filter_tg_include_source !== false,
+          deleteLocal: Boolean(aiCfg.ai_filter_tg_delete_local),
+        };
+        const buckets = new Map<string, { presetId: string; presetName: string; items: TgDeliveryItem[] }>();
+        for (const entry of rescuedDeliveryItems) {
+          const bKey = pushOpts.targetMode === 'existing' ? '__existing__' : entry.presetId;
+          let bucket = buckets.get(bKey);
+          if (!bucket) {
+            bucket = { presetId: entry.presetId, presetName: entry.presetName, items: [] };
+            buckets.set(bKey, bucket);
+          }
+          bucket.items.push(entry.item);
+        }
+        for (const bucket of buckets.values()) {
+          try {
+            const dRes = await deliverExternalItemsToTg({
+              presetId: bucket.presetId,
+              presetName: bucket.presetName,
+              pushOpts,
+              items: bucket.items,
+              onDeletedLocal: () => invalidateLocalThumbIndexCache(),
+            });
+            if (!dRes) {
+              tgPush.skippedOffline = true;
+              continue;
+            }
+            tgPush.sentCount += dRes.sent;
+            tgPush.skippedDupCount += dRes.skippedDup;
+            tgPush.failedCount += dRes.failed;
+            tgPush.deletedLocalCount += dRes.deletedLocal;
+            tgPush.targets.push({ title: dRes.targetTitle, ...dRes });
+          } catch (pushErr) {
+            tgPush.failedCount += bucket.items.length;
+            tgPush.error = pushErr instanceof Error ? pushErr.message : String(pushErr);
+          }
+        }
+      }
+    }
+
+    res.json({ ok: true, saved, failed, savedCount: saved.length, tgPush, counts: getAiFilterCounts() });
   });
 
   // ---------------- Ledger Media Thumbnail Endpoint ----------------
@@ -6003,23 +6426,26 @@ async function createServer() {
     return '';
   };
 
-  const spawnCurlBytes = (
+  const spawnCurlBytesOnce = (
     urlStr: string,
     proxyUrl: string,
     extraHeaders: string[],
     ua: string,
     maxBytes = 8 * 1024 * 1024,
+    timeoutMs = 10000,
   ): Promise<Buffer> => {
     const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
     const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const maxSec = Math.max(5, Math.ceil(timeoutMs / 1000));
     const cfg = [
       `url = "${esc(urlStr)}"`,
       `proxy = "${esc(proxyUrl)}"`,
       'location',
-      'fail',
       'connect-timeout = 6',
-      'max-time = 10',
+      `max-time = ${maxSec}`,
+      'write-out = "\\n__HTTP_CODE__:%{http_code}"',
       'silent',
+      'show-error',
       `user-agent = "${ua}"`,
       ...extraHeaders.map((h) => `header = "${esc(h)}"`),
     ];
@@ -6027,13 +6453,17 @@ async function createServer() {
       const child = spawn(curlBin, ['-K', '-'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       const chunks: Buffer[] = [];
       let total = 0;
+      let errOut = '';
       const timer = setTimeout(() => {
         child.kill();
         reject(new Error('timeout'));
-      }, 12000);
+      }, timeoutMs + 2000);
       child.stdout.on('data', (chunk: Buffer) => {
         total += chunk.length;
-        if (total <= maxBytes) chunks.push(chunk);
+        if (total <= maxBytes + 128) chunks.push(chunk);
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        errOut += chunk.toString('utf-8');
       });
       child.on('error', (e) => {
         clearTimeout(timer);
@@ -6041,19 +6471,56 @@ async function createServer() {
       });
       child.on('close', (code) => {
         clearTimeout(timer);
-        if (code !== 0) {
-          reject(new Error(`curl ${code}`));
+        const fullBuf = Buffer.concat(chunks);
+        const markerBuf = Buffer.from('\n__HTTP_CODE__:');
+        const idx = fullBuf.lastIndexOf(markerBuf);
+        if (idx === -1) {
+          if (code !== 0) {
+            reject(new Error(errOut.trim() || `curl ${code}`));
+            return;
+          }
+          resolve(fullBuf.subarray(0, maxBytes));
           return;
         }
-        resolve(Buffer.concat(chunks));
+        const statusCode = parseInt(fullBuf.subarray(idx + markerBuf.length).toString('utf-8').trim(), 10) || 0;
+        if (statusCode < 200 || statusCode >= 400) {
+          reject(new Error(statusCode > 0 ? `HTTP ${statusCode}` : (errOut.trim() || `curl ${code}`)));
+          return;
+        }
+        resolve(fullBuf.subarray(0, Math.min(idx, maxBytes)));
       });
       child.stdin.write(`${cfg.join('\n')}\n`);
       child.stdin.end();
     });
   };
 
-  const fetchThumbViaProxyOrDirect = async (urlStr: string): Promise<{ buf: Buffer; mime: string }> => {
-    const existing = inFlightThumbFetches.get(urlStr);
+  const spawnCurlBytes = async (
+    urlStr: string,
+    proxyUrl: string,
+    extraHeaders: string[],
+    ua: string,
+    maxBytes = 8 * 1024 * 1024,
+    timeoutMs = 10000,
+  ): Promise<Buffer> => {
+    const upgraded = upgradeSocksRemoteDns(proxyUrl);
+    try {
+      return await spawnCurlBytesOnce(urlStr, proxyUrl, extraHeaders, ua, maxBytes, timeoutMs);
+    } catch (err) {
+      if (upgraded && upgraded !== proxyUrl) {
+        return await spawnCurlBytesOnce(urlStr, upgraded, extraHeaders, ua, maxBytes, timeoutMs);
+      }
+      throw err;
+    }
+  };
+
+  const fetchThumbViaProxyOrDirect = async (
+    urlStr: string,
+    opts?: { maxBytes?: number; timeoutMs?: number },
+  ): Promise<{ buf: Buffer; mime: string }> => {
+    const maxBytes = Math.max(1024 * 1024, opts?.maxBytes ?? 8 * 1024 * 1024);
+    const timeoutMs = Math.max(5000, opts?.timeoutMs ?? 10000);
+    const inflightKey = `${urlStr}|${maxBytes}`;
+    const existing = inFlightThumbFetches.get(inflightKey);
     if (existing) return existing;
 
     const run = (async (): Promise<{ buf: Buffer; mime: string }> => {
@@ -6062,21 +6529,24 @@ async function createServer() {
         const proxyUrl = getEffectiveRuntimeProxy();
         const authToken = String(userSettings.auth_token || '').trim();
         const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-        const routes = proxyUrl && (await isProxyTcpReachable(proxyUrl, 1000)) ? [proxyUrl, ''] : [''];
+        const routes = buildProxyRouteCandidates(proxyUrl, true, true);
         let lastErr: Error = new Error('fetch failed');
 
         for (const routeProxy of routes) {
+          if (routeProxy && !(await isProxyTcpReachable(routeProxy, 1000))) {
+            continue;
+          }
           try {
             if (routeProxy) {
               const hdrs = ['Referer: https://x.com/'];
               if (authToken) hdrs.push(`Cookie: auth_token=${authToken}`);
-              const buf = await spawnCurlBytes(urlStr, routeProxy, hdrs, ua);
+              const buf = await spawnCurlBytes(urlStr, routeProxy, hdrs, ua, maxBytes, timeoutMs);
               const mime = detectImageMimeBuf(buf);
               if (!mime) throw new Error('invalid image');
               return { buf, mime };
             }
             const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), 10000);
+            const timer = setTimeout(() => ctrl.abort(), timeoutMs);
             try {
               const resp = await fetch(urlStr, {
                 signal: ctrl.signal,
@@ -6087,7 +6557,8 @@ async function createServer() {
                 },
               });
               if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-              const buf = Buffer.from(await resp.arrayBuffer());
+              const rawBuf = Buffer.from(await resp.arrayBuffer());
+              const buf = rawBuf.length > maxBytes ? rawBuf.subarray(0, maxBytes) : rawBuf;
               const mime = detectImageMimeBuf(buf, resp.headers.get('content-type') || '');
               if (!mime) throw new Error('invalid image');
               return { buf, mime };
@@ -6104,11 +6575,11 @@ async function createServer() {
       }
     })();
 
-    inFlightThumbFetches.set(urlStr, run);
+    inFlightThumbFetches.set(inflightKey, run);
     try {
       return await run;
     } finally {
-      inFlightThumbFetches.delete(urlStr);
+      inFlightThumbFetches.delete(inflightKey);
     }
   };
 
@@ -6125,10 +6596,13 @@ async function createServer() {
     const endpoint = `https://cdn.syndication.twimg.com/tweet-result?id=${cleanTid}&token=x`;
     const proxyUrl = getEffectiveRuntimeProxy();
     const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-    const routes = proxyUrl && (await isProxyTcpReachable(proxyUrl, 1000)) ? [proxyUrl, ''] : [''];
+    const routes = buildProxyRouteCandidates(proxyUrl, true, true);
 
     let urls: string[] = [];
     for (const routeProxy of routes) {
+      if (routeProxy && !(await isProxyTcpReachable(routeProxy, 1000))) {
+        continue;
+      }
       try {
         let rawJson = '';
         if (routeProxy) {
@@ -6302,6 +6776,7 @@ async function createServer() {
       skipPassedPresetIds: presetCtx.skipPassedPresetIds,
       skipRejectedPresetIds: presetCtx.skipRejectedPresetIds,
       batchSize: presetCtx.aiCfg.ai_filter_batch_size,
+      prefetchSize: presetCtx.aiCfg.ai_filter_prefetch_size,
       filterPrompt: String(payload.ai_filter_prompt ?? presetCtx.aiCfg.ai_filter_prompt ?? '').trim(),
       errorPolicy: rawPolicy === 'download' ? 'download' : 'skip',
       skipPassed: payload.ai_filter_skip_passed ?? presetCtx.aiCfg.ai_filter_skip_passed,
@@ -6422,7 +6897,7 @@ async function createServer() {
     const endpoint = `${apiBase}/chat/completions`;
     const headers = { Authorization: `Bearer ${cfg.apiKey}` };
     const proxyUrl = getEffectiveRuntimeProxy();
-    const routes = cfg.useProxy ? (proxyUrl ? [proxyUrl, ''] : ['']) : (proxyUrl ? ['', proxyUrl] : ['']);
+    const routes = buildProxyRouteCandidates(proxyUrl, cfg.useProxy, true);
 
     const callWithFallback = async (routeProxy: string): Promise<{ status: number; text: string }> => {
       let activePayload = { ...requestPayload };
@@ -6734,6 +7209,7 @@ async function createServer() {
   }
 
   configureTgProxyProvider(() => getEffectiveRuntimeProxy());
+  configureTgPairedProxiesProvider(() => getPairedProxyCandidates(getEffectiveRuntimeProxy(), { includeSocks5h: false }));
   configureTgAiVisionProvider({
     resolveAiContext: resolveTgPayloadAiContext,
     analyzeVisionImage: analyzeTgImageWithAi,
@@ -6742,6 +7218,9 @@ async function createServer() {
   });
   autoSyncSystemProxy({ forceProbe: true });
   await restoreTgSessionFromDisk();
+  setInterval(() => {
+    void autoReconcileDeletedAiFilesAndSyncTg(false);
+  }, 5000).unref();
   app.listen(PORT, HOST, () => {
     console.log(`Console server listening on http://${HOST}:${PORT}`);
   });

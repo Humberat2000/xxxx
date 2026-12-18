@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from collections import deque
 import json
 import math
 import re
@@ -27,12 +28,17 @@ from .db import (
     delete_ai_tg_preset_group,
     get_ai_filter_records_by_ids,
     get_ai_tg_preset_group,
+    get_ai_tg_preset_group_by_chat_id,
+    get_tg_peer_cache,
     load_ai_filter_index,
     load_ai_tg_sent_keys,
     load_history_index,
+    mark_ai_filter_local_pruned,
     record_ai_tg_sent_items,
     upsert_ai_filter_record,
     upsert_ai_tg_preset_group,
+    upsert_tg_peer_cache,
+    upsert_tg_peers_bulk,
 )
 from .files_service import (
     invalidate_local_thumb_index_cache,
@@ -47,8 +53,11 @@ try:
         ChannelInvalidError,
         ChannelPrivateError,
         ChatForwardsRestrictedError,
+        ChatIdInvalidError,
         FileReferenceExpiredError,
         FloodWaitError,
+        MsgIdInvalidError,
+        PeerIdInvalidError,
         SessionPasswordNeededError,
     )
     from telethon.sessions import StringSession
@@ -59,8 +68,11 @@ except Exception:
     ChannelInvalidError = Exception  # type: ignore
     ChannelPrivateError = Exception  # type: ignore
     ChatForwardsRestrictedError = Exception  # type: ignore
+    ChatIdInvalidError = Exception  # type: ignore
     FileReferenceExpiredError = Exception  # type: ignore
     FloodWaitError = Exception  # type: ignore
+    MsgIdInvalidError = Exception  # type: ignore
+    PeerIdInvalidError = Exception  # type: ignore
     tl_functions = None  # type: ignore
     TELETHON_AVAILABLE = False
 
@@ -79,6 +91,43 @@ class TgManager:
         self.folders: List[Dict[str, Any]] = []
         self.entity_map: Dict[str, Any] = {}
         self.last_error: str = ""
+        self._last_proxy_sig: str = ""
+        self._last_dialogs_refresh_ts: float = 0.0
+        self._last_auto_restore_ts: float = 0.0
+        self._auto_restore_lock: Optional[asyncio.Lock] = None
+
+    def read_saved_session_meta(self) -> Optional[Dict[str, Any]]:
+        if not config.TG_SESSION_PATH.exists():
+            return None
+        try:
+            data = json.loads(config.TG_SESSION_PATH.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return None
+            api_id = int(data.get("api_id") or 0)
+            api_hash = str(data.get("api_hash") or "").strip()
+            sess = str(data.get("session_string") or "").strip()
+            phone = str(data.get("phone_number") or "").strip()
+            if api_id <= 0 or not api_hash or not sess:
+                return None
+            return {
+                "api_id": api_id,
+                "api_hash": api_hash,
+                "phone_number": phone,
+                "session_string": sess,
+            }
+        except Exception:
+            return None
+
+    def has_saved_session(self) -> bool:
+        if self.session_string and self.api_id and self.api_hash:
+            return True
+        return self.read_saved_session_meta() is not None
+
+    def _saved_api_id(self) -> Optional[int]:
+        if self.api_id and self.api_id > 0:
+            return int(self.api_id)
+        meta = self.read_saved_session_meta()
+        return int(meta["api_id"]) if meta else None
 
     def save_session(self) -> None:
         if not self.session_string or not self.api_id or not self.api_hash:
@@ -108,6 +157,13 @@ class TgManager:
         h = (host or "").strip().lower().strip("[]")
         return h in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
 
+    def current_user_id(self) -> str:
+        return str((self.user or {}).get("id") or "").strip()
+
+    def _current_proxy_sig(self) -> str:
+        config.auto_sync_system_proxy()
+        return f"{config.user_settings.get('proxy', '')}|{config.proxy_sync_state.get('socks_proxy', '')}"
+
     def _build_proxy_candidates(self) -> List[Tuple[str, Any]]:
         from .translate_service import _is_proxy_tcp_reachable
 
@@ -124,18 +180,23 @@ class TgManager:
                 raise ValueError(
                     "当前 Python 环境缺少 PySocks 依赖（无法使用代理），请重新双击 启动.bat 或运行: pip install PySocks"
                 )
-            primary = config.parse_telethon_proxy(raw_proxy)
-            try:
-                if parsed.scheme.lower() in ("http", "https") and self._is_loopback_host(host) and parsed.port:
-                    socks_url = f"socks5://{parsed.hostname}:{parsed.port}"
-                    if parsed.username:
-                        socks_url = f"socks5://{parsed.username}:{parsed.password or ''}@{parsed.hostname}:{parsed.port}"
-                    socks_tuple = config.parse_telethon_proxy(socks_url)
-                    if socks_tuple and socks_tuple != primary:
-                        candidates.append((socks_url, socks_tuple))
-            except Exception:
-                pass
-            candidates.append((raw_proxy, primary))
+            paired_urls = config.get_paired_proxy_candidates(raw_proxy, include_socks5h=False)
+            # For local proxy tools (especially split-port v2rayN http=10809;socks=10808 or Clash mixed),
+            # prioritize SOCKS5 endpoints before HTTP CONNECT for Telethon MTProto reliability.
+            socks_urls = [u for u in paired_urls if u.lower().startswith("socks")]
+            other_urls = [u for u in paired_urls if not u.lower().startswith("socks")]
+            ordered_urls = socks_urls + other_urls
+            seen_tuples = set()
+            for cand_url in ordered_urls:
+                try:
+                    proxy_tuple = config.parse_telethon_proxy(cand_url)
+                except Exception:
+                    proxy_tuple = None
+                if proxy_tuple is None or proxy_tuple in seen_tuples:
+                    continue
+                seen_tuples.add(proxy_tuple)
+                candidates.append((cand_url, proxy_tuple))
+
             reachable_candidates: List[Tuple[str, Any]] = []
             for label, proxy_tuple in candidates:
                 if proxy_tuple is None or _is_proxy_tcp_reachable(label, timeout_sec=1.6):
@@ -156,6 +217,7 @@ class TgManager:
         api_hash: str,
     ) -> Tuple["TelegramClient", str]:
         candidates = self._build_proxy_candidates()
+        sig = self._current_proxy_sig()
         last_exc: Optional[Exception] = None
         for label, proxy_tuple in candidates:
             client = TelegramClient(
@@ -168,9 +230,11 @@ class TgManager:
                 retry_delay=1,
                 request_retries=3,
                 use_ipv6=False,
+                flood_sleep_threshold=0,
             )
             try:
                 await client.connect()
+                self._last_proxy_sig = sig
                 return client, label
             except Exception as exc:
                 last_exc = exc
@@ -181,29 +245,86 @@ class TgManager:
         assert last_exc is not None
         raise last_exc
 
-    async def restore_from_disk_if_present(self) -> None:
-        if not TELETHON_AVAILABLE or not config.TG_SESSION_PATH.exists():
-            return
+    async def ensure_connected(self, force_reconnect: bool = False) -> "TelegramClient":
+        if not self.client or self.stage != "authorized":
+            raise ValueError("请先完成 Telegram 手机号登录")
+        sig = self._current_proxy_sig()
+        proxy_changed = bool(self._last_proxy_sig and sig != self._last_proxy_sig)
+        if not force_reconnect and not proxy_changed and self.client.is_connected():
+            return self.client
+        if not force_reconnect and not proxy_changed:
+            try:
+                await self.client.connect()
+                if self.client.is_connected():
+                    self._last_proxy_sig = sig
+                    return self.client
+            except Exception:
+                pass
+        if not (self.session_string and self.api_id and self.api_hash):
+            if not self.client.is_connected():
+                await self.client.connect()
+            return self.client
         try:
-            data = json.loads(config.TG_SESSION_PATH.read_text(encoding="utf-8"))
-            api_id = int(data.get("api_id") or 0)
-            api_hash = str(data.get("api_hash") or "").strip()
-            sess = str(data.get("session_string") or "").strip()
-            phone = str(data.get("phone_number") or "").strip()
-            if api_id <= 0 or not api_hash or not sess:
-                return
-            client, _ = await self._connect_client_with_fallback(sess, api_id, api_hash)
-            if await client.is_user_authorized():
-                self.client = client
-                self.api_id = api_id
-                self.api_hash = api_hash
-                self.phone_number = phone
-                self.session_string = sess
-                await self.finalize_session(client, save_to_disk=False)
-            else:
-                await client.disconnect()
+            await self.client.disconnect()
         except Exception:
             pass
+        new_client, _ = await self._connect_client_with_fallback(
+            self.session_string,
+            self.api_id,
+            self.api_hash,
+        )
+        self.client = new_client
+        return new_client
+
+    async def restore_from_disk_if_present(self) -> bool:
+        if not TELETHON_AVAILABLE or not config.TG_SESSION_PATH.exists():
+            return False
+        meta = self.read_saved_session_meta()
+        if not meta:
+            return False
+        client = None
+        try:
+            client, _ = await self._connect_client_with_fallback(
+                meta["session_string"],
+                meta["api_id"],
+                meta["api_hash"],
+            )
+            if await client.is_user_authorized():
+                self.client = client
+                self.api_id = meta["api_id"]
+                self.api_hash = meta["api_hash"]
+                self.phone_number = meta["phone_number"]
+                self.session_string = meta["session_string"]
+                await self.finalize_session(client, save_to_disk=True, ignore_dialog_err=True)
+                return True
+            await client.disconnect()
+            return False
+        except Exception:
+            if client is not None and client is not self.client:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+            return False
+
+    async def try_auto_restore_if_idle(self, force: bool = False) -> bool:
+        if not TELETHON_AVAILABLE or self.stage != "idle" or self.client is not None:
+            return False
+        now = time.time()
+        if not force and (now - self._last_auto_restore_ts) < 15.0:
+            return False
+        if not self.read_saved_session_meta():
+            return False
+        if self._auto_restore_lock is None:
+            self._auto_restore_lock = asyncio.Lock()
+        async with self._auto_restore_lock:
+            if self.stage != "idle" or self.client is not None:
+                return self.stage == "authorized"
+            now_inner = time.time()
+            if not force and (now_inner - self._last_auto_restore_ts) < 15.0:
+                return False
+            self._last_auto_restore_ts = now_inner
+            return await self.restore_from_disk_if_present()
 
     def mask_phone(self, phone: str) -> str:
         t = (phone or "").strip()
@@ -215,13 +336,20 @@ class TgManager:
             "stage": self.stage,
             "isAuthorized": self.stage == "authorized" and self.client is not None,
             "apiIdConfigured": bool(self.api_id),
+            "hasSavedSession": self.has_saved_session(),
+            "apiIdSaved": self._saved_api_id(),
             "phoneMasked": self.mask_phone(self.phone_number),
             "user": self.user,
             "dialogsCount": len(self.dialogs),
             "lastError": self.last_error,
         }
 
-    async def finalize_session(self, client: "TelegramClient", save_to_disk: bool = True) -> Dict[str, Any]:
+    async def finalize_session(
+        self,
+        client: "TelegramClient",
+        save_to_disk: bool = True,
+        ignore_dialog_err: bool = False,
+    ) -> Dict[str, Any]:
         me = await client.get_me()
         self.user = {
             "id": str(getattr(me, "id", "")),
@@ -231,10 +359,140 @@ class TgManager:
         self.session_string = client.session.save() or ""
         self.stage = "authorized"
         self.last_error = ""
+        self._last_proxy_sig = self._current_proxy_sig()
         if save_to_disk:
             self.save_session()
-        await self.refresh_dialogs()
+        if ignore_dialog_err:
+            try:
+                await self.refresh_dialogs()
+            except Exception:
+                pass
+        else:
+            await self.refresh_dialogs()
         return {"user": self.user, "dialogs": self.dialogs, "folders": self.folders}
+
+    async def login_with_session(
+        self,
+        session_string: str,
+        api_id_raw: Any = None,
+        api_hash_raw: str = "",
+    ) -> Dict[str, Any]:
+        if not TELETHON_AVAILABLE:
+            raise ValueError("未安装 Telethon 库，请运行 pip install -r requirements.txt")
+        sess_clean = re.sub(r"\s+", "", str(session_string or ""))
+        if not sess_clean or len(sess_clean) < 40 or not re.fullmatch(r"[A-Za-z0-9+/_=-]{40,4096}", sess_clean):
+            raise ValueError("StringSession 格式无效（请粘贴完整的 Telegram StringSession 字符串）")
+
+        saved_meta = self.read_saved_session_meta()
+        api_id_str = str(api_id_raw if api_id_raw is not None else "").strip()
+        if api_id_str:
+            if not api_id_str.isdigit() or int(api_id_str) <= 0:
+                raise ValueError("API ID 必须是正整数（可在 my.telegram.org 申请）")
+            api_id = int(api_id_str)
+        elif self.api_id and self.api_id > 0:
+            api_id = int(self.api_id)
+        elif saved_meta:
+            api_id = int(saved_meta["api_id"])
+        else:
+            raise ValueError("请填写 API ID（可在 my.telegram.org 申请）")
+
+        api_hash = str(api_hash_raw or "").strip() or (self.api_hash or "") or (saved_meta["api_hash"] if saved_meta else "")
+        if len(api_hash) < 16:
+            raise ValueError("请填写有效的 API Hash")
+
+        if self.client:
+            try:
+                await self.client.disconnect()
+            except Exception:
+                pass
+            self.client = None
+
+        client = None
+        try:
+            client, _ = await self._connect_client_with_fallback(sess_clean, api_id, api_hash)
+            if not await client.is_user_authorized():
+                await client.disconnect()
+                raise ValueError("该 StringSession 未授权或已失效，请更换后重试")
+            self.client = client
+            self.api_id = api_id
+            self.api_hash = api_hash
+            self.phone_number = self.phone_number or (saved_meta["phone_number"] if saved_meta else "")
+            self.phone_code_hash = ""
+            res = await self.finalize_session(client, save_to_disk=True, ignore_dialog_err=True)
+            return {"ok": True, "stage": self.stage, **res}
+        except ValueError as ve:
+            self.last_error = str(ve)
+            raise
+        except Exception as exc:
+            if client is not None and client is not self.client:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+            msg = str(exc)
+            self.last_error = msg
+            raise ValueError(f"StringSession 登录失败: {msg}") from exc
+
+    def export_session_bundle(self, include_secrets: bool = False) -> Optional[Dict[str, Any]]:
+        meta = self.read_saved_session_meta()
+        is_auth = self.stage == "authorized" and bool(self.session_string) and bool(self.api_id) and bool(self.api_hash)
+        if not is_auth and not meta:
+            return None
+        api_id = int(self.api_id) if (is_auth and self.api_id) else int(meta["api_id"])  # type: ignore[index]
+        api_hash = (self.api_hash if is_auth else meta["api_hash"])  # type: ignore[index]
+        sess = (self.session_string if is_auth else meta["session_string"])  # type: ignore[index]
+        phone = (self.phone_number or (meta["phone_number"] if meta else ""))
+        out: Dict[str, Any] = {
+            "hasSavedSession": True,
+            "api_id": api_id,
+            "phone_masked": self.mask_phone(phone),
+            "user_id": self.current_user_id(),
+            "username": str((self.user or {}).get("username") or ""),
+        }
+        if include_secrets:
+            out["api_hash"] = api_hash
+            out["phone_number"] = phone
+            out["session_string"] = sess
+        return out
+
+    async def import_session_bundle(self, bundle: Any, try_connect: bool = True) -> Dict[str, Any]:
+        if not isinstance(bundle, dict):
+            return {"imported": False, "connected": False, "reason": "empty"}
+        sess_clean = re.sub(r"\s+", "", str(bundle.get("session_string") or bundle.get("sessionString") or ""))
+        raw_api_id = bundle.get("api_id") if bundle.get("api_id") is not None else bundle.get("apiId")
+        raw_api_hash = str(bundle.get("api_hash") or bundle.get("apiHash") or "").strip()
+        phone = str(bundle.get("phone_number") or bundle.get("phoneNumber") or "").strip()
+        if not sess_clean or len(sess_clean) < 40 or not re.fullmatch(r"[A-Za-z0-9+/_=-]{40,4096}", sess_clean):
+            return {"imported": False, "connected": False, "reason": "no_session_string"}
+        try:
+            api_id = int(str(raw_api_id or "0").strip())
+        except Exception:
+            api_id = 0
+        if api_id <= 0 or len(raw_api_hash) < 16:
+            return {"imported": False, "connected": False, "reason": "missing_api_credentials"}
+
+        config.TG_SESSION_PATH.write_text(
+            json.dumps(
+                {
+                    "api_id": api_id,
+                    "api_hash": raw_api_hash,
+                    "phone_number": phone,
+                    "session_string": sess_clean,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        if not try_connect:
+            return {"imported": True, "connected": False}
+        try:
+            if phone:
+                self.phone_number = phone
+            await self.login_with_session(sess_clean, api_id_raw=api_id, api_hash_raw=raw_api_hash)
+            return {"imported": True, "connected": True}
+        except Exception as exc:
+            return {"imported": True, "connected": False, "error": str(exc)}
 
     async def send_code(self, api_id_raw: Any, api_hash: str, phone: str) -> Dict[str, Any]:
         if not TELETHON_AVAILABLE:
@@ -367,6 +625,7 @@ class TgManager:
         self.folders = []
         self.entity_map.clear()
         self.last_error = ""
+        self._last_proxy_sig = ""
         self.clear_session_file()
 
     def _extract_peer_id_safe(self, peer: Any) -> str:
@@ -374,6 +633,126 @@ class TgManager:
             return str(tg_utils.get_peer_id(peer))
         except Exception:
             return ""
+
+    def is_min_entity(self, ent: Any) -> bool:
+        return bool(ent is not None and getattr(ent, "min", False))
+
+    def _persist_resolved_entity(self, ent: Any, cid_hint: str = "", peer_type_hint: str = "") -> str:
+        if ent is None or self.is_min_entity(ent):
+            return cid_hint
+        if isinstance(ent, (tl_types.ChannelForbidden, tl_types.ChatForbidden)):
+            return cid_hint
+        cid = self._extract_peer_id_safe(ent) or cid_hint
+        if not cid:
+            return ""
+        self.entity_map[cid] = ent
+        acc_hash = str(getattr(ent, "access_hash", "") or "")
+        is_megagroup = bool(getattr(ent, "megagroup", False))
+        if peer_type_hint:
+            ptype = peer_type_hint
+        elif cid.startswith("-100"):
+            ptype = "supergroup" if is_megagroup else "channel"
+        else:
+            ptype = "group"
+        try:
+            upsert_tg_peer_cache(
+                chat_id=cid,
+                access_hash=acc_hash,
+                peer_type=ptype,
+                username=str(getattr(ent, "username", "") or ""),
+                title=str(getattr(ent, "title", "") or getattr(ent, "first_name", "") or ""),
+                tg_user_id=self.current_user_id(),
+            )
+        except Exception:
+            pass
+        return cid
+
+    async def resolve_peer_entity(
+        self,
+        target: Any,
+        client: Optional["TelegramClient"] = None,
+        force_refresh: bool = False,
+    ) -> Any:
+        cli = client or self.client
+        if cli is None:
+            raise RuntimeError("Telegram 客户端未就绪")
+        if not cli.is_connected():
+            cli = await self.ensure_connected()
+
+        if isinstance(target, (tl_types.Channel, tl_types.Chat, tl_types.User)) and not self.is_min_entity(target):
+            self._persist_resolved_entity(target)
+            return target
+
+        raw_str = str(target or "").strip()
+        is_numeric = bool(re.match(r"^-?\d+$", raw_str))
+        cid_str = raw_str if is_numeric else ""
+        uid = self.current_user_id()
+
+        if cid_str and not force_refresh:
+            cached_mem = self.entity_map.get(cid_str)
+            if cached_mem is not None and not self.is_min_entity(cached_mem):
+                return cached_mem
+
+        if cid_str:
+            cache_row = get_tg_peer_cache(cid_str, uid)
+            acc_hash_raw = str((cache_row or {}).get("access_hash") or "").strip()
+            if not acc_hash_raw:
+                preset_row = get_ai_tg_preset_group_by_chat_id(cid_str, uid)
+                if preset_row:
+                    acc_hash_raw = str(preset_row.get("access_hash") or "").strip()
+            if cid_str.startswith("-100") and acc_hash_raw and re.match(r"^-?\d+$", acc_hash_raw):
+                try:
+                    chan_id = int(cid_str[4:])
+                    inp_peer = tl_types.InputPeerChannel(chan_id, int(acc_hash_raw))
+                    if tl_functions is not None:
+                        chk = await asyncio.wait_for(cli(tl_functions.channels.GetChannelsRequest([inp_peer])), timeout=25.0)
+                        if getattr(chk, "chats", None):
+                            ent = chk.chats[0]
+                            if ent is not None and not self.is_min_entity(ent):
+                                self._persist_resolved_entity(ent, cid_str)
+                                return ent
+                    ent = await asyncio.wait_for(cli.get_entity(inp_peer), timeout=25.0)
+                    if ent is not None and not self.is_min_entity(ent):
+                        self._persist_resolved_entity(ent, cid_str)
+                        return ent
+                except Exception:
+                    pass
+            elif cid_str.startswith("-") and not cid_str.startswith("-100") and tl_functions is not None:
+                try:
+                    chat_num = abs(int(cid_str))
+                    chk = await asyncio.wait_for(cli(tl_functions.messages.GetChatsRequest([chat_num])), timeout=25.0)
+                    if getattr(chk, "chats", None):
+                        ent = chk.chats[0]
+                        if ent is not None and not self.is_min_entity(ent):
+                            self._persist_resolved_entity(ent, cid_str)
+                            return ent
+                except Exception:
+                    pass
+
+        query_val: Any = int(raw_str) if is_numeric else target
+        ent = await asyncio.wait_for(cli.get_entity(query_val), timeout=25.0)
+        if self.is_min_entity(ent):
+            uname = str(getattr(ent, "username", "") or "").strip()
+            if uname:
+                try:
+                    ent2 = await asyncio.wait_for(cli.get_entity(uname), timeout=25.0)
+                    if ent2 is not None and not self.is_min_entity(ent2):
+                        ent = ent2
+                except Exception:
+                    pass
+            if self.is_min_entity(ent) and cid_str:
+                should_refresh = force_refresh or (time.monotonic() - self._last_dialogs_refresh_ts > 45.0)
+                if should_refresh:
+                    try:
+                        await self.refresh_dialogs()
+                    except Exception:
+                        pass
+                mem_ent = self.entity_map.get(cid_str)
+                if mem_ent is not None and not self.is_min_entity(mem_ent):
+                    return mem_ent
+        if not self.is_min_entity(ent):
+            self._persist_resolved_entity(ent, cid_str)
+        return ent
 
     def _extract_filter_title(self, raw_title: Any) -> str:
         if isinstance(raw_title, str):
@@ -384,14 +763,11 @@ class TgManager:
         return "未命名文件夹"
 
     async def refresh_dialogs(self) -> List[Dict[str, Any]]:
-        if not self.client or self.stage != "authorized":
-            raise ValueError("请先完成 Telegram 手机号登录")
-        if not self.client.is_connected():
-            await self.client.connect()
-
-        raw_dialogs = await self.client.get_dialogs(limit=500)
+        client = await self.ensure_connected()
+        raw_dialogs = await client.get_dialogs(limit=None)
         items: List[Dict[str, Any]] = []
         meta_map: Dict[str, Dict[str, Any]] = {}
+        peer_rows: List[Dict[str, Any]] = []
         self.entity_map.clear()
 
         now_ts = int(time.time())
@@ -401,12 +777,22 @@ class TgManager:
                 continue
             id_str = str(d.id)
             ent = d.entity
-            self.entity_map[id_str] = ent
             is_megagroup = bool(getattr(ent, "megagroup", False))
             if d.is_channel:
                 dtype = "supergroup" if is_megagroup else "channel"
             else:
                 dtype = "group"
+            if ent is not None and not self.is_min_entity(ent):
+                self.entity_map[id_str] = ent
+                peer_rows.append(
+                    {
+                        "chat_id": id_str,
+                        "access_hash": str(getattr(ent, "access_hash", "") or ""),
+                        "peer_type": dtype,
+                        "username": str(getattr(ent, "username", "") or ""),
+                        "title": str(d.title or d.name or getattr(ent, "title", "") or ""),
+                    }
+                )
             is_group_type = dtype in ("group", "supergroup")
             is_channel_type = dtype == "channel"
             notify = getattr(getattr(d, "dialog", None), "notify_settings", None)
@@ -436,10 +822,15 @@ class TgManager:
             }
 
         self.dialogs = items
+        if peer_rows:
+            try:
+                upsert_tg_peers_bulk(peer_rows, tg_user_id=self.current_user_id())
+            except Exception:
+                pass
 
         folders: List[Dict[str, Any]] = []
         try:
-            res = await self.client(GetDialogFiltersRequest())
+            res = await client(GetDialogFiltersRequest())
             raw_filters = res if isinstance(res, list) else getattr(res, "filters", [])
             for f in raw_filters:
                 if isinstance(f, tl_types.DialogFilterDefault):
@@ -502,6 +893,7 @@ class TgManager:
             pass
 
         self.folders = folders
+        self._last_dialogs_refresh_ts = time.monotonic()
         return items
 
 
@@ -809,6 +1201,10 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
         base_root: Path = preset_ctx["base_root"]
 
         batch_size = int(ai_cfg["ai_filter_batch_size"])
+        prefetch_size = config.normalize_ai_filter_prefetch_size(
+            ai_cfg.get("ai_filter_prefetch_size"),
+            config.DEFAULT_AI_FILTER_PREFETCH_SIZE,
+        )
         filter_prompt = str(ai_cfg["ai_filter_prompt"]).strip()
         if not filter_prompt:
             raise HTTPException(status_code=400, detail="请先填写 AI 识图筛选提示词")
@@ -871,6 +1267,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             "preset_dir": preset_dir,
             "base_root": base_root,
             "batch_size": batch_size,
+            "prefetch_size": prefetch_size,
             "filter_prompt": filter_prompt,
             "error_policy": error_policy,
             "skip_rejected": skip_rejected,
@@ -978,10 +1375,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
         link_single_only = single_flag
         target_label = f"{disp}/{parsed_msg_id}" if parsed_msg_id else disp
 
-    if is_ai_filter and ai_runtime is not None:
-        scan_limit: Optional[int] = min(5000, max(int(ai_runtime["max_images"]) * 8, 200))
-    else:
-        scan_limit = None
+    scan_limit: Optional[int] = None
 
     use_streaming = not is_ai_filter and not retry_targets and link_msg_id is None and not explicit_message_ids
 
@@ -993,23 +1387,9 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     async def tg_runner(stop_ev: threading.Event):
-        client = tg_mgr.client
-        assert client is not None
-        if not client.is_connected():
+        if not tg_mgr.client or not tg_mgr.client.is_connected():
             task_manager.append_log("正在恢复 Telegram 连接...")
-            try:
-                await client.connect()
-            except Exception:
-                if tg_mgr.session_string and tg_mgr.api_id and tg_mgr.api_hash:
-                    new_client, _ = await tg_mgr._connect_client_with_fallback(
-                        tg_mgr.session_string,
-                        tg_mgr.api_id,
-                        tg_mgr.api_hash,
-                    )
-                    tg_mgr.client = new_client
-                    client = new_client
-                else:
-                    raise
+        client = await tg_mgr.ensure_connected()
 
         ai_state: Optional[Dict[str, Any]] = None
         if ai_runtime is not None:
@@ -1021,6 +1401,9 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "preset_name": ai_runtime["active_preset_name"],
                 "preset_folder": ai_runtime["preset_folder_name"],
                 "batch_size": ai_runtime["batch_size"],
+                "prefetch_size": ai_runtime["prefetch_size"],
+                "max_images": ai_runtime["max_images"],
+                "fetch_done": False,
                 "batch_index": 0,
                 "total_batches": 0,
                 "total_candidates": 0,
@@ -1035,7 +1418,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
             }
             task_manager.set_ai_filter(ai_state)
             task_manager.append_log(
-                f"[AI 筛选] {ai_runtime['active_preset_name']} · {ai_runtime['active_model']} ({ai_runtime['effective_vision_effort']}) · 并发 {ai_runtime['batch_size']} · 目标 {ai_runtime['max_images']}",
+                f"[AI 筛选] {ai_runtime['active_preset_name']} · {ai_runtime['active_model']} ({ai_runtime['effective_vision_effort']}) · 并发 {ai_runtime['batch_size']} · 预拉 {ai_runtime['prefetch_size']} · 目标 {ai_runtime['max_images']}",
                 "info",
             )
             if not no_skip and (skip_by_name or ai_runtime["skip_passed"] or ai_runtime["skip_rejected"]):
@@ -1501,7 +1884,16 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                             dlg_meta = next((d for d in tg_mgr.dialogs if d["id"] == cid), None)
                             ctitle = str(getattr(chat_obj, "title", None) or (dlg_meta["title"] if dlg_meta else "") or getattr(chat_obj, "username", None) or cid)
                             cuser = str(getattr(chat_obj, "username", None) or (dlg_meta["username"] if dlg_meta else "") or "")
-                            peer_ent = getattr(m, "input_chat", None) or tg_mgr.entity_map.get(cid)
+                            if chat_obj is not None and not tg_mgr.is_min_entity(chat_obj):
+                                tg_mgr._persist_resolved_entity(chat_obj, cid)
+                                peer_ent = getattr(m, "input_chat", None) or chat_obj
+                            else:
+                                peer_ent = tg_mgr.entity_map.get(cid)
+                                if peer_ent is None:
+                                    try:
+                                        peer_ent = await tg_mgr.resolve_peer_entity(cid, client=client)
+                                    except Exception:
+                                        peer_ent = getattr(m, "input_chat", None)
                             should_continue = await handle_stream_item(
                                 peer_ent,
                                 m,
@@ -1521,7 +1913,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                         rem_dialogs = max(1, len(target_dialog_ids) - idx_d)
                         rem_quota = max(1, math.ceil((message_limit - _current_done_count()) / rem_dialogs)) if message_limit > 0 else None
                         dlg = next((d for d in tg_mgr.dialogs if d["id"] == did), None)
-                        ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
+                        ent = await tg_mgr.resolve_peer_entity(did, client=client)
                         await stream_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem_quota)
             elif source_mode == "dialog" and dialog_scope in ("folder", "multi"):
                 task_manager.append_log(f"检索 {target_label}（{len(target_dialog_ids)} 个对话 · {limit_desc}，边拉边下）")
@@ -1532,15 +1924,13 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     rem_quota = max(1, math.ceil((message_limit - _current_done_count()) / rem_dialogs)) if message_limit > 0 else None
                     dlg = next((d for d in tg_mgr.dialogs if d["id"] == did), None)
                     try:
-                        ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
+                        ent = await tg_mgr.resolve_peer_entity(did, client=client)
                         await stream_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem_quota)
                     except Exception as exc:
                         task_manager.append_log(f"[警告] 读取「{dlg['title'] if dlg else did}」失败: {exc}", "warn")
             else:
                 task_manager.append_log(f"目标对话: {target_label}")
-                ent = tg_mgr.entity_map.get(str(target_query)) if source_mode == "dialog" else None
-                if ent is None:
-                    ent = await client.get_entity(target_query)
+                ent = await tg_mgr.resolve_peer_entity(target_query, client=client)
                 cid = tg_mgr._extract_peer_id_safe(ent) or str(getattr(ent, "id", target_query))
                 ctitle = str(getattr(ent, "title", None) or getattr(ent, "username", None) or target_label)
                 cuser = str(getattr(ent, "username", None) or "")
@@ -1557,6 +1947,1166 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     f"TG 完成: 检查 {scanned_candidates} · 保存 {saved_count}",
                     "info",
                 )
+            return
+
+        if is_ai_filter and ai_runtime is not None and ai_state is not None:
+            h = ai_runtime["helpers"]
+            preset_dir = ai_runtime["preset_dir"]
+            base_root = ai_runtime["base_root"]
+            active_preset_id = ai_runtime["active_preset_id"]
+            active_preset_name = ai_runtime["active_preset_name"]
+            preset_folder_name = ai_runtime["preset_folder_name"]
+            batch_size = ai_runtime["batch_size"]
+            prefetch_size = ai_runtime["prefetch_size"]
+            filter_prompt = ai_runtime["filter_prompt"]
+            error_policy = ai_runtime["error_policy"]
+            skip_passed = ai_runtime["skip_passed"]
+            skip_rejected = ai_runtime["skip_rejected"]
+            max_images = ai_runtime["max_images"]
+            active_model = ai_runtime["active_model"]
+            vision_override = ai_runtime["vision_override"]
+            vision_reasoning_override = ai_runtime["vision_reasoning_override"]
+            vision_params_override = ai_runtime["vision_params_override"]
+            ai_idx = ai_runtime["ai_idx"]
+
+            cand_queue: asyncio.Queue[Optional[Dict[str, Any]]] = asyncio.Queue(
+                maxsize=max(prefetch_size * 2, batch_size * 4, 150)
+            )
+            producer_done_ev = asyncio.Event()
+            ready_ev = asyncio.Event()
+            target_reached_ev = asyncio.Event()
+
+            seen_cand_keys: set = set()
+            expanded_ai_albums: set = set()
+            dir_stems_cache: Dict[Path, set] = {}
+            sim_candidates: List[Dict[str, Any]] = []
+            sim_cap = min(max(prefetch_size, 40), max_images * 2)
+            last_prefetch_log_ts = time.monotonic()
+
+            def _should_stop_fetch() -> bool:
+                return bool(
+                    stop_ev.is_set()
+                    or target_reached_ev.is_set()
+                    or (simulate and len(sim_candidates) >= sim_cap)
+                )
+
+            async def _tg_rpc(coro_factory: Callable[[], Any], op_label: str = "读取对话") -> Any:
+                attempts = 0
+                while not stop_ev.is_set():
+                    attempts += 1
+                    try:
+                        return await asyncio.wait_for(coro_factory(), timeout=25.0)
+                    except FloodWaitError as fw:
+                        wait_sec = int(getattr(fw, "seconds", 0) or 0)
+                        if attempts <= 3 and 0 < wait_sec <= 120:
+                            task_manager.append_log(
+                                f"[TG 限流] {op_label}等待 {wait_sec + 1}s...",
+                                "warn",
+                            )
+                            ok = await _sleep_interruptible(wait_sec + 1, stop_ev)
+                            if not ok:
+                                raise RuntimeError("任务已停止")
+                            continue
+                        raise
+                    except Exception as exc:
+                        wait_sec = int(getattr(exc, "seconds", 0) or 0)
+                        if wait_sec > 0 and "FLOOD" in str(exc).upper() and attempts <= 3 and wait_sec <= 120:
+                            task_manager.append_log(
+                                f"[TG 限流] {op_label}等待 {wait_sec + 1}s...",
+                                "warn",
+                            )
+                            ok = await _sleep_interruptible(wait_sec + 1, stop_ev)
+                            if not ok:
+                                raise RuntimeError("任务已停止")
+                            continue
+                        raise
+                raise RuntimeError("任务已停止")
+
+            async def _try_enqueue_msg(
+                msg: Any,
+                cid: str,
+                ctitle: str,
+                cuser: str,
+                entity: Any = None,
+            ) -> bool:
+                nonlocal last_prefetch_log_ts
+                if _should_stop_fetch():
+                    return False
+                if not msg or getattr(msg, "id", None) is None:
+                    return True
+                mid = int(msg.id)
+                akey = f"{cid}_{mid}"
+                if akey in seen_cand_keys:
+                    return True
+                seen_cand_keys.add(akey)
+
+                if not retry_targets and link_msg_id is None and not _msg_in_date_range(msg):
+                    return True
+
+                own_text = str(getattr(msg, "message", None) or "")
+                gid = getattr(msg, "grouped_id", None)
+                gkey = f"{cid}_{gid}" if gid is not None else ""
+                if own_text.strip() and gkey and gkey not in album_captions:
+                    album_captions[gkey] = own_text.strip()
+                text = own_text if own_text.strip() else (album_captions.get(gkey, "") if gkey else "")
+                if not retry_targets and link_msg_id is None and not (
+                    eval_boolean_query_ast(text, tag_ast) if tag_ast else matches_tg_tags(text, tags, tag_logic)
+                ):
+                    return True
+
+                kind, ext = classify_tg_media(msg)
+                if not kind:
+                    return True
+
+                media_bytes_size = _get_tg_media_size(msg)
+                if not retry_targets and link_msg_id is None:
+                    if min_size_bytes > 0 and media_bytes_size < min_size_bytes:
+                        return True
+                    if max_size_bytes > 0 and media_bytes_size > max_size_bytes:
+                        return True
+
+                ai_state["total_candidates"] += 1
+                if kind != "photo":
+                    ai_state["videos_filtered"] += 1
+                    task_manager.set_ai_filter(ai_state)
+                    return True
+
+                pair_key = f"tg:{akey}"
+                murl = build_tg_msg_link(cuser, cid, mid)
+                orig_uri = f"tg://{cid}/{mid}"
+                clean_author = config.sanitize_filename_part(ctitle) or cid
+                sender_label = str(getattr(msg, "sender_id", None) or cuser or ctitle)
+                ts = int(msg.date.timestamp()) if getattr(msg, "date", None) else 0
+                orig_fn = _extract_orig_filename(msg)
+                fname = build_tg_filename(filename_tpl, mid, 1, ext, ctitle, sender_label, ts, orig_filename=orig_fn, media_kind="photo")
+                fstem_orig = Path(fname).stem
+                fstem = fstem_orig.lower()
+
+                target_save_dir = (preset_dir / clean_author) if folder_mode == "chat" else preset_dir
+                if target_save_dir not in dir_stems_cache:
+                    dir_stems_cache[target_save_dir] = scan_existing_stems(target_save_dir) if (skip_by_name and not no_skip) else set()
+                dir_stems = dir_stems_cache[target_save_dir]
+
+                is_dup = False
+                if not no_skip:
+                    if skip_by_name and fstem and fstem in dir_stems:
+                        is_dup = True
+                    elif skip_passed and pair_key in ai_idx["passed_pairs"]:
+                        is_dup = True
+                    elif skip_rejected and pair_key in ai_idx["rejected_pairs"]:
+                        is_dup = True
+
+                if is_dup:
+                    ai_state["dedup_skipped"] += 1
+                    if not ready_ev.is_set() and time.monotonic() - last_prefetch_log_ts >= 3.5:
+                        last_prefetch_log_ts = time.monotonic()
+                        task_manager.append_log(
+                            f"预拉候选中... 已入队 {ai_state['queued_images']}/{prefetch_size}（已过滤重复 {ai_state['dedup_skipped']}）",
+                            "info",
+                        )
+                    task_manager.set_ai_filter(ai_state)
+                    return True
+
+                safe_thumb_key = h["tg_thumb_safe_key"](cid, mid)
+                thumb_uri = f"tg-thumb://{safe_thumb_key}.jpg"
+                cand = {
+                    "msg": msg,
+                    "entity": entity,
+                    "cid": cid,
+                    "mid": mid,
+                    "akey": akey,
+                    "pair_key": pair_key,
+                    "author": clean_author,
+                    "chat_title": ctitle,
+                    "chat_username": cuser,
+                    "filename": fname,
+                    "fstem_orig": fstem_orig,
+                    "fstem": fstem,
+                    "ts": ts,
+                    "text": text,
+                    "media_url": murl or orig_uri,
+                    "thumb_url": thumb_uri,
+                    "safe_thumb_key": safe_thumb_key,
+                    "orig_url": orig_uri,
+                    "source_url": murl,
+                    "meta": {
+                        "platform": "telegram",
+                        "author_name": ctitle,
+                        "content": text,
+                    },
+                }
+
+                if simulate:
+                    sim_candidates.append(cand)
+                    ai_state["queued_images"] = len(sim_candidates)
+                    task_manager.set_ai_filter(ai_state)
+                    if len(sim_candidates) >= prefetch_size or len(sim_candidates) >= sim_cap:
+                        ready_ev.set()
+                    return len(sim_candidates) < sim_cap
+
+                while not _should_stop_fetch():
+                    try:
+                        await asyncio.wait_for(cand_queue.put(cand), timeout=0.35)
+                        break
+                    except asyncio.TimeoutError:
+                        continue
+
+                if _should_stop_fetch():
+                    return False
+
+                ai_state["queued_images"] += 1
+                task_manager.set_ai_filter(ai_state)
+                if not ready_ev.is_set():
+                    if ai_state["queued_images"] >= prefetch_size:
+                        ready_ev.set()
+                        task_manager.append_log(
+                            f"[AI 开筛] 已预拉 {ai_state['queued_images']} 张，启动 {batch_size} 并发识图（后台继续预拉）",
+                            "info",
+                        )
+                    elif time.monotonic() - last_prefetch_log_ts >= 3.5:
+                        last_prefetch_log_ts = time.monotonic()
+                        task_manager.append_log(
+                            f"预拉候选中... 已入队 {ai_state['queued_images']}/{prefetch_size}（已过滤重复 {ai_state['dedup_skipped']}）",
+                            "info",
+                        )
+                return True
+
+            async def _expand_album_if_needed(
+                entity: Any,
+                anchor_msg: Any,
+                cid: str,
+                ctitle: str,
+                cuser: str,
+            ) -> bool:
+                if _should_stop_fetch():
+                    return False
+                gid = getattr(anchor_msg, "grouped_id", None)
+                if not tags or gid is None:
+                    return True
+                gkey = f"{cid}_{gid}"
+                mtxt = str(getattr(anchor_msg, "message", None) or "").strip()
+                if mtxt and gkey not in album_captions:
+                    album_captions[gkey] = mtxt
+                if gkey in expanded_ai_albums:
+                    return True
+                expanded_ai_albums.add(gkey)
+                mid = int(anchor_msg.id)
+                cand_ids = [
+                    mid + d
+                    for d in range(-9, 10)
+                    if d != 0 and mid + d > 0 and f"{cid}_{mid + d}" not in seen_cand_keys
+                ]
+                if not cand_ids or entity is None:
+                    return True
+                try:
+                    sibs = await _tg_rpc(lambda: client.get_messages(entity, ids=cand_ids), "拉取相册成员")
+                    sib_list = sibs if isinstance(sibs, list) else ([sibs] if sibs else [])
+                    sib_hits = [s for s in sib_list if s and getattr(s, "grouped_id", None) == gid]
+                    sib_hits.sort(key=lambda x: int(x.id), reverse=True)
+                    for sib in sib_hits:
+                        stxt = str(getattr(sib, "message", None) or "").strip()
+                        if stxt and gkey not in album_captions:
+                            album_captions[gkey] = stxt
+                    for sib in sib_hits:
+                        if not await _try_enqueue_msg(sib, cid, ctitle, cuser, entity=entity):
+                            return False
+                except Exception:
+                    pass
+                return True
+
+            async def _fetch_exact_to_queue(
+                entity: Any,
+                cid: str,
+                ctitle: str,
+                cuser: str,
+                msg_ids: List[int],
+                include_album: bool = True,
+            ) -> None:
+                clean_ids = sorted({int(x) for x in msg_ids if int(x) > 0}, reverse=True)
+                for i in range(0, len(clean_ids), 100):
+                    if _should_stop_fetch():
+                        break
+                    chunk_ids = clean_ids[i : i + 100]
+                    batch = await _tg_rpc(lambda cids=chunk_ids: client.get_messages(entity, ids=cids), "拉取指定消息")
+                    msg_list = batch if isinstance(batch, list) else ([batch] if batch else [])
+                    for m in msg_list:
+                        if not m or _should_stop_fetch():
+                            continue
+                        if not await _try_enqueue_msg(m, cid, ctitle, cuser, entity=entity):
+                            return
+                        gid = getattr(m, "grouped_id", None)
+                        if include_album and gid is not None:
+                            gkey = f"{cid}_{gid}"
+                            if gkey not in expanded_ai_albums:
+                                expanded_ai_albums.add(gkey)
+                                mid_m = int(m.id)
+                                c_ids = [
+                                    mid_m + d
+                                    for d in range(-9, 10)
+                                    if d != 0 and mid_m + d > 0 and f"{cid}_{mid_m + d}" not in seen_cand_keys
+                                ]
+                                if c_ids:
+                                    try:
+                                        sibs = await _tg_rpc(lambda sc=c_ids: client.get_messages(entity, ids=sc), "拉取相册成员")
+                                        s_list = sibs if isinstance(sibs, list) else ([sibs] if sibs else [])
+                                        for s in sorted(
+                                            [x for x in s_list if x and getattr(x, "grouped_id", None) == gid],
+                                            key=lambda x: int(x.id),
+                                            reverse=True,
+                                        ):
+                                            stxt = str(getattr(s, "message", None) or "").strip()
+                                            if stxt and gkey not in album_captions:
+                                                album_captions[gkey] = stxt
+                                            if not await _try_enqueue_msg(s, cid, ctitle, cuser, entity=entity):
+                                                return
+                                    except Exception:
+                                        pass
+
+            async def _run_round_robin_dialogs(dialog_ids: List[str]) -> None:
+                PAGE_SIZE = 35
+                queries = (
+                    (tg_search_queries or (tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)]))
+                    if tags
+                    else [None]
+                )
+                until_dt = datetime.fromtimestamp(until_ts, tz=timezone.utc) if until_ts else None
+                dlg_lookup = {d["id"]: d for d in tg_mgr.dialogs}
+                queue_rr = deque(
+                    {
+                        "did": did,
+                        "entity": None,
+                        "title": (dlg_lookup[did]["title"] if did in dlg_lookup else did),
+                        "user": (dlg_lookup[did].get("username", "") if did in dlg_lookup else ""),
+                        "q_idx": 0,
+                        "offset_id": 0,
+                    }
+                    for did in dialog_ids
+                )
+
+                while queue_rr and not _should_stop_fetch():
+                    st_d = queue_rr.popleft()
+                    did = st_d["did"]
+                    if st_d["entity"] is None:
+                        try:
+                            ent = await _tg_rpc(lambda d_id=did: tg_mgr.resolve_peer_entity(d_id, client=client), f"解析「{st_d['title']}」")
+                            st_d["entity"] = ent
+                            st_d["title"] = str(getattr(ent, "title", None) or getattr(ent, "username", None) or st_d["title"])
+                            st_d["user"] = str(getattr(ent, "username", None) or st_d["user"] or "")
+                        except Exception as exc:
+                            task_manager.append_log(f"[警告] 读取「{st_d['title']}」失败: {exc}", "warn")
+                            continue
+
+                    if st_d["q_idx"] >= len(queries):
+                        continue
+
+                    q_val = queries[st_d["q_idx"]]
+                    prev_off = st_d["offset_id"]
+                    kwargs: Dict[str, Any] = {
+                        "limit": PAGE_SIZE,
+                        "filter": tl_filter,
+                    }
+                    if prev_off > 0:
+                        kwargs["offset_id"] = prev_off
+                    elif until_dt is not None:
+                        kwargs["offset_date"] = until_dt
+                    if q_val:
+                        kwargs["search"] = q_val
+
+                    try:
+                        msgs = await _tg_rpc(
+                            lambda e=st_d["entity"], kw=kwargs: client.get_messages(e, **kw),
+                            f"读取「{st_d['title']}」",
+                        )
+                    except Exception as exc:
+                        task_manager.append_log(f"[警告] 读取「{st_d['title']}」失败: {exc}", "warn")
+                        continue
+
+                    msg_list = list(msgs) if msgs else []
+                    if not msg_list:
+                        st_d["q_idx"] += 1
+                        st_d["offset_id"] = 0
+                        if st_d["q_idx"] < len(queries):
+                            queue_rr.append(st_d)
+                        continue
+
+                    hit_since_limit = False
+                    last_mid = prev_off
+                    for m in msg_list:
+                        if _should_stop_fetch():
+                            break
+                        last_mid = int(m.id)
+                        mts = int(m.date.timestamp()) if getattr(m, "date", None) else 0
+                        if until_ts and mts and mts > until_ts:
+                            continue
+                        if since_ts and mts and mts < since_ts:
+                            hit_since_limit = True
+                            if not q_val:
+                                break
+                            continue
+                        if not await _try_enqueue_msg(m, did, st_d["title"], st_d["user"], entity=st_d["entity"]):
+                            break
+                        if q_val and getattr(m, "grouped_id", None) is not None:
+                            if not await _expand_album_if_needed(st_d["entity"], m, did, st_d["title"], st_d["user"]):
+                                break
+
+                    if _should_stop_fetch():
+                        break
+
+                    if hit_since_limit or (prev_off > 0 and last_mid >= prev_off) or len(msg_list) < PAGE_SIZE:
+                        st_d["q_idx"] += 1
+                        st_d["offset_id"] = 0
+                        if st_d["q_idx"] < len(queries):
+                            queue_rr.append(st_d)
+                    else:
+                        st_d["offset_id"] = last_mid
+                        queue_rr.append(st_d)
+
+            async def _ai_tg_producer() -> None:
+                try:
+                    if retry_targets:
+                        by_chat_retry: Dict[str, List[int]] = {}
+                        for rt_cid, rt_mid in retry_targets:
+                            by_chat_retry.setdefault(rt_cid, []).append(rt_mid)
+                        task_manager.append_log(f"拉取 {len(retry_targets)} 条重试消息...")
+                        for cid, mids in by_chat_retry.items():
+                            if _should_stop_fetch():
+                                break
+                            dlg = next((d for d in tg_mgr.dialogs if d["id"] == cid), None)
+                            try:
+                                ent = await _tg_rpc(lambda c_id=cid: tg_mgr.resolve_peer_entity(c_id, client=client), f"解析对话 {cid}")
+                                ctitle = str(getattr(ent, "title", None) or (dlg["title"] if dlg else "") or getattr(ent, "username", None) or cid)
+                                cuser = str(getattr(ent, "username", None) or (dlg.get("username", "") if dlg else "") or "")
+                                await _fetch_exact_to_queue(ent, cid, ctitle, cuser, mids, include_album=False)
+                            except Exception as exc:
+                                task_manager.append_log(f"[警告] 读取重试消息失败 [chat:{cid}]: {exc}", "warn")
+                    elif source_mode == "dialog" and dialog_scope == "all_chats":
+                        if tags:
+                            queries = tg_search_queries or (tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)])
+                            task_manager.append_log(
+                                f"TG 全局检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}，预拉 {prefetch_size}）"
+                            )
+                            for q in queries:
+                                if _should_stop_fetch():
+                                    break
+                                it = client.iter_messages(None, limit=None, search=q, filter=tl_filter)
+                                while not _should_stop_fetch():
+                                    try:
+                                        m = await asyncio.wait_for(it.__anext__(), timeout=25.0)
+                                    except StopAsyncIteration:
+                                        break
+                                    except FloodWaitError as fw:
+                                        wait_sec = int(getattr(fw, "seconds", 0) or 0)
+                                        if 0 < wait_sec <= 120:
+                                            task_manager.append_log(f"[TG 限流] 全局检索等待 {wait_sec + 1}s...", "warn")
+                                            if not await _sleep_interruptible(wait_sec + 1, stop_ev):
+                                                break
+                                            continue
+                                        raise
+                                    except asyncio.TimeoutError:
+                                        task_manager.append_log("[警告] 全局检索单页超时（25s），结束当前关键词", "warn")
+                                        break
+                                    mts = int(m.date.timestamp()) if getattr(m, "date", None) else 0
+                                    if until_ts and mts and mts > until_ts:
+                                        continue
+                                    if since_ts and mts and mts < since_ts:
+                                        break
+                                    if not m.is_group and not m.is_channel:
+                                        continue
+                                    is_broadcast = bool(m.is_channel and not m.is_group)
+                                    if type_filter == "group" and is_broadcast:
+                                        continue
+                                    if type_filter == "channel" and not is_broadcast:
+                                        continue
+                                    chat_obj = getattr(m, "chat", None)
+                                    cid = tg_mgr._extract_peer_id_safe(chat_obj) or str(getattr(m, "chat_id", None) or getattr(chat_obj, "id", "") or "")
+                                    if not cid:
+                                        continue
+                                    dlg_meta = next((d for d in tg_mgr.dialogs if d["id"] == cid), None)
+                                    ctitle = str(getattr(chat_obj, "title", None) or (dlg_meta["title"] if dlg_meta else "") or getattr(chat_obj, "username", None) or cid)
+                                    cuser = str(getattr(chat_obj, "username", None) or (dlg_meta["username"] if dlg_meta else "") or "")
+                                    if chat_obj is not None and not tg_mgr.is_min_entity(chat_obj):
+                                        tg_mgr._persist_resolved_entity(chat_obj, cid)
+                                        peer_ent = getattr(m, "input_chat", None) or chat_obj
+                                    else:
+                                        peer_ent = tg_mgr.entity_map.get(cid)
+                                        if peer_ent is None:
+                                            try:
+                                                peer_ent = await _tg_rpc(lambda c_id=cid: tg_mgr.resolve_peer_entity(c_id, client=client), f"解析对话 {cid}")
+                                            except Exception:
+                                                peer_ent = getattr(m, "input_chat", None)
+                                    if not await _try_enqueue_msg(m, cid, ctitle, cuser, entity=peer_ent):
+                                        break
+                                    if getattr(m, "grouped_id", None) is not None and peer_ent:
+                                        if not await _expand_album_if_needed(peer_ent, m, cid, ctitle, cuser):
+                                            break
+                        else:
+                            task_manager.append_log(f"轮询 {len(target_dialog_ids)} 个群组/频道（{limit_desc}，预拉 {prefetch_size}）")
+                            await _run_round_robin_dialogs(target_dialog_ids)
+                    elif source_mode == "dialog" and dialog_scope in ("folder", "multi"):
+                        task_manager.append_log(f"轮询 {target_label}（{len(target_dialog_ids)} 个对话 · {limit_desc}，预拉 {prefetch_size}）")
+                        await _run_round_robin_dialogs(target_dialog_ids)
+                    else:
+                        task_manager.append_log(f"目标对话: {target_label}")
+                        ent = await _tg_rpc(lambda: tg_mgr.resolve_peer_entity(target_query, client=client), f"解析「{target_label}」")
+                        cid = tg_mgr._extract_peer_id_safe(ent) or str(getattr(ent, "id", target_query))
+                        ctitle = str(getattr(ent, "title", None) or getattr(ent, "username", None) or target_label)
+                        cuser = str(getattr(ent, "username", None) or "")
+                        if explicit_message_ids:
+                            task_manager.append_log(f"拉取 {len(explicit_message_ids)} 条指定消息...")
+                            await _fetch_exact_to_queue(ent, cid, ctitle, cuser, explicit_message_ids, include_album=False)
+                        elif source_mode == "link" and link_msg_id is not None:
+                            task_manager.append_log(f"拉取消息 #{link_msg_id}{'（单条）' if link_single_only else '（含相册）'}")
+                            await _fetch_exact_to_queue(ent, cid, ctitle, cuser, [link_msg_id], include_album=not link_single_only)
+                        else:
+                            if tags:
+                                task_manager.append_log(
+                                    f"检索「{raw_tags_input or (' OR ' if tag_logic == 'or' else ' ').join(tags)}」（{limit_desc}，预拉 {prefetch_size}）"
+                                )
+                            else:
+                                task_manager.append_log(f"拉取「{ctitle}」媒体（{limit_desc}，预拉 {prefetch_size}）")
+                            queries = (
+                                (tg_search_queries or (tags if (tag_logic == "or" and len(tags) > 1) else [" ".join(tags)]))
+                                if tags
+                                else [None]
+                            )
+                            until_dt = datetime.fromtimestamp(until_ts, tz=timezone.utc) if until_ts else None
+                            for q_val in queries:
+                                if _should_stop_fetch():
+                                    break
+                                off_id = 0
+                                while not _should_stop_fetch():
+                                    kw: Dict[str, Any] = {"limit": 35, "filter": tl_filter}
+                                    if off_id > 0:
+                                        kw["offset_id"] = off_id
+                                    elif until_dt is not None:
+                                        kw["offset_date"] = until_dt
+                                    if q_val:
+                                        kw["search"] = q_val
+                                    msgs = await _tg_rpc(lambda k=kw: client.get_messages(ent, **k), f"读取「{ctitle}」")
+                                    msg_list = list(msgs) if msgs else []
+                                    if not msg_list:
+                                        break
+                                    prev_off = off_id
+                                    hit_since = False
+                                    for m in msg_list:
+                                        if _should_stop_fetch():
+                                            break
+                                        off_id = int(m.id)
+                                        mts = int(m.date.timestamp()) if getattr(m, "date", None) else 0
+                                        if until_ts and mts and mts > until_ts:
+                                            continue
+                                        if since_ts and mts and mts < since_ts:
+                                            hit_since = True
+                                            if not q_val:
+                                                break
+                                            continue
+                                        if not await _try_enqueue_msg(m, cid, ctitle, cuser, entity=ent):
+                                            break
+                                        if q_val and getattr(m, "grouped_id", None) is not None:
+                                            if not await _expand_album_if_needed(ent, m, cid, ctitle, cuser):
+                                                break
+                                    if hit_since or (prev_off > 0 and off_id >= prev_off) or len(msg_list) < 35:
+                                        break
+                except Exception as prod_exc:
+                    if not stop_ev.is_set() and not target_reached_ev.is_set():
+                        task_manager.append_log(f"[警告] TG 候选拉取中断: {prod_exc}", "warn")
+                finally:
+                    ai_state["fetch_done"] = True
+                    producer_done_ev.set()
+                    ready_ev.set()
+                    task_manager.set_ai_filter(ai_state)
+                    if not simulate:
+                        for _ in range(batch_size):
+                            while True:
+                                try:
+                                    cand_queue.put_nowait(None)
+                                    break
+                                except asyncio.QueueFull:
+                                    if stop_ev.is_set() or target_reached_ev.is_set():
+                                        break
+                                    await asyncio.sleep(0.05)
+
+            producer_task = asyncio.create_task(_ai_tg_producer())
+            while not ready_ev.is_set() and not stop_ev.is_set():
+                try:
+                    await asyncio.wait_for(ready_ev.wait(), timeout=0.25)
+                except asyncio.TimeoutError:
+                    continue
+
+            if stop_ev.is_set():
+                if not producer_task.done():
+                    producer_task.cancel()
+                await asyncio.gather(producer_task, return_exceptions=True)
+                return
+
+            if simulate:
+                if not producer_task.done():
+                    await asyncio.gather(producer_task, return_exceptions=True)
+                ai_state["phase"] = "done"
+                task_manager.set_ai_filter(ai_state)
+                if not sim_candidates:
+                    task_manager.append_log("[AI 筛选] 未找到符合条件的候选图片", "info")
+                    return
+                for c in sim_candidates[:30]:
+                    task_manager.append_log(
+                        f"# [模拟送审] {c['filename']} -> {preset_folder_name}/ | {c['source_url'] or c['orig_url']}",
+                        "simulate",
+                        "downloaded",
+                    )
+                if len(sim_candidates) > 30:
+                    task_manager.append_log(f"... 以及其余 {len(sim_candidates) - 30} 张待送审缩略图（模拟模式未调用视觉 API）。", "info")
+                push_opts = ai_runtime.get("tg_push_opts") or {}
+                if push_opts.get("enabled"):
+                    preview_label = describe_ai_tg_target_preview(
+                        preset_id=active_preset_id,
+                        preset_name=active_preset_name,
+                        opts=push_opts,
+                    )
+                    task_manager.append_log(
+                        f"[试跑预览] {preview_label}（转发优先，禁转发自动上传；预计同步通过图片）",
+                        "simulate",
+                    )
+                return
+
+            if producer_done_ev.is_set() and cand_queue.empty():
+                await asyncio.gather(producer_task, return_exceptions=True)
+                ai_state["phase"] = "done"
+                task_manager.set_ai_filter(ai_state)
+                extra_s = []
+                if ai_state["videos_filtered"] > 0:
+                    extra_s.append(f"过滤视频 {ai_state['videos_filtered']}")
+                if ai_state["dedup_skipped"] > 0:
+                    extra_s.append(f"去重跳过 {ai_state['dedup_skipped']}")
+                note = f"（{' / '.join(extra_s)}）" if extra_s else ""
+                task_manager.append_log(f"[AI 筛选] 无新增待审图片{note}", "info")
+                return
+
+            if producer_done_ev.is_set() and ai_state["queued_images"] < prefetch_size and ai_state["queued_images"] > 0:
+                task_manager.append_log(
+                    f"[AI 开筛] 共 {ai_state['queued_images']} 张候选，启动 {batch_size} 并发识图",
+                    "info",
+                )
+
+            async def _tg_dl_bytes(msg_obj: Any, thumb_opt: Any = None) -> bytes:
+                kwargs: Dict[str, Any] = {"file": bytes}
+                if thumb_opt is not None:
+                    kwargs["thumb"] = thumb_opt
+                attempts = 0
+                while not stop_ev.is_set():
+                    attempts += 1
+                    try:
+                        data = await asyncio.wait_for(client.download_media(msg_obj, **kwargs), timeout=45.0)
+                        return bytes(data) if isinstance(data, (bytes, bytearray)) else b""
+                    except FloodWaitError as fw:
+                        wait_sec = int(getattr(fw, "seconds", 0) or 0)
+                        if attempts <= 2 and 0 < wait_sec <= 120:
+                            task_manager.append_log(f"[TG 限流] 下载媒体等待 {wait_sec + 1}s...", "warn")
+                            if not await _sleep_interruptible(wait_sec + 1, stop_ev):
+                                raise RuntimeError("任务已停止")
+                            continue
+                        raise
+                raise RuntimeError("任务已停止")
+
+            async def _fetch_tg_thumb_bytes(msg_obj: Any) -> bytes:
+                if getattr(msg_obj, "photo", None):
+                    for t_size in ("x", "m"):
+                        try:
+                            b = await _tg_dl_bytes(msg_obj, thumb_opt=t_size)
+                            if b:
+                                return b
+                        except Exception:
+                            pass
+                elif getattr(msg_obj, "document", None) and getattr(msg_obj.document, "thumbs", None):
+                    try:
+                        b = await _tg_dl_bytes(msg_obj, thumb_opt=-1)
+                        if b:
+                            return b
+                    except Exception:
+                        pass
+                return await _tg_dl_bytes(msg_obj, thumb_opt=None)
+
+            recent_items: List[Dict[str, Any]] = []
+
+            def _push_recent(entry: Dict[str, Any]) -> None:
+                recent_items.append(entry)
+                if len(recent_items) > 80:
+                    del recent_items[:-80]
+                ai_state["recent_items"] = list(recent_items)
+
+            tg_dl_sem = asyncio.Semaphore(3)
+
+            async def _recognize_one(cand: Dict[str, Any]) -> Dict[str, Any]:
+                if stop_ev.is_set():
+                    return {"cand": cand, "status": "stopped"}
+                try:
+                    async with tg_dl_sem:
+                        raw_bytes = await _fetch_tg_thumb_bytes(cand["msg"])
+                    if not raw_bytes:
+                        raise RuntimeError("Telegram 未返回缩略图数据")
+                    data_uri, _ = await asyncio.to_thread(
+                        h["prepare_thumb_data_uri"],
+                        raw_bytes,
+                        "",
+                        h["MAX_THUMB_EDGE"],
+                    )
+                    if "," in data_uri:
+                        try:
+                            compact_bytes = base64.b64decode(data_uri.split(",", 1)[1])
+                            saved_uri = await asyncio.to_thread(h["save_tg_thumb_cache"], cand["safe_thumb_key"], compact_bytes)
+                            if saved_uri:
+                                cand["thumb_url"] = saved_uri
+                        except Exception:
+                            pass
+                    ai_res = await asyncio.to_thread(
+                        h["analyze_image_with_ai_sync"],
+                        data_uri,
+                        filter_prompt,
+                        cand["meta"],
+                        vision_model_override=vision_override,
+                        vision_reasoning_override=vision_reasoning_override,
+                        vision_params_override=vision_params_override,
+                    )
+                    return {
+                        "cand": cand,
+                        "status": "ok",
+                        "match": bool(ai_res["match"]),
+                        "reason": str(ai_res["reason"] or ""),
+                        "model": str(ai_res.get("model") or active_model),
+                    }
+                except Exception as exc:
+                    return {
+                        "cand": cand,
+                        "status": "error",
+                        "error": str(exc),
+                        "model": active_model,
+                    }
+
+            ai_state["phase"] = "filtering"
+            task_manager.set_ai_filter(ai_state)
+
+            downloaded_count = 0
+            in_flight_clean = 0
+            quota_lock = asyncio.Lock()
+            tg_send_lock = asyncio.Lock()
+
+            push_opts = ai_runtime.get("tg_push_opts") or {}
+            tg_push_enabled = bool(push_opts.get("enabled"))
+            tg_album_batch = bool(push_opts.get("album_batch", True))
+            pending_tg_deliveries: List[Dict[str, Any]] = []
+            tg_target_info: Optional[Dict[str, Any]] = None
+            tg_sent_total = 0
+            tg_skipped_dup = 0
+            tg_failed_total = 0
+            tg_deleted_local = 0
+            tg_push_aborted = False
+
+            async def _send_tg_items_locked(items_to_send: List[Dict[str, Any]], suppress_success_log: bool = False) -> Optional[Dict[str, Any]]:
+                nonlocal tg_target_info, tg_sent_total, tg_skipped_dup, tg_failed_total, tg_deleted_local, tg_push_aborted
+                if not tg_push_enabled or tg_push_aborted or not items_to_send:
+                    return None
+                async with tg_send_lock:
+                    if tg_push_aborted:
+                        return None
+                    try:
+                        if tg_target_info is None:
+                            tg_target_info = await ensure_ai_tg_target_entity(
+                                client,
+                                preset_id=active_preset_id,
+                                preset_name=active_preset_name,
+                                opts=push_opts,
+                                log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
+                            )
+                        summary = await deliver_ai_items_to_tg(
+                            client,
+                            items=items_to_send,
+                            target_info=tg_target_info,
+                            opts=push_opts,
+                            log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
+                            stop_ev=stop_ev,
+                            suppress_success_log=suppress_success_log,
+                        )
+                        tg_sent_total += int(summary.get("sent", 0))
+                        tg_skipped_dup += int(summary.get("skipped_dup", 0))
+                        tg_failed_total += int(summary.get("failed", 0))
+                        tg_deleted_local += int(summary.get("deleted_local", 0))
+                        return summary
+                    except Exception as push_exc:
+                        tg_push_aborted = True
+                        tg_failed_total += len(items_to_send)
+                        task_manager.append_log(
+                            f"[TG 同步异常] 已停止本轮推送（本地已保留文件）: {push_exc}",
+                            "warn",
+                        )
+                        return {"failed": len(items_to_send), "error": str(push_exc)}
+
+            dl_queue: asyncio.Queue[Optional[Tuple[Dict[str, Any], bool, str, str]]] = asyncio.Queue(
+                maxsize=max(16, batch_size * 3)
+            )
+
+            async def _dl_worker() -> None:
+                nonlocal downloaded_count, in_flight_clean
+                while True:
+                    job = await dl_queue.get()
+                    if job is None:
+                        dl_queue.task_done()
+                        break
+                    cand, verdict_clean, reason_text, model_used = job
+                    src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
+                    released_slot = False
+                    try:
+                        if stop_ev.is_set() or (verdict_clean and downloaded_count >= max_images):
+                            if verdict_clean:
+                                async with quota_lock:
+                                    in_flight_clean = max(0, in_flight_clean - 1)
+                                    released_slot = True
+                            continue
+
+                        hd_bytes = await _tg_dl_bytes(cand["msg"], thumb_opt=None)
+                        if not hd_bytes:
+                            raise RuntimeError("Telegram 未返回原图数据")
+                        mime = h["_detect_image_mime"](hd_bytes, "") or "image/jpeg"
+                        real_ext = (
+                            "png"
+                            if mime == "image/png"
+                            else ("webp" if mime == "image/webp" else ("gif" if mime == "image/gif" else "jpg"))
+                        )
+                        raw_name = str(cand["filename"])
+                        final_name = raw_name if "." in Path(raw_name).name else f"{raw_name}.{real_ext}"
+                        eff_folder_mode = "author" if folder_mode == "chat" else "flat"
+                        target_path = h["_resolve_target_file_path"](
+                            preset_dir,
+                            eff_folder_mode,
+                            cand["author"],
+                            final_name,
+                            include_twitter_subdir=False,
+                        )
+                        if target_path.exists() and not no_skip and skip_by_name:
+                            ai_state["skipped"] += 1
+                            if verdict_clean:
+                                async with quota_lock:
+                                    in_flight_clean = max(0, in_flight_clean - 1)
+                                    released_slot = True
+                            task_manager.append_log(
+                                f"# [已存在跳过] {preset_folder_name}/{target_path.name}{src_suffix}",
+                                "skip",
+                                "skipped",
+                            )
+                        else:
+                            await asyncio.to_thread(h["_write_atomic_bytes"], target_path, hd_bytes)
+                            invalidate_local_thumb_index_cache()
+                            rel = target_path.relative_to(base_root).as_posix()
+                            task_manager.add_artifact(
+                                {
+                                    "name": target_path.name,
+                                    "relPath": rel,
+                                    "kind": "image",
+                                    "size": len(hd_bytes),
+                                }
+                            )
+                            if caption_mode == "txt":
+                                txt_path = target_path.with_suffix(".txt")
+                                date_iso = datetime.fromtimestamp(cand["ts"], tz=timezone.utc).isoformat() if cand["ts"] else ""
+                                txt_body = f"群组: {cand['chat_title']}\n消息ID: {cand['mid']}\n时间: {date_iso}\n链接: {cand['source_url']}\n\n{cand['text']}"
+                                await asyncio.to_thread(txt_path.write_text, txt_body, "utf-8")
+                                task_manager.add_artifact(
+                                    {
+                                        "name": txt_path.name,
+                                        "relPath": txt_path.relative_to(base_root).as_posix(),
+                                        "size": len(txt_body.encode("utf-8")),
+                                        "kind": "text",
+                                    }
+                                )
+                            elif caption_mode == "json":
+                                json_path = target_path.with_suffix(".json")
+                                json_body = json.dumps(
+                                    {
+                                        "chat_id": cand["cid"],
+                                        "chat_title": cand["chat_title"],
+                                        "chat_username": cand["chat_username"],
+                                        "message_id": cand["mid"],
+                                        "date": cand["ts"],
+                                        "link": cand["source_url"],
+                                        "media_kind": "photo",
+                                        "text": cand["text"],
+                                    },
+                                    ensure_ascii=False,
+                                    indent=2,
+                                )
+                                await asyncio.to_thread(json_path.write_text, json_body, "utf-8")
+                                task_manager.add_artifact(
+                                    {
+                                        "name": json_path.name,
+                                        "relPath": json_path.relative_to(base_root).as_posix(),
+                                        "size": len(json_body.encode("utf-8")),
+                                        "kind": "json",
+                                    }
+                                )
+
+                            append_history_entry(target_path.name, cand["pair_key"], cand["source_url"])
+
+                            if verdict_clean:
+                                async with quota_lock:
+                                    downloaded_count += 1
+                                    in_flight_clean = max(0, in_flight_clean - 1)
+                                    released_slot = True
+                                    ai_state["matched"] = downloaded_count
+                                    if downloaded_count >= max_images:
+                                        target_reached_ev.set()
+
+                                upsert_ai_filter_record(
+                                    verdict="passed",
+                                    x_pair_key=cand["pair_key"],
+                                    x_tweet_id="",
+                                    author=cand["author"],
+                                    filename=target_path.name,
+                                    media_url=cand["media_url"],
+                                    thumb_url=cand["thumb_url"],
+                                    orig_url=cand["orig_url"],
+                                    source_url=cand["source_url"],
+                                    reason=reason_text,
+                                    model=model_used,
+                                    preset_id=active_preset_id,
+                                    preset_name=active_preset_name,
+                                    local_path=str(target_path),
+                                )
+                                _push_recent(
+                                    {
+                                        "preset_id": active_preset_id,
+                                        "preset_name": active_preset_name,
+                                        "x_pair_key": cand["pair_key"],
+                                        "x_tweet_id": "",
+                                        "author": cand["author"],
+                                        "filename": target_path.name,
+                                        "media_url": cand["media_url"],
+                                        "verdict": "match",
+                                        "reason": reason_text,
+                                        "source_url": cand["source_url"],
+                                        "thumb_url": cand["thumb_url"],
+                                        "orig_url": cand["orig_url"],
+                                    }
+                                )
+
+                                delivery_item = {
+                                    "media_key": cand["pair_key"],
+                                    "platform": "telegram",
+                                    "preset_id": active_preset_id,
+                                    "preset_name": active_preset_name,
+                                    "local_path": target_path,
+                                    "source_url": cand["source_url"],
+                                    "author": cand["chat_title"] or cand["author"],
+                                    "source_chat_id": cand["cid"],
+                                    "source_entity": cand.get("entity"),
+                                    "tg_msg_id": cand["mid"],
+                                    "tg_msg": cand["msg"],
+                                }
+                                tg_tag = ""
+                                if tg_push_enabled and not tg_push_aborted:
+                                    if not tg_album_batch:
+                                        summary = await _send_tg_items_locked([delivery_item], suppress_success_log=True)
+                                        if summary:
+                                            t_name = str(summary.get("target_title") or (tg_target_info or {}).get("title") or "")
+                                            if summary.get("forwarded", 0) > 0:
+                                                tg_tag = f" · TG已转发《{t_name}》" if t_name else " · TG已转发"
+                                            elif summary.get("uploaded", 0) > 0:
+                                                tg_tag = f" · TG已上传《{t_name}》" if t_name else " · TG已上传"
+                                            elif summary.get("sent", 0) > 0:
+                                                tg_tag = f" · TG已发《{t_name}》" if t_name else " · TG已发"
+                                            elif summary.get("skipped_dup", 0) > 0:
+                                                tg_tag = " · TG已发跳过"
+                                    else:
+                                        to_flush: Optional[List[Dict[str, Any]]] = None
+                                        async with tg_send_lock:
+                                            pending_tg_deliveries.append(delivery_item)
+                                            if len(pending_tg_deliveries) >= 10:
+                                                to_flush = list(pending_tg_deliveries)
+                                                pending_tg_deliveries.clear()
+                                        if to_flush:
+                                            await _send_tg_items_locked(to_flush, suppress_success_log=False)
+
+                                task_manager.append_log(
+                                    f"[AI 命中] {rel} | {reason_text}{tg_tag}{src_suffix}",
+                                    "success",
+                                    "downloaded",
+                                )
+                            else:
+                                task_manager.append_log(
+                                    f"[AI 兜底保存] {rel}{src_suffix}",
+                                    "success",
+                                    "downloaded",
+                                )
+                    except Exception as dl_exc:
+                        if verdict_clean and not released_slot:
+                            async with quota_lock:
+                                in_flight_clean = max(0, in_flight_clean - 1)
+                                released_slot = True
+                        ai_state["errors"] += 1
+                        task_manager.append_log(
+                            f"[错误] 原图失败 ({cand['filename']}): {dl_exc}",
+                            "error",
+                            "errors",
+                        )
+                    finally:
+                        task_manager.set_ai_filter(ai_state)
+                        dl_queue.task_done()
+
+            async def _ai_worker() -> None:
+                nonlocal in_flight_clean
+                while not stop_ev.is_set() and not target_reached_ev.is_set():
+                    async with quota_lock:
+                        if downloaded_count >= max_images:
+                            target_reached_ev.set()
+                            break
+                    try:
+                        cand = await asyncio.wait_for(cand_queue.get(), timeout=0.25)
+                    except asyncio.TimeoutError:
+                        if producer_done_ev.is_set() and cand_queue.empty():
+                            break
+                        continue
+
+                    if cand is None:
+                        cand_queue.task_done()
+                        break
+
+                    try:
+                        if stop_ev.is_set() or target_reached_ev.is_set():
+                            break
+                        item_res = await _recognize_one(cand)
+                        st = item_res["status"]
+                        if st == "stopped" or stop_ev.is_set():
+                            break
+
+                        is_error = st == "error"
+                        model_used = str(item_res.get("model") or active_model)
+                        src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
+
+                        if not is_error:
+                            ai_state["processed"] += 1
+                            matched = bool(item_res.get("match"))
+                            reason_text = str(item_res.get("reason") or "")
+                            if matched:
+                                can_enqueue = False
+                                async with quota_lock:
+                                    if downloaded_count + in_flight_clean < max_images:
+                                        in_flight_clean += 1
+                                        can_enqueue = True
+                                    elif downloaded_count >= max_images:
+                                        target_reached_ev.set()
+                                if can_enqueue:
+                                    await dl_queue.put((cand, True, reason_text, model_used))
+                            else:
+                                ai_state["skipped"] += 1
+                                upsert_ai_filter_record(
+                                    verdict="rejected",
+                                    x_pair_key=cand["pair_key"],
+                                    x_tweet_id="",
+                                    author=cand["author"],
+                                    filename=cand["filename"],
+                                    media_url=cand["media_url"],
+                                    thumb_url=cand["thumb_url"],
+                                    orig_url=cand["orig_url"],
+                                    source_url=cand["source_url"],
+                                    reason=reason_text,
+                                    model=model_used,
+                                    preset_id=active_preset_id,
+                                    preset_name=active_preset_name,
+                                )
+                                _push_recent(
+                                    {
+                                        "preset_id": active_preset_id,
+                                        "preset_name": active_preset_name,
+                                        "x_pair_key": cand["pair_key"],
+                                        "x_tweet_id": "",
+                                        "author": cand["author"],
+                                        "filename": cand["filename"],
+                                        "media_url": cand["media_url"],
+                                        "verdict": "skip",
+                                        "reason": reason_text,
+                                        "source_url": cand["source_url"],
+                                        "thumb_url": cand["thumb_url"],
+                                        "orig_url": cand["orig_url"],
+                                    }
+                                )
+                                task_manager.append_log(
+                                    f"# [AI 跳过] {cand['filename']} | {reason_text}{src_suffix}",
+                                    "skip",
+                                    "skipped",
+                                )
+                        else:
+                            ai_state["processed"] += 1
+                            ai_state["errors"] += 1
+                            err_msg = str(item_res.get("error") or "未知错误")
+                            reason_text = f"识别异常: {err_msg[:36]}"
+                            if error_policy == "download":
+                                task_manager.append_log(
+                                    f"[AI 兜底保存] {cand['filename']} ({err_msg}){src_suffix}",
+                                    "warn",
+                                    "errors",
+                                )
+                                if not target_reached_ev.is_set() and downloaded_count < max_images:
+                                    await dl_queue.put((cand, False, reason_text, model_used))
+                            else:
+                                _push_recent(
+                                    {
+                                        "preset_id": active_preset_id,
+                                        "preset_name": active_preset_name,
+                                        "x_pair_key": cand["pair_key"],
+                                        "x_tweet_id": "",
+                                        "author": cand["author"],
+                                        "filename": cand["filename"],
+                                        "media_url": cand["media_url"],
+                                        "verdict": "error_skip",
+                                        "reason": reason_text,
+                                        "source_url": cand["source_url"],
+                                        "thumb_url": cand["thumb_url"],
+                                        "orig_url": cand["orig_url"],
+                                    }
+                                )
+                                task_manager.append_log(
+                                    f"[错误] [AI 异常跳过] {cand['filename']} | {err_msg}{src_suffix}",
+                                    "error",
+                                    "errors",
+                                )
+                    finally:
+                        task_manager.set_ai_filter(ai_state)
+                        cand_queue.task_done()
+
+            dl_worker_count = min(4, max(2, batch_size))
+            dl_workers = [asyncio.create_task(_dl_worker()) for _ in range(dl_worker_count)]
+            ai_workers = [asyncio.create_task(_ai_worker()) for _ in range(batch_size)]
+
+            await asyncio.gather(*ai_workers, return_exceptions=True)
+
+            for _ in range(dl_worker_count):
+                await dl_queue.put(None)
+            await asyncio.gather(*dl_workers, return_exceptions=True)
+
+            if not producer_task.done():
+                try:
+                    await asyncio.wait_for(producer_task, timeout=1.5)
+                except asyncio.TimeoutError:
+                    producer_task.cancel()
+                    await asyncio.gather(producer_task, return_exceptions=True)
+            else:
+                await asyncio.gather(producer_task, return_exceptions=True)
+
+            if tg_push_enabled and pending_tg_deliveries and not stop_ev.is_set():
+                to_send = list(pending_tg_deliveries)
+                pending_tg_deliveries.clear()
+                await _send_tg_items_locked(to_send, suppress_success_log=False)
+
+            ai_state["phase"] = "done"
+            task_manager.set_ai_filter(ai_state)
+            tg_note = ""
+            if tg_push_enabled and (tg_sent_total or tg_skipped_dup or tg_failed_total):
+                tg_note = (
+                    f" · TG 同步 {tg_sent_total}（已发跳过 {tg_skipped_dup} / 失败 {tg_failed_total}"
+                    + (f" / 删本地 {tg_deleted_local}" if tg_deleted_local else "")
+                    + "）"
+                )
+            task_manager.append_log(
+                f"[AI 完成] 保存 {downloaded_count}/{max_images} · 跳过 {ai_state['skipped']} · 异常 {ai_state['errors']}{tg_note}",
+                "info",
+            )
             return
 
         async def fetch_exact_messages(entity: Any, chat_id_str: str, chat_title: str, chat_username: str, msg_ids: List[int], include_album: bool = True):
@@ -1704,7 +3254,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     break
                 dlg = next((d for d in tg_mgr.dialogs if d["id"] == cid), None)
                 try:
-                    ent = tg_mgr.entity_map.get(cid) or await client.get_entity(int(cid) if re.match(r"^-?\d+$", cid) else cid)
+                    ent = await tg_mgr.resolve_peer_entity(cid, client=client)
                     ctitle = str(getattr(ent, "title", None) or (dlg["title"] if dlg else "") or getattr(ent, "username", None) or cid)
                     cuser = str(getattr(ent, "username", None) or (dlg.get("username", "") if dlg else "") or "")
                     await fetch_exact_messages(ent, cid, ctitle, cuser, mids, include_album=False)
@@ -1751,7 +3301,16 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                             mtxt = str(m.message or "").strip()
                             if mtxt and gkey not in album_captions:
                                 album_captions[gkey] = mtxt
-                            peer_ent = getattr(m, "input_chat", None) or tg_mgr.entity_map.get(cid)
+                            if chat_obj is not None and not tg_mgr.is_min_entity(chat_obj):
+                                tg_mgr._persist_resolved_entity(chat_obj, cid)
+                                peer_ent = getattr(m, "input_chat", None) or chat_obj
+                            else:
+                                peer_ent = tg_mgr.entity_map.get(cid)
+                                if peer_ent is None:
+                                    try:
+                                        peer_ent = await tg_mgr.resolve_peer_entity(cid, client=client)
+                                    except Exception:
+                                        peer_ent = getattr(m, "input_chat", None)
                             if peer_ent:
                                 global_anchors.append((peer_ent, cid, int(m.id), gkey, ctitle, cuser))
                         if scan_limit and q_count >= scan_limit:
@@ -1794,7 +3353,7 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                     rem_dialogs = max(1, len(target_dialog_ids) - idx_d)
                     rem = max(1, math.ceil((scan_limit - len(collected)) / rem_dialogs)) if scan_limit else None
                     dlg = next((d for d in tg_mgr.dialogs if d["id"] == did), None)
-                    ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
+                    ent = await tg_mgr.resolve_peer_entity(did, client=client)
                     await scan_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem)
         elif source_mode == "dialog" and dialog_scope in ("folder", "multi"):
             task_manager.append_log(f"检索 {target_label}（{len(target_dialog_ids)} 个对话 · {limit_desc}）")
@@ -1805,15 +3364,13 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
                 rem = max(1, math.ceil((scan_limit - len(collected)) / rem_dialogs)) if scan_limit else None
                 dlg = next((d for d in tg_mgr.dialogs if d["id"] == did), None)
                 try:
-                    ent = tg_mgr.entity_map.get(did) or await client.get_entity(int(did) if re.match(r"^-?\d+$", did) else did)
+                    ent = await tg_mgr.resolve_peer_entity(did, client=client)
                     await scan_entity(ent, did, dlg["title"] if dlg else did, dlg.get("username", "") if dlg else "", rem)
                 except Exception as exc:
                     task_manager.append_log(f"[警告] 读取「{dlg['title'] if dlg else did}」失败: {exc}", "warn")
         else:
             task_manager.append_log(f"目标对话: {target_label}")
-            ent = tg_mgr.entity_map.get(str(target_query)) if source_mode == "dialog" else None
-            if ent is None:
-                ent = await client.get_entity(target_query)
+            ent = await tg_mgr.resolve_peer_entity(target_query, client=client)
             cid = tg_mgr._extract_peer_id_safe(ent) or str(getattr(ent, "id", target_query))
             ctitle = str(getattr(ent, "title", None) or getattr(ent, "username", None) or target_label)
             cuser = str(getattr(ent, "username", None) or "")
@@ -1834,610 +3391,20 @@ async def start_tg_download_task(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not stop_ev.is_set() and tags and link_msg_id is None and not retry_targets:
             task_manager.append_log(f"命中 {len(sorted_items)} 条候选消息", "info")
 
-        if ai_runtime is not None and ai_state is not None:
-            h = ai_runtime["helpers"]
-            preset_dir = ai_runtime["preset_dir"]
-            base_root = ai_runtime["base_root"]
-            active_preset_id = ai_runtime["active_preset_id"]
-            active_preset_name = ai_runtime["active_preset_name"]
-            preset_folder_name = ai_runtime["preset_folder_name"]
-            batch_size = ai_runtime["batch_size"]
-            filter_prompt = ai_runtime["filter_prompt"]
-            error_policy = ai_runtime["error_policy"]
-            skip_passed = ai_runtime["skip_passed"]
-            skip_rejected = ai_runtime["skip_rejected"]
-            max_images = ai_runtime["max_images"]
-            active_model = ai_runtime["active_model"]
-            vision_override = ai_runtime["vision_override"]
-            vision_reasoning_override = ai_runtime["vision_reasoning_override"]
-            vision_params_override = ai_runtime["vision_params_override"]
-            ai_idx = ai_runtime["ai_idx"]
-
-            dir_stems_cache: Dict[Path, set] = {}
-            ai_candidates: List[Dict[str, Any]] = []
-            videos_filtered = 0
-            dedup_skipped = 0
-            total_eligible = 0
-            cand_cap = min(1500, max(int(max_images) * 8, int(max_images) + 80))
-
-            for item in sorted_items:
-                if stop_ev.is_set():
-                    break
-                msg = item["msg"]
-                cid = item["chatIdStr"]
-                ctitle = item["chatTitle"]
-                cuser = item["chatUsername"]
-
-                if not retry_targets and link_msg_id is None and not _msg_in_date_range(msg):
-                    continue
-
-                own_text = str(msg.message or "")
-                gid = getattr(msg, "grouped_id", None)
-                gkey = f"{cid}_{gid}" if gid is not None else ""
-                text = own_text if own_text.strip() else (album_captions.get(gkey, "") if gkey else "")
-                if not retry_targets and link_msg_id is None and not (eval_boolean_query_ast(text, tag_ast) if tag_ast else matches_tg_tags(text, tags, tag_logic)):
-                    continue
-
-                kind, ext = classify_tg_media(msg)
-                if not kind:
-                    continue
-
-                media_bytes_size = _get_tg_media_size(msg)
-                if not retry_targets and link_msg_id is None:
-                    if min_size_bytes > 0 and media_bytes_size < min_size_bytes:
-                        continue
-                    if max_size_bytes > 0 and media_bytes_size > max_size_bytes:
-                        continue
-
-                total_eligible += 1
-                if kind != "photo":
-                    videos_filtered += 1
-                    continue
-
-                mid = int(msg.id)
-                akey = f"{cid}_{mid}"
-                pair_key = f"tg:{akey}"
-                murl = build_tg_msg_link(cuser, cid, mid)
-                orig_uri = f"tg://{cid}/{mid}"
-                clean_author = config.sanitize_filename_part(ctitle) or cid
-                sender_label = str(getattr(msg, "sender_id", None) or cuser or ctitle)
-                ts = int(msg.date.timestamp()) if getattr(msg, "date", None) else 0
-                orig_fn = _extract_orig_filename(msg)
-                fname = build_tg_filename(filename_tpl, mid, 1, ext, ctitle, sender_label, ts, orig_filename=orig_fn, media_kind="photo")
-                fstem_orig = Path(fname).stem
-                fstem = fstem_orig.lower()
-
-                target_save_dir = (preset_dir / clean_author) if folder_mode == "chat" else preset_dir
-                if target_save_dir not in dir_stems_cache:
-                    dir_stems_cache[target_save_dir] = scan_existing_stems(target_save_dir) if (skip_by_name and not no_skip) else set()
-                dir_stems = dir_stems_cache[target_save_dir]
-
-                is_dup = False
-                if not no_skip:
-                    if skip_by_name and fstem and fstem in dir_stems:
-                        is_dup = True
-                    elif skip_passed and pair_key in ai_idx["passed_pairs"]:
-                        is_dup = True
-                    elif skip_rejected and pair_key in ai_idx["rejected_pairs"]:
-                        is_dup = True
-
-                if is_dup:
-                    dedup_skipped += 1
-                    continue
-
-                safe_thumb_key = h["tg_thumb_safe_key"](cid, mid)
-                thumb_uri = f"tg-thumb://{safe_thumb_key}.jpg"
-                ai_candidates.append(
-                    {
-                        "msg": msg,
-                        "cid": cid,
-                        "mid": mid,
-                        "akey": akey,
-                        "pair_key": pair_key,
-                        "author": clean_author,
-                        "chat_title": ctitle,
-                        "chat_username": cuser,
-                        "filename": fname,
-                        "fstem_orig": fstem_orig,
-                        "fstem": fstem,
-                        "ts": ts,
-                        "text": text,
-                        "media_url": murl or orig_uri,
-                        "thumb_url": thumb_uri,
-                        "safe_thumb_key": safe_thumb_key,
-                        "orig_url": orig_uri,
-                        "source_url": murl,
-                        "meta": {
-                            "platform": "telegram",
-                            "author_name": ctitle,
-                            "content": text,
-                        },
-                    }
-                )
-                if len(ai_candidates) >= cand_cap:
-                    break
-
-            ai_state["total_candidates"] = total_eligible
-            ai_state["videos_filtered"] = videos_filtered
-            ai_state["dedup_skipped"] = dedup_skipped
-            ai_state["queued_images"] = len(ai_candidates)
-            total_batches = (len(ai_candidates) + batch_size - 1) // batch_size if ai_candidates else 0
-            ai_state["total_batches"] = total_batches
-            task_manager.set_ai_filter(ai_state)
-
-            extra_stats = []
-            if videos_filtered > 0:
-                extra_stats.append(f"过滤视频 {videos_filtered}")
-            if dedup_skipped > 0:
-                extra_stats.append(f"去重跳过 {dedup_skipped}")
-            suffix_note = f" · {' / '.join(extra_stats)}" if extra_stats else ""
-            task_manager.append_log(
-                f"[AI 筛选] 候选 {len(ai_candidates)} 张 · {total_batches} 批{suffix_note}",
-                "info",
-            )
-
-            if not ai_candidates:
-                ai_state["phase"] = "done"
-                task_manager.set_ai_filter(ai_state)
-                return
-
-            if simulate:
-                ai_state["phase"] = "done"
-                task_manager.set_ai_filter(ai_state)
-                for c in ai_candidates[:30]:
-                    task_manager.append_log(
-                        f"# [模拟送审] {c['filename']} -> {preset_folder_name}/ | {c['source_url'] or c['orig_url']}",
-                        "simulate",
-                        "downloaded",
-                    )
-                if len(ai_candidates) > 30:
-                    task_manager.append_log(f"... 以及其余 {len(ai_candidates) - 30} 张待送审缩略图（模拟模式未调用视觉 API）。", "info")
-                push_opts = ai_runtime.get("tg_push_opts") or {}
-                if push_opts.get("enabled"):
-                    preview_label = describe_ai_tg_target_preview(
-                        preset_id=active_preset_id,
-                        preset_name=active_preset_name,
-                        opts=push_opts,
-                    )
-                    task_manager.append_log(
-                        f"[试跑预览] {preview_label}（转发优先，禁转发自动上传；预计同步通过图片）",
-                        "simulate",
-                    )
-                return
-
-            async def _tg_dl_bytes(msg_obj: Any, thumb_opt: Any = None) -> bytes:
-                kwargs: Dict[str, Any] = {"file": bytes}
-                if thumb_opt is not None:
-                    kwargs["thumb"] = thumb_opt
-                try:
-                    data = await client.download_media(msg_obj, **kwargs)
-                except FloodWaitError as fw:
-                    wait_sec = int(getattr(fw, "seconds", 0) or 0)
-                    if 0 < wait_sec <= 60 and not stop_ev.is_set():
-                        task_manager.append_log(f"[限流保护] Telegram 要求等待 {wait_sec} 秒后继续...", "warn")
-                        await asyncio.sleep(wait_sec + 1)
-                        data = await client.download_media(msg_obj, **kwargs)
-                    else:
-                        raise
-                return bytes(data) if isinstance(data, (bytes, bytearray)) else b""
-
-            async def _fetch_tg_thumb_bytes(msg_obj: Any) -> bytes:
-                if getattr(msg_obj, "photo", None):
-                    for t_size in ("x", "m"):
-                        try:
-                            b = await _tg_dl_bytes(msg_obj, thumb_opt=t_size)
-                            if b:
-                                return b
-                        except Exception:
-                            pass
-                elif getattr(msg_obj, "document", None) and getattr(msg_obj.document, "thumbs", None):
-                    try:
-                        b = await _tg_dl_bytes(msg_obj, thumb_opt=-1)
-                        if b:
-                            return b
-                    except Exception:
-                        pass
-                return await _tg_dl_bytes(msg_obj, thumb_opt=None)
-
-            recent_items: List[Dict[str, Any]] = []
-
-            def _push_recent(entry: Dict[str, Any]) -> None:
-                recent_items.append(entry)
-                if len(recent_items) > 80:
-                    del recent_items[:-80]
-                ai_state["recent_items"] = list(recent_items)
-
-            tg_dl_sem = asyncio.Semaphore(3)
-
-            async def _recognize_one(cand: Dict[str, Any]) -> Dict[str, Any]:
-                if stop_ev.is_set():
-                    return {"cand": cand, "status": "stopped"}
-                try:
-                    async with tg_dl_sem:
-                        raw_bytes = await _fetch_tg_thumb_bytes(cand["msg"])
-                    if not raw_bytes:
-                        raise RuntimeError("Telegram 未返回缩略图数据")
-                    data_uri, _ = await asyncio.to_thread(
-                        h["prepare_thumb_data_uri"],
-                        raw_bytes,
-                        "",
-                        h["MAX_THUMB_EDGE"],
-                    )
-                    if "," in data_uri:
-                        try:
-                            compact_bytes = base64.b64decode(data_uri.split(",", 1)[1])
-                            saved_uri = await asyncio.to_thread(h["save_tg_thumb_cache"], cand["safe_thumb_key"], compact_bytes)
-                            if saved_uri:
-                                cand["thumb_url"] = saved_uri
-                        except Exception:
-                            pass
-                    ai_res = await asyncio.to_thread(
-                        h["analyze_image_with_ai_sync"],
-                        data_uri,
-                        filter_prompt,
-                        cand["meta"],
-                        vision_model_override=vision_override,
-                        vision_reasoning_override=vision_reasoning_override,
-                        vision_params_override=vision_params_override,
-                    )
-                    return {
-                        "cand": cand,
-                        "status": "ok",
-                        "match": bool(ai_res["match"]),
-                        "reason": str(ai_res["reason"] or ""),
-                        "model": str(ai_res.get("model") or active_model),
-                    }
-                except Exception as exc:
-                    return {
-                        "cand": cand,
-                        "status": "error",
-                        "error": str(exc),
-                        "model": active_model,
-                    }
-
-            ai_state["phase"] = "filtering"
-            task_manager.set_ai_filter(ai_state)
-            downloaded_count = 0
-            push_opts = ai_runtime.get("tg_push_opts") or {}
-            tg_push_enabled = bool(push_opts.get("enabled"))
-            pending_tg_deliveries: List[Dict[str, Any]] = []
-            tg_target_info: Optional[Dict[str, Any]] = None
-            tg_sent_total = 0
-            tg_skipped_dup = 0
-            tg_failed_total = 0
-            tg_deleted_local = 0
-            tg_push_aborted = False
-
-            async def _flush_tg_deliveries(force_all: bool = False) -> None:
-                nonlocal tg_target_info, tg_sent_total, tg_skipped_dup, tg_failed_total, tg_deleted_local, tg_push_aborted
-                if not tg_push_enabled or tg_push_aborted or not pending_tg_deliveries:
-                    return
-                flush_threshold = 10 if bool(push_opts.get("album_batch", True)) else 1
-                if not force_all and len(pending_tg_deliveries) < flush_threshold:
-                    return
-                try:
-                    if tg_target_info is None:
-                        tg_target_info = await ensure_ai_tg_target_entity(
-                            client,
-                            preset_id=active_preset_id,
-                            preset_name=active_preset_name,
-                            opts=push_opts,
-                            log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
-                        )
-                    to_send = list(pending_tg_deliveries)
-                    pending_tg_deliveries.clear()
-                    summary = await deliver_ai_items_to_tg(
-                        client,
-                        items=to_send,
-                        target_info=tg_target_info,
-                        opts=push_opts,
-                        log_cb=lambda m, lvl="info": task_manager.append_log(m, lvl),
-                        stop_ev=stop_ev,
-                    )
-                    tg_sent_total += int(summary.get("sent", 0))
-                    tg_skipped_dup += int(summary.get("skipped_dup", 0))
-                    tg_failed_total += int(summary.get("failed", 0))
-                    tg_deleted_local += int(summary.get("deleted_local", 0))
-                except Exception as push_exc:
-                    tg_push_aborted = True
-                    tg_failed_total += len(pending_tg_deliveries)
-                    pending_tg_deliveries.clear()
-                    task_manager.append_log(
-                        f"[TG 同步异常] 已停止本轮推送（本地已保留文件）: {push_exc}",
-                        "warn",
-                    )
-
-            for b_idx in range(total_batches):
-                if stop_ev.is_set() or downloaded_count >= max_images:
-                    break
-                start = b_idx * batch_size
-                batch = ai_candidates[start : start + batch_size]
-                ai_state["batch_index"] = b_idx + 1
-                task_manager.set_ai_filter(ai_state)
-                task_manager.append_log(
-                    f"[AI 批次 {b_idx + 1}/{total_batches}] {len(batch)} 张（已保存 {downloaded_count}/{max_images}）",
-                    "info",
-                )
-
-                results = await asyncio.gather(*[_recognize_one(c) for c in batch])
-                if stop_ev.is_set():
-                    break
-
-                for item_res in results:
-                    if stop_ev.is_set() or downloaded_count >= max_images:
-                        break
-                    cand = item_res["cand"]
-                    st = item_res["status"]
-                    if st == "stopped":
-                        continue
-
-                    is_error = st == "error"
-                    should_download = False
-                    verdict_clean = False
-                    reason_text = ""
-                    model_used = str(item_res.get("model") or active_model)
-                    src_suffix = f" | {cand['source_url']}" if cand.get("source_url") else ""
-
-                    if not is_error:
-                        ai_state["processed"] += 1
-                        matched = bool(item_res.get("match"))
-                        reason_text = str(item_res.get("reason") or "")
-                        if matched:
-                            should_download = True
-                            verdict_clean = True
-                        else:
-                            ai_state["skipped"] += 1
-                            upsert_ai_filter_record(
-                                verdict="rejected",
-                                x_pair_key=cand["pair_key"],
-                                x_tweet_id="",
-                                author=cand["author"],
-                                filename=cand["filename"],
-                                media_url=cand["media_url"],
-                                thumb_url=cand["thumb_url"],
-                                orig_url=cand["orig_url"],
-                                source_url=cand["source_url"],
-                                reason=reason_text,
-                                model=model_used,
-                                preset_id=active_preset_id,
-                                preset_name=active_preset_name,
-                            )
-                            _push_recent(
-                                {
-                                    "preset_id": active_preset_id,
-                                    "preset_name": active_preset_name,
-                                    "x_pair_key": cand["pair_key"],
-                                    "x_tweet_id": "",
-                                    "author": cand["author"],
-                                    "filename": cand["filename"],
-                                    "media_url": cand["media_url"],
-                                    "verdict": "skip",
-                                    "reason": reason_text,
-                                    "source_url": cand["source_url"],
-                                    "thumb_url": cand["thumb_url"],
-                                    "orig_url": cand["orig_url"],
-                                }
-                            )
-                            task_manager.append_log(
-                                f"# [AI 跳过] {cand['filename']} | {reason_text}{src_suffix}",
-                                "skip",
-                                "skipped",
-                            )
-                            task_manager.set_ai_filter(ai_state)
-                            continue
-                    else:
-                        ai_state["processed"] += 1
-                        ai_state["errors"] += 1
-                        err_msg = str(item_res.get("error") or "未知错误")
-                        reason_text = f"识别异常: {err_msg[:36]}"
-                        if error_policy == "download":
-                            should_download = True
-                            task_manager.append_log(
-                                f"[AI 兜底保存] {cand['filename']} ({err_msg}){src_suffix}",
-                                "warn",
-                                "errors",
-                            )
-                        else:
-                            _push_recent(
-                                {
-                                    "preset_id": active_preset_id,
-                                    "preset_name": active_preset_name,
-                                    "x_pair_key": cand["pair_key"],
-                                    "x_tweet_id": "",
-                                    "author": cand["author"],
-                                    "filename": cand["filename"],
-                                    "media_url": cand["media_url"],
-                                    "verdict": "error_skip",
-                                    "reason": reason_text,
-                                    "source_url": cand["source_url"],
-                                    "thumb_url": cand["thumb_url"],
-                                    "orig_url": cand["orig_url"],
-                                }
-                            )
-                            task_manager.append_log(
-                                f"[错误] [AI 异常跳过] {cand['filename']} | {err_msg}{src_suffix}",
-                                "error",
-                                "errors",
-                            )
-                            task_manager.set_ai_filter(ai_state)
-                            continue
-
-                    if should_download:
-                        if downloaded_count >= max_images:
-                            break
-                        try:
-                            hd_bytes = await _tg_dl_bytes(cand["msg"], thumb_opt=None)
-                            if not hd_bytes:
-                                raise RuntimeError("Telegram 未返回原图数据")
-                            mime = h["_detect_image_mime"](hd_bytes, "") or "image/jpeg"
-                            real_ext = (
-                                "png"
-                                if mime == "image/png"
-                                else ("webp" if mime == "image/webp" else ("gif" if mime == "image/gif" else "jpg"))
-                            )
-                            raw_name = str(cand["filename"])
-                            final_name = raw_name if "." in Path(raw_name).name else f"{raw_name}.{real_ext}"
-                            eff_folder_mode = "author" if folder_mode == "chat" else "flat"
-                            target_path = h["_resolve_target_file_path"](
-                                preset_dir,
-                                eff_folder_mode,
-                                cand["author"],
-                                final_name,
-                                include_twitter_subdir=False,
-                            )
-                            if target_path.exists() and not no_skip and skip_by_name:
-                                ai_state["skipped"] += 1
-                                task_manager.append_log(
-                                    f"# [已存在跳过] {preset_folder_name}/{target_path.name}{src_suffix}",
-                                    "skip",
-                                    "skipped",
-                                )
-                            else:
-                                await asyncio.to_thread(h["_write_atomic_bytes"], target_path, hd_bytes)
-                                invalidate_local_thumb_index_cache()
-                                rel = target_path.relative_to(base_root).as_posix()
-                                task_manager.add_artifact(
-                                    {
-                                        "name": target_path.name,
-                                        "relPath": rel,
-                                        "kind": "image",
-                                        "size": len(hd_bytes),
-                                    }
-                                )
-                                if caption_mode == "txt":
-                                    txt_path = target_path.with_suffix(".txt")
-                                    date_iso = datetime.fromtimestamp(cand["ts"], tz=timezone.utc).isoformat() if cand["ts"] else ""
-                                    txt_body = f"群组: {cand['chat_title']}\n消息ID: {cand['mid']}\n时间: {date_iso}\n链接: {cand['source_url']}\n\n{cand['text']}"
-                                    await asyncio.to_thread(txt_path.write_text, txt_body, "utf-8")
-                                    task_manager.add_artifact(
-                                        {
-                                            "name": txt_path.name,
-                                            "relPath": txt_path.relative_to(base_root).as_posix(),
-                                            "size": len(txt_body.encode("utf-8")),
-                                            "kind": "text",
-                                        }
-                                    )
-                                elif caption_mode == "json":
-                                    json_path = target_path.with_suffix(".json")
-                                    json_body = json.dumps(
-                                        {
-                                            "chat_id": cand["cid"],
-                                            "chat_title": cand["chat_title"],
-                                            "chat_username": cand["chat_username"],
-                                            "message_id": cand["mid"],
-                                            "date": cand["ts"],
-                                            "link": cand["source_url"],
-                                            "media_kind": "photo",
-                                            "text": cand["text"],
-                                        },
-                                        ensure_ascii=False,
-                                        indent=2,
-                                    )
-                                    await asyncio.to_thread(json_path.write_text, json_body, "utf-8")
-                                    task_manager.add_artifact(
-                                        {
-                                            "name": json_path.name,
-                                            "relPath": json_path.relative_to(base_root).as_posix(),
-                                            "size": len(json_body.encode("utf-8")),
-                                            "kind": "json",
-                                        }
-                                    )
-
-                                append_history_entry(target_path.name, cand["pair_key"], cand["source_url"])
-
-                                if verdict_clean:
-                                    downloaded_count += 1
-                                    ai_state["matched"] = downloaded_count
-                                    upsert_ai_filter_record(
-                                        verdict="passed",
-                                        x_pair_key=cand["pair_key"],
-                                        x_tweet_id="",
-                                        author=cand["author"],
-                                        filename=target_path.name,
-                                        media_url=cand["media_url"],
-                                        thumb_url=cand["thumb_url"],
-                                        orig_url=cand["orig_url"],
-                                        source_url=cand["source_url"],
-                                        reason=reason_text,
-                                        model=model_used,
-                                        preset_id=active_preset_id,
-                                        preset_name=active_preset_name,
-                                    )
-                                    _push_recent(
-                                        {
-                                            "preset_id": active_preset_id,
-                                            "preset_name": active_preset_name,
-                                            "x_pair_key": cand["pair_key"],
-                                            "x_tweet_id": "",
-                                            "author": cand["author"],
-                                            "filename": target_path.name,
-                                            "media_url": cand["media_url"],
-                                            "verdict": "match",
-                                            "reason": reason_text,
-                                            "source_url": cand["source_url"],
-                                            "thumb_url": cand["thumb_url"],
-                                            "orig_url": cand["orig_url"],
-                                        }
-                                    )
-                                    task_manager.append_log(
-                                        f"[AI 命中] {rel} | {reason_text}{src_suffix}",
-                                        "success",
-                                        "downloaded",
-                                    )
-                                    if tg_push_enabled and not tg_push_aborted:
-                                        pending_tg_deliveries.append(
-                                            {
-                                                "media_key": cand["pair_key"],
-                                                "platform": "telegram",
-                                                "preset_id": active_preset_id,
-                                                "preset_name": active_preset_name,
-                                                "local_path": target_path,
-                                                "source_url": cand["source_url"],
-                                                "author": cand["chat_title"] or cand["author"],
-                                                "source_chat_id": cand["cid"],
-                                                "tg_msg_id": cand["mid"],
-                                                "tg_msg": cand["msg"],
-                                            }
-                                        )
-                                        await _flush_tg_deliveries(force_all=False)
-                                else:
-                                    task_manager.append_log(
-                                        f"[AI 兜底保存] {rel}{src_suffix}",
-                                        "success",
-                                        "downloaded",
-                                    )
-                        except Exception as dl_exc:
-                            ai_state["errors"] += 1
-                            task_manager.append_log(
-                                f"[错误] 原图失败 ({cand['filename']}): {dl_exc}",
-                                "error",
-                                "errors",
-                            )
-                        task_manager.set_ai_filter(ai_state)
-
-            if tg_push_enabled and pending_tg_deliveries and not stop_ev.is_set():
-                await _flush_tg_deliveries(force_all=True)
-
-            ai_state["phase"] = "done"
-            task_manager.set_ai_filter(ai_state)
-            tg_note = ""
-            if tg_push_enabled and (tg_sent_total or tg_skipped_dup or tg_failed_total):
-                tg_note = f" · TG 同步 {tg_sent_total}（已发跳过 {tg_skipped_dup} / 失败 {tg_failed_total}" + (f" / 删本地 {tg_deleted_local}" if tg_deleted_local else "") + "）"
-            task_manager.append_log(
-                f"[AI 完成] 保存 {downloaded_count}/{max_images} · 跳过 {ai_state['skipped']} · 异常 {ai_state['errors']}{tg_note}",
-                "info",
-            )
-            return
-
         for item in sorted_items:
             if stop_ev.is_set():
                 break
+            item_msg = item["msg"]
+            item_chat = getattr(item_msg, "chat", None)
+            item_ent = tg_mgr.entity_map.get(item["chatIdStr"])
+            if item_ent is None and item_chat is not None and not tg_mgr.is_min_entity(item_chat):
+                item_ent = getattr(item_msg, "input_chat", None) or item_chat
             res = await process_and_download_msg(
-                item["msg"],
+                item_msg,
                 item["chatIdStr"],
                 item["chatTitle"],
                 item["chatUsername"],
-                entity=getattr(item["msg"], "input_chat", None) or tg_mgr.entity_map.get(item["chatIdStr"]),
+                entity=item_ent,
                 enforce_limit=not is_single_targeted,
             )
             if res in ("abort", "limit"):
@@ -2504,9 +3471,32 @@ def _is_tg_missing_chat_error(exc: BaseException) -> bool:
             "CHANNEL_PRIVATE",
             "CHANNEL_INVALID",
             "PEER_ID_INVALID",
+            "AN INVALID PEER WAS USED",
             "CHAT_ID_INVALID",
             "USER_NOT_PARTICIPANT",
             "CHAT_WRITE_FORBIDDEN",
+        )
+    )
+
+
+def _is_tg_peer_invalid_error(exc: BaseException) -> bool:
+    if (
+        (PeerIdInvalidError is not Exception and isinstance(exc, PeerIdInvalidError))
+        or (ChatIdInvalidError is not Exception and isinstance(exc, ChatIdInvalidError))
+        or (ChannelInvalidError is not Exception and isinstance(exc, ChannelInvalidError))
+        or (MsgIdInvalidError is not Exception and isinstance(exc, MsgIdInvalidError))
+    ):
+        return True
+    up = str(exc or "").upper()
+    return any(
+        tok in up
+        for tok in (
+            "PEER_ID_INVALID",
+            "AN INVALID PEER WAS USED",
+            "CHAT_ID_INVALID",
+            "CHANNEL_INVALID",
+            "MSG_ID_INVALID",
+            "MESSAGE_ID_INVALID",
         )
     )
 
@@ -2554,6 +3544,113 @@ async def _call_tg_with_floodwait(
             raise
 
 
+class _TgTargetAccessError(RuntimeError):
+    pass
+
+
+def _sent_ledger_chat_id(target_chat_id: str, tg_user_id: str = "") -> str:
+    cid = str(target_chat_id or "").strip()
+    if cid == "me":
+        uid = str(tg_user_id or tg_mgr.current_user_id() or "").strip()
+        if uid:
+            return f"me:{uid}"
+    return cid
+
+
+def _is_tg_photo_constraint_error(exc: BaseException) -> bool:
+    up = str(exc or "").upper()
+    return any(
+        tok in up
+        for tok in (
+            "PHOTO_INVALID_DIMENSIONS",
+            "PHOTO_EXT_INVALID",
+            "PHOTO_SAVE_FILE_INVALID",
+            "IMAGE_PROCESS_FAILED",
+            "MEDIA_EMPTY",
+            "MEDIA_INVALID",
+            "PHOTO_CROP_SIZE_SMALL",
+        )
+    )
+
+
+def _check_tg_target_write_rights(ent: Any, title_hint: str = "") -> None:
+    if isinstance(ent, (tl_types.ChannelForbidden, tl_types.ChatForbidden)):
+        raise _TgTargetAccessError(f"无权访问目标群组《{title_hint or '目标群组'}》（已被封禁或无权限）")
+    if bool(getattr(ent, "left", False)) or bool(getattr(ent, "kicked", False)) or bool(getattr(ent, "deactivated", False)):
+        raise _TgTargetAccessError(f"当前账号已退出、被移出目标群组《{title_hint or '目标群组'}》或该群组已停用")
+
+    is_creator = bool(getattr(ent, "creator", False))
+    admin_rights = getattr(ent, "admin_rights", None)
+    banned_rights = getattr(ent, "banned_rights", None)
+    default_banned = getattr(ent, "default_banned_rights", None)
+
+    is_channel_type = isinstance(ent, tl_types.Channel)
+    is_broadcast = bool(getattr(ent, "broadcast", False)) and not bool(getattr(ent, "megagroup", False))
+    if is_channel_type and is_broadcast:
+        can_post = is_creator or bool(getattr(admin_rights, "post_messages", False))
+        if not can_post:
+            raise _TgTargetAccessError(f"当前账号不是目标频道《{title_hint or '目标频道'}》的管理员或没有发帖权限")
+
+    if not is_creator and not admin_rights:
+        if bool(getattr(banned_rights, "send_messages", False)) or bool(getattr(banned_rights, "send_media", False)):
+            raise _TgTargetAccessError(f"当前账号在目标群组《{title_hint or '目标群组'}》中被禁言或禁止发送媒体")
+        if bool(getattr(default_banned, "send_messages", False)) or bool(getattr(default_banned, "send_media", False)):
+            raise _TgTargetAccessError(f"目标群组《{title_hint or '目标群组'}》当前全员禁止普通成员发送消息或媒体")
+
+
+async def _verify_and_update_target_chat(
+    client: Any,
+    raw_cid: str,
+    title_hint: str = "",
+) -> Tuple[str, Any, str]:
+    uid = tg_mgr.current_user_id()
+    cid_str = str(raw_cid or "").strip()
+    ent = await tg_mgr.resolve_peer_entity(cid_str, client=client, force_refresh=True)
+
+    # Handle regular chat -> supergroup migration automatically
+    migrated = getattr(ent, "migrated_to", None)
+    if migrated is not None:
+        try:
+            ent = await asyncio.wait_for(client.get_entity(migrated), timeout=25.0)
+            new_cid = tg_mgr._extract_peer_id_safe(ent) or f"-100{int(getattr(ent, 'id', 0) or 0)}"
+            if new_cid:
+                cid_str = new_cid
+        except Exception:
+            pass
+
+    if tl_functions is not None:
+        if cid_str.startswith("-100"):
+            inp_chan = await asyncio.wait_for(client.get_input_entity(ent), timeout=25.0)
+            chk = await asyncio.wait_for(client(tl_functions.channels.GetChannelsRequest([inp_chan])), timeout=25.0)
+            if getattr(chk, "chats", None):
+                ent = chk.chats[0]
+        elif cid_str.startswith("-") and cid_str[1:].isdigit():
+            chk = await asyncio.wait_for(client(tl_functions.messages.GetChatsRequest([abs(int(cid_str))])), timeout=25.0)
+            if getattr(chk, "chats", None):
+                ent = chk.chats[0]
+                migrated2 = getattr(ent, "migrated_to", None)
+                if migrated2 is not None:
+                    ent = await asyncio.wait_for(client.get_entity(migrated2), timeout=25.0)
+                    cid_str = tg_mgr._extract_peer_id_safe(ent) or cid_str
+
+    actual_title = str(getattr(ent, "title", None) or title_hint or cid_str)
+    _check_tg_target_write_rights(ent, actual_title)
+    tg_mgr._persist_resolved_entity(ent, cid_str)
+    if uid and not isinstance(ent, (tl_types.ChannelForbidden, tl_types.ChatForbidden)):
+        try:
+            upsert_tg_peer_cache(
+                chat_id=cid_str,
+                access_hash=str(getattr(ent, "access_hash", "") or ""),
+                peer_type="supergroup" if bool(getattr(ent, "megagroup", False)) else ("channel" if cid_str.startswith("-100") else "group"),
+                username=str(getattr(ent, "username", "") or ""),
+                title=actual_title,
+                tg_user_id=uid,
+            )
+        except Exception:
+            pass
+    return cid_str, ent, actual_title
+
+
 async def ensure_ai_tg_target_entity(
     client: Any,
     preset_id: str,
@@ -2563,8 +3660,8 @@ async def ensure_ai_tg_target_entity(
 ) -> Dict[str, Any]:
     if not client:
         raise RuntimeError("Telegram 客户端未就绪")
-    if not client.is_connected():
-        await client.connect()
+    client = await tg_mgr.ensure_connected()
+    uid = tg_mgr.current_user_id()
 
     cfg_opts = opts if isinstance(opts, dict) else {}
     target_mode = str(cfg_opts.get("target_mode") or "auto_preset").strip().lower()
@@ -2576,52 +3673,42 @@ async def ensure_ai_tg_target_entity(
         if raw_cid == "me":
             ent = await client.get_input_entity("me")
             return {"chat_id": "me", "title": "我的收藏 (Saved Messages)", "entity": ent, "created": False}
-        ent = tg_mgr.entity_map.get(raw_cid)
-        if ent is None:
-            ent = await client.get_entity(int(raw_cid) if re.match(r"^-?\d+$", raw_cid) else raw_cid)
-            tg_mgr.entity_map[raw_cid] = ent
         dlg_meta = next((d for d in tg_mgr.dialogs if d["id"] == raw_cid), None)
-        title = str(
-            getattr(ent, "title", None)
-            or (dlg_meta["title"] if dlg_meta else "")
-            or cfg_opts.get("target_title")
-            or raw_cid
-        )
-        return {"chat_id": raw_cid, "title": title, "entity": ent, "created": False}
+        title_hint = str((dlg_meta["title"] if dlg_meta else "") or cfg_opts.get("target_title") or raw_cid)
+        try:
+            verified_cid, ent, actual_title = await _verify_and_update_target_chat(client, raw_cid, title_hint=title_hint)
+        except Exception as exc:
+            if _is_tg_missing_chat_error(exc):
+                raise RuntimeError(
+                    f"目标群组《{title_hint}》({raw_cid}) 当前账号不可用（可能切换了 TG 账号、已退群、被移出或无发送权限）: {exc}"
+                ) from exc
+            raise
+        return {"chat_id": verified_cid, "title": actual_title, "entity": ent, "created": False}
 
     desired_title = config.render_ai_tg_group_title(
         cfg_opts.get("group_template") or config.DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE,
         preset_name,
         cfg_opts.get("tag_hint") or "",
     )
-    cached = get_ai_tg_preset_group(preset_id)
+    cached = get_ai_tg_preset_group(preset_id, tg_user_id=uid)
     if cached and cached.get("chat_id"):
         cid_str = str(cached["chat_id"])
-        acc_hash_raw = str(cached.get("access_hash") or "").strip()
         try:
-            ent = tg_mgr.entity_map.get(cid_str)
-            if ent is None:
-                if cid_str.startswith("-100") and acc_hash_raw and re.match(r"^-?\d+$", acc_hash_raw):
-                    chan_id = int(cid_str[4:])
-                    ent = await client.get_entity(tl_types.InputPeerChannel(chan_id, int(acc_hash_raw)))
-                else:
-                    ent = await client.get_entity(int(cid_str))
-            if tl_functions is not None and cid_str.startswith("-100"):
-                inp_chan = await client.get_input_entity(ent)
-                chk = await client(tl_functions.channels.GetChannelsRequest([inp_chan]))
-                if getattr(chk, "chats", None):
-                    ent = chk.chats[0]
-            if bool(getattr(ent, "left", False)) or bool(getattr(ent, "deactivated", False)) or bool(getattr(ent, "kicked", False)):
-                raise RuntimeError("CHANNEL_LEFT_OR_DEACTIVATED")
-            tg_mgr.entity_map[cid_str] = ent
-            actual_title = str(getattr(ent, "title", None) or cached.get("group_title") or desired_title)
+            verified_cid, ent, actual_title = await _verify_and_update_target_chat(
+                client,
+                cid_str,
+                title_hint=str(cached.get("group_title") or desired_title),
+            )
             if log_cb:
-                log_cb(f"[TG 同步] 复用预设群组《{actual_title}》 ({cid_str})", "info")
-            return {"chat_id": cid_str, "title": actual_title, "entity": ent, "created": False}
+                log_cb(f"[TG 同步] 复用预设群组《{actual_title}》 ({verified_cid})", "info")
+            return {"chat_id": verified_cid, "title": actual_title, "entity": ent, "created": False}
         except Exception as check_exc:
-            if log_cb:
-                log_cb(f"[TG 同步] 原映射群组不可用（{check_exc}），将自动重新创建私人群组", "warn")
-            delete_ai_tg_preset_group(preset_id)
+            if isinstance(check_exc, _TgTargetAccessError) or _is_tg_missing_chat_error(check_exc):
+                if log_cb:
+                    log_cb(f"[TG 同步] 原映射群组不可用（{check_exc}），将自动重新创建私人群组", "warn")
+                delete_ai_tg_preset_group(preset_id, tg_user_id=uid)
+            else:
+                raise
 
     if tl_functions is None:
         raise RuntimeError("当前环境未安装 Telethon，无法自动创建 Telegram 群组")
@@ -2650,8 +3737,9 @@ async def ensure_ai_tg_target_entity(
         chat_id=raw_cid,
         access_hash=acc_hash,
         is_megagroup=True,
+        tg_user_id=uid,
     )
-    tg_mgr.entity_map[raw_cid] = chat
+    tg_mgr._persist_resolved_entity(chat, raw_cid, peer_type_hint="supergroup")
     if not any(d.get("id") == raw_cid for d in tg_mgr.dialogs):
         tg_mgr.dialogs.insert(
             0,
@@ -2707,6 +3795,7 @@ async def deliver_ai_items_to_tg(
     opts: Optional[Dict[str, Any]] = None,
     log_cb: Optional[Callable[[str, str], None]] = None,
     stop_ev: Optional[threading.Event] = None,
+    suppress_success_log: bool = False,
 ) -> Dict[str, Any]:
     cfg_opts = opts if isinstance(opts, dict) else {}
     target_chat_id = str(target_info.get("chat_id") or "")
@@ -2717,7 +3806,8 @@ async def deliver_ai_items_to_tg(
     delete_local = bool(cfg_opts.get("delete_local", False))
     batch_cap = 10 if album_batch else 1
 
-    sent_keys = load_ai_tg_sent_keys(target_chat_id)
+    ledger_chat_id = _sent_ledger_chat_id(target_chat_id)
+    sent_keys = load_ai_tg_sent_keys(ledger_chat_id)
     pending: List[Dict[str, Any]] = []
     skipped_dup = 0
     seen_in_call = set()
@@ -2726,7 +3816,8 @@ async def deliver_ai_items_to_tg(
         if not mkey or mkey in seen_in_call:
             continue
         seen_in_call.add(mkey)
-        if mkey in sent_keys:
+        bare_x_key = mkey[2:] if mkey.startswith("x:") else ""
+        if mkey in sent_keys or (bare_x_key and bare_x_key in sent_keys):
             skipped_dup += 1
             continue
         pending.append(it)
@@ -2738,7 +3829,9 @@ async def deliver_ai_items_to_tg(
             "uploaded": 0,
             "skipped_dup": skipped_dup,
             "failed": 0,
+            "failed_items": [],
             "deleted_local": 0,
+            "target_title": target_title,
         }
 
     forward_groups: Dict[str, List[Dict[str, Any]]] = {}
@@ -2759,8 +3852,14 @@ async def deliver_ai_items_to_tg(
     forwarded_cnt = 0
     uploaded_cnt = 0
     failed_cnt = 0
+    failed_items: List[Dict[str, str]] = []
     deleted_local_cnt = 0
     batch_counter = 0
+
+    def _record_failed(it: Dict[str, Any], err_text: str) -> None:
+        nonlocal failed_cnt
+        failed_cnt += 1
+        failed_items.append({"media_key": str(it.get("media_key") or ""), "error": str(err_text or "发送失败")})
 
     def _cleanup_item_local_if_needed(it: Dict[str, Any], allow_persistent_delete: bool) -> None:
         nonlocal deleted_local_cnt
@@ -2781,6 +3880,14 @@ async def deliver_ai_items_to_tg(
                     lp_path.unlink()
                     invalidate_local_thumb_index_cache()
                     deleted_local_cnt += 1
+                    try:
+                        mark_ai_filter_local_pruned(
+                            preset_id=str(it.get("preset_id") or ""),
+                            media_key=str(it.get("media_key") or ""),
+                            local_path=str(lp_path),
+                        )
+                    except Exception:
+                        pass
             except Exception:
                 pass
 
@@ -2789,15 +3896,15 @@ async def deliver_ai_items_to_tg(
         if stop_ev is not None and stop_ev.is_set():
             break
         sample_msg = group_items[0].get("tg_msg")
-        src_ent = (
-            group_items[0].get("source_entity")
-            or (getattr(sample_msg, "input_chat", None) if sample_msg else None)
-            or tg_mgr.entity_map.get(src_cid)
-        )
+        sample_chat = getattr(sample_msg, "chat", None) if sample_msg else None
+        src_ent = group_items[0].get("source_entity")
+        if src_ent is not None and tg_mgr.is_min_entity(src_ent):
+            src_ent = None
+        if src_ent is None and sample_chat is not None and not tg_mgr.is_min_entity(sample_chat):
+            src_ent = getattr(sample_msg, "input_chat", None) or sample_chat
         if src_ent is None:
             try:
-                src_ent = await client.get_entity(int(src_cid) if re.match(r"^-?\d+$", src_cid) else src_cid)
-                tg_mgr.entity_map[src_cid] = src_ent
+                src_ent = await tg_mgr.resolve_peer_entity(src_cid, client=client)
             except Exception:
                 src_ent = None
 
@@ -2805,18 +3912,18 @@ async def deliver_ai_items_to_tg(
             upload_queue.extend(group_items)
             continue
 
-        for idx in range(0, len(group_items), batch_cap):
-            if stop_ev is not None and stop_ev.is_set():
-                break
+        async def _forward_chunk_with_bisect(chunk: List[Dict[str, Any]], active_src_ent: Any) -> None:
+            nonlocal batch_counter, forwarded_cnt, target_entity, target_title, target_chat_id
+            if not chunk or (stop_ev is not None and stop_ev.is_set()):
+                return
             if batch_counter > 0:
                 if not await _sleep_interruptible(2.0, stop_ev):
-                    break
+                    return
             batch_counter += 1
-            chunk = group_items[idx : idx + batch_cap]
             msg_ids = [int(it["tg_msg_id"]) for it in chunk]
             try:
                 sent_res = await _call_tg_with_floodwait(
-                    lambda: client.forward_messages(target_entity, msg_ids, from_peer=src_ent),
+                    lambda: client.forward_messages(target_entity, msg_ids, from_peer=active_src_ent),
                     log_cb=log_cb,
                     stop_ev=stop_ev,
                 )
@@ -2835,9 +3942,9 @@ async def deliver_ai_items_to_tg(
                         }
                     )
                     _cleanup_item_local_if_needed(it, allow_persistent_delete=bool(it.get("allow_delete_local", True)))
-                record_ai_tg_sent_items(target_chat_id, rows_to_record)
+                record_ai_tg_sent_items(ledger_chat_id, rows_to_record)
                 forwarded_cnt += len(chunk)
-                if log_cb:
+                if log_cb and not suppress_success_log:
                     log_cb(f"[TG 转发] 已转发 {len(chunk)} 张到《{target_title}》", "success")
             except Exception as fwd_exc:
                 if _is_tg_forward_restricted_error(fwd_exc):
@@ -2847,10 +3954,105 @@ async def deliver_ai_items_to_tg(
                             "warn",
                         )
                     upload_queue.extend(chunk)
+                    return
+
+                if len(chunk) > 1:
+                    mid_pt = len(chunk) // 2
+                    await _forward_chunk_with_bisect(chunk[:mid_pt], active_src_ent)
+                    await _forward_chunk_with_bisect(chunk[mid_pt:], active_src_ent)
+                    return
+
+                # Single-item forward failure recovery
+                single_it = chunk[0]
+                if _is_tg_peer_invalid_error(fwd_exc):
+                    target_ok = True
+                    if target_chat_id and target_chat_id != "me":
+                        try:
+                            verified_cid, verified_ent, verified_title = await _verify_and_update_target_chat(
+                                client,
+                                target_chat_id,
+                                title_hint=target_title,
+                            )
+                            target_chat_id = verified_cid
+                            target_entity = verified_ent
+                            target_title = verified_title
+                        except Exception as target_exc:
+                            target_ok = False
+                            err_s = f"目标群组《{target_title}》校验失败: {target_exc}"
+                            _record_failed(single_it, err_s)
+                            if log_cb:
+                                log_cb(f"[TG 转发失败] {err_s}", "warn")
+                    if target_ok:
+                        retried = False
+                        try:
+                            fresh_src = await tg_mgr.resolve_peer_entity(src_cid, client=client, force_refresh=True)
+                            if fresh_src is not None:
+                                sent_res = await _call_tg_with_floodwait(
+                                    lambda: client.forward_messages(target_entity, [int(single_it["tg_msg_id"])], from_peer=fresh_src),
+                                    log_cb=log_cb,
+                                    stop_ev=stop_ev,
+                                )
+                                sent_list = sent_res if isinstance(sent_res, list) else ([sent_res] if sent_res else [])
+                                sent_m = sent_list[0] if sent_list else None
+                                record_ai_tg_sent_items(
+                                    ledger_chat_id,
+                                    [
+                                        {
+                                            "media_key": single_it["media_key"],
+                                            "preset_id": single_it.get("preset_id") or "",
+                                            "platform": single_it.get("platform") or "telegram",
+                                            "source_url": single_it.get("source_url") or "",
+                                            "tg_msg_id": str(getattr(sent_m, "id", "") or ""),
+                                            "delivery_mode": "forward",
+                                        }
+                                    ],
+                                )
+                                _cleanup_item_local_if_needed(
+                                    single_it,
+                                    allow_persistent_delete=bool(single_it.get("allow_delete_local", True)),
+                                )
+                                forwarded_cnt += 1
+                                retried = True
+                                if log_cb and not suppress_success_log:
+                                    log_cb(f"[TG 转发] 刷新实体后已转发 1 张到《{target_title}》", "success")
+                        except Exception:
+                            retried = False
+
+                        if not retried:
+                            has_local = bool(single_it.get("local_path") and Path(single_it["local_path"]).is_file())
+                            has_loader = callable(single_it.get("lazy_file_loader"))
+                            if has_local or has_loader:
+                                if log_cb:
+                                    log_cb(
+                                        f"[TG 同步] 转发 Peer 校验异常（#{single_it.get('tg_msg_id')}），自动改用本地原图上传到《{target_title}》",
+                                        "warn",
+                                    )
+                                upload_queue.append(single_it)
+                            else:
+                                _record_failed(single_it, str(fwd_exc))
+                                if log_cb:
+                                    log_cb(f"[TG 转发失败] 到《{target_title}》失败: {fwd_exc}", "warn")
+                    return
+
+                has_local = bool(single_it.get("local_path") and Path(single_it["local_path"]).is_file())
+                has_loader = callable(single_it.get("lazy_file_loader"))
+                if has_local or has_loader:
+                    if log_cb:
+                        log_cb(
+                            f"[TG 同步] 单条转发失败（{fwd_exc}），改用本地原图上传",
+                            "warn",
+                        )
+                    upload_queue.append(single_it)
                 else:
-                    failed_cnt += len(chunk)
+                    _record_failed(single_it, str(fwd_exc))
                     if log_cb:
                         log_cb(f"[TG 转发失败] 到《{target_title}》失败: {fwd_exc}", "warn")
+
+        for idx in range(0, len(group_items), batch_cap):
+            if stop_ev is not None and stop_ev.is_set():
+                break
+            chunk = group_items[idx : idx + batch_cap]
+            await _forward_chunk_with_bisect(chunk, src_ent)
 
     # 2) Upload fallback / X images / Manual pushes without source forwarding
     resolved_uploads: List[Dict[str, Any]] = []
@@ -2871,36 +4073,57 @@ async def deliver_ai_items_to_tg(
                     resolved_uploads.append(it)
                     continue
             except Exception as load_exc:
-                failed_cnt += 1
+                _record_failed(it, str(load_exc))
                 if log_cb:
                     log_cb(f"[TG 上传跳过] 无法准备图片 ({it.get('media_key')}): {load_exc}", "warn")
                 continue
-        failed_cnt += 1
+        _record_failed(it, "本地图片已移除且无可用来源")
 
-    for idx in range(0, len(resolved_uploads), batch_cap):
-        if stop_ev is not None and stop_ev.is_set():
-            break
-        if batch_counter > 0:
-            if not await _sleep_interruptible(2.0, stop_ev):
-                break
-        batch_counter += 1
-        chunk = resolved_uploads[idx : idx + batch_cap]
+    async def _send_upload_chunk_once(
+        chunk: List[Dict[str, Any]],
+        force_document: bool = False,
+    ) -> Any:
         file_paths = [str(Path(it["local_path"])) for it in chunk]
         caption_str = _build_tg_upload_caption(chunk, include_source=include_source)
+        if len(file_paths) == 1:
+            return await _call_tg_with_floodwait(
+                lambda: client.send_file(
+                    target_entity,
+                    file_paths[0],
+                    caption=caption_str or None,
+                    force_document=force_document,
+                ),
+                log_cb=log_cb,
+                stop_ev=stop_ev,
+            )
+        captions = [caption_str] + [""] * (len(file_paths) - 1) if caption_str else None
+        return await _call_tg_with_floodwait(
+            lambda: client.send_file(
+                target_entity,
+                file_paths,
+                caption=captions,
+                force_document=force_document,
+            ),
+            log_cb=log_cb,
+            stop_ev=stop_ev,
+        )
+
+    async def _upload_chunk_with_bisect(chunk: List[Dict[str, Any]]) -> None:
+        nonlocal batch_counter, uploaded_cnt, target_entity, target_title, target_chat_id
+        if not chunk or (stop_ev is not None and stop_ev.is_set()):
+            return
+        if batch_counter > 0:
+            if not await _sleep_interruptible(2.0, stop_ev):
+                return
+        batch_counter += 1
+
         try:
-            if len(file_paths) == 1:
-                sent_res = await _call_tg_with_floodwait(
-                    lambda: client.send_file(target_entity, file_paths[0], caption=caption_str or None),
-                    log_cb=log_cb,
-                    stop_ev=stop_ev,
-                )
-            else:
-                captions = [caption_str] + [""] * (len(file_paths) - 1) if caption_str else None
-                sent_res = await _call_tg_with_floodwait(
-                    lambda: client.send_file(target_entity, file_paths, caption=captions),
-                    log_cb=log_cb,
-                    stop_ev=stop_ev,
-                )
+            single_oversized = len(chunk) == 1 and Path(chunk[0]["local_path"]).stat().st_size > int(9.5 * 1024 * 1024)
+        except Exception:
+            single_oversized = False
+
+        try:
+            sent_res = await _send_upload_chunk_once(chunk, force_document=single_oversized)
             sent_list = sent_res if isinstance(sent_res, list) else ([sent_res] if sent_res else [])
             rows_to_record = []
             for i_c, it in enumerate(chunk):
@@ -2916,21 +4139,97 @@ async def deliver_ai_items_to_tg(
                     }
                 )
                 _cleanup_item_local_if_needed(it, allow_persistent_delete=bool(it.get("allow_delete_local", True)))
-            record_ai_tg_sent_items(target_chat_id, rows_to_record)
+            record_ai_tg_sent_items(ledger_chat_id, rows_to_record)
             uploaded_cnt += len(chunk)
-            if log_cb:
-                mode_lbl = "相册" if len(chunk) > 1 else "图片"
+            if log_cb and not suppress_success_log:
+                mode_lbl = "原图文件" if single_oversized else ("相册" if len(chunk) > 1 else "图片")
                 log_cb(f"[TG 上传] 已发送 {len(chunk)} 张{mode_lbl}到《{target_title}》", "success")
         except Exception as up_exc:
-            failed_cnt += len(chunk)
-            for it in chunk:
-                if bool(it.get("delete_temp_after")):
+            if len(chunk) > 1:
+                mid_pt = len(chunk) // 2
+                await _upload_chunk_with_bisect(chunk[:mid_pt])
+                await _upload_chunk_with_bisect(chunk[mid_pt:])
+                return
+
+            single_it = chunk[0]
+            retried_ok = False
+            last_single_exc: BaseException = up_exc
+
+            if _is_tg_peer_invalid_error(up_exc) and target_chat_id and target_chat_id != "me":
+                try:
+                    verified_cid, verified_ent, verified_title = await _verify_and_update_target_chat(
+                        client,
+                        target_chat_id,
+                        title_hint=target_title,
+                    )
+                    target_chat_id = verified_cid
+                    target_entity = verified_ent
+                    target_title = verified_title
+                    sent_res = await _send_upload_chunk_once([single_it], force_document=single_oversized)
+                    sent_list = sent_res if isinstance(sent_res, list) else ([sent_res] if sent_res else [])
+                    sent_m = sent_list[0] if sent_list else None
+                    record_ai_tg_sent_items(
+                        ledger_chat_id,
+                        [
+                            {
+                                "media_key": single_it["media_key"],
+                                "preset_id": single_it.get("preset_id") or "",
+                                "platform": single_it.get("platform") or "x",
+                                "source_url": single_it.get("source_url") or "",
+                                "tg_msg_id": str(getattr(sent_m, "id", "") or ""),
+                                "delivery_mode": "upload",
+                            }
+                        ],
+                    )
+                    _cleanup_item_local_if_needed(single_it, allow_persistent_delete=bool(single_it.get("allow_delete_local", True)))
+                    uploaded_cnt += 1
+                    retried_ok = True
+                    if log_cb and not suppress_success_log:
+                        log_cb(f"[TG 上传] 刷新目标群后已发送 1 张到《{target_title}》", "success")
+                except Exception as retry_exc:
+                    last_single_exc = retry_exc
+
+            if not retried_ok and not single_oversized and _is_tg_photo_constraint_error(last_single_exc):
+                try:
+                    sent_res = await _send_upload_chunk_once([single_it], force_document=True)
+                    sent_list = sent_res if isinstance(sent_res, list) else ([sent_res] if sent_res else [])
+                    sent_m = sent_list[0] if sent_list else None
+                    record_ai_tg_sent_items(
+                        ledger_chat_id,
+                        [
+                            {
+                                "media_key": single_it["media_key"],
+                                "preset_id": single_it.get("preset_id") or "",
+                                "platform": single_it.get("platform") or "x",
+                                "source_url": single_it.get("source_url") or "",
+                                "tg_msg_id": str(getattr(sent_m, "id", "") or ""),
+                                "delivery_mode": "upload",
+                            }
+                        ],
+                    )
+                    _cleanup_item_local_if_needed(single_it, allow_persistent_delete=bool(single_it.get("allow_delete_local", True)))
+                    uploaded_cnt += 1
+                    retried_ok = True
+                    if log_cb and not suppress_success_log:
+                        log_cb(f"[TG 上传] 图片尺寸/体积受限，已改用原文件格式发送到《{target_title}》", "success")
+                except Exception as doc_exc:
+                    last_single_exc = doc_exc
+
+            if not retried_ok:
+                _record_failed(single_it, str(last_single_exc))
+                if bool(single_it.get("delete_temp_after")):
                     try:
-                        Path(it["local_path"]).unlink(missing_ok=True)
+                        Path(single_it["local_path"]).unlink(missing_ok=True)
                     except Exception:
                         pass
-            if log_cb:
-                log_cb(f"[TG 上传失败] 到《{target_title}》失败: {up_exc}", "warn")
+                if log_cb:
+                    log_cb(f"[TG 上传失败] 到《{target_title}》失败: {last_single_exc}", "warn")
+
+    for idx in range(0, len(resolved_uploads), batch_cap):
+        if stop_ev is not None and stop_ev.is_set():
+            break
+        chunk = resolved_uploads[idx : idx + batch_cap]
+        await _upload_chunk_with_bisect(chunk)
 
     return {
         "sent": forwarded_cnt + uploaded_cnt,
@@ -2938,16 +4237,16 @@ async def deliver_ai_items_to_tg(
         "uploaded": uploaded_cnt,
         "skipped_dup": skipped_dup,
         "failed": failed_cnt,
+        "failed_items": failed_items,
         "deleted_local": deleted_local_cnt,
+        "target_title": target_title,
     }
 
 
 async def push_ai_records_to_tg(payload: Dict[str, Any]) -> Dict[str, Any]:
     if tg_mgr.stage != "authorized" or not tg_mgr.client:
         raise HTTPException(status_code=400, detail="请先登录 Telegram 后再推送到群组")
-    client = tg_mgr.client
-    if not client.is_connected():
-        await client.connect()
+    client = await tg_mgr.ensure_connected()
 
     raw_ids = payload.get("record_ids") or []
     if not isinstance(raw_ids, list) or not raw_ids:
@@ -2984,7 +4283,7 @@ async def push_ai_records_to_tg(payload: Dict[str, Any]) -> Dict[str, Any]:
         "delete_local": False,  # manual push never deletes local user files
     }
 
-    from .ai_vision_service import _download_orig_image_bytes_sync, _write_atomic_bytes
+    from .ai_vision_service import _detect_image_mime, _download_orig_image_bytes_sync, _write_atomic_bytes
     from .files_service import find_local_thumb_file
 
     resolved_dir, _ = config.resolve_local_output_dir(payload.get("output_dir") or "./downloads")
@@ -3051,9 +4350,7 @@ async def push_ai_records_to_tg(payload: Dict[str, Any]) -> Dict[str, Any]:
             ):
                 async def _load() -> Optional[Path]:
                     if is_tg_flag and cid_val and mid_val > 0:
-                        ent = tg_mgr.entity_map.get(cid_val) or await client.get_entity(
-                            int(cid_val) if re.match(r"^-?\d+$", cid_val) else cid_val
-                        )
+                        ent = await tg_mgr.resolve_peer_entity(cid_val, client=client)
                         msgs = await client.get_messages(ent, ids=[mid_val])
                         m_obj = msgs[0] if isinstance(msgs, list) and msgs else msgs
                         if not m_obj:
@@ -3061,8 +4358,12 @@ async def push_ai_records_to_tg(payload: Dict[str, Any]) -> Dict[str, Any]:
                         raw_bytes = await client.download_media(m_obj, file=bytes)
                         if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
                             raise RuntimeError("Telegram 未返回图片数据")
-                        out_p = tmp_dir / f"{rec_id}_{config.sanitize_filename_part(fallback_name)}"
-                        await asyncio.to_thread(_write_atomic_bytes, out_p, bytes(raw_bytes))
+                        raw_b = bytes(raw_bytes)
+                        mime = _detect_image_mime(raw_b, "") or "image/jpeg"
+                        real_ext = "png" if mime == "image/png" else ("webp" if mime == "image/webp" else ("gif" if mime == "image/gif" else "jpg"))
+                        stem = Path(config.sanitize_filename_part(fallback_name)).stem or f"tg_{rec_id}"
+                        out_p = tmp_dir / f"{rec_id}_{stem}.{real_ext}"
+                        await asyncio.to_thread(_write_atomic_bytes, out_p, raw_b)
                         return out_p
 
                     dl_urls = [u for u in (orig_val, media_val) if u and u.startswith(("http://", "https://"))]
@@ -3076,7 +4377,10 @@ async def push_ai_records_to_tg(payload: Dict[str, Any]) -> Dict[str, Any]:
 
                 return _load
 
-            media_key = pk or (f"tg:{tg_cid}_{tg_mid}" if (tg_cid and tg_mid) else f"rec:{rec.get('id')}")
+            if is_tg_rec:
+                media_key = pk or (f"tg:{tg_cid}_{tg_mid}" if (tg_cid and tg_mid) else f"rec:{rec.get('id')}")
+            else:
+                media_key = (pk if pk.startswith("x:") else f"x:{pk}") if pk else f"rec:{rec.get('id')}"
             item_obj: Dict[str, Any] = {
                 "media_key": media_key,
                 "platform": "telegram" if is_tg_rec else "x",
@@ -3104,31 +4408,41 @@ async def push_ai_records_to_tg(payload: Dict[str, Any]) -> Dict[str, Any]:
         total_failed = len(failed_records)
 
         for bucket in delivery_groups.values():
-            target_info = await ensure_ai_tg_target_entity(
-                client,
-                preset_id=bucket["preset_id"],
-                preset_name=bucket["preset_name"],
-                opts=eff_opts,
-            )
-            res = await deliver_ai_items_to_tg(
-                client,
-                items=bucket["items"],
-                target_info=target_info,
-                opts=eff_opts,
-            )
-            total_sent += int(res.get("sent", 0))
-            total_skipped += int(res.get("skipped_dup", 0))
-            total_failed += int(res.get("failed", 0))
-            targets_out.append(
-                {
-                    "chat_id": target_info["chat_id"],
-                    "title": target_info["title"],
-                    "created": bool(target_info.get("created")),
-                    "preset_id": bucket["preset_id"],
-                    "preset_name": bucket["preset_name"],
-                    **res,
-                }
-            )
+            try:
+                target_info = await ensure_ai_tg_target_entity(
+                    client,
+                    preset_id=bucket["preset_id"],
+                    preset_name=bucket["preset_name"],
+                    opts=eff_opts,
+                )
+                res = await deliver_ai_items_to_tg(
+                    client,
+                    items=bucket["items"],
+                    target_info=target_info,
+                    opts=eff_opts,
+                )
+                total_sent += int(res.get("sent", 0))
+                total_skipped += int(res.get("skipped_dup", 0))
+                total_failed += int(res.get("failed", 0))
+                for fi in (res.get("failed_items") or []):
+                    failed_records.append(fi)
+                targets_out.append(
+                    {
+                        "chat_id": target_info["chat_id"],
+                        "title": target_info["title"],
+                        "created": bool(target_info.get("created")),
+                        "preset_id": bucket["preset_id"],
+                        "preset_name": bucket["preset_name"],
+                        **res,
+                    }
+                )
+            except Exception as bucket_exc:
+                err_txt = str(bucket_exc)
+                for it in bucket["items"]:
+                    failed_records.append({"media_key": it["media_key"], "error": err_txt})
+                total_failed += len(bucket["items"])
+                if len(delivery_groups) == 1:
+                    raise HTTPException(status_code=400, detail=err_txt) from bucket_exc
 
         return {
             "ok": True,
@@ -3141,4 +4455,73 @@ async def push_ai_records_to_tg(payload: Dict[str, Any]) -> Dict[str, Any]:
     finally:
         if tmp_dir.exists():
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+async def recall_tg_messages_for_cleanup(targets: List[Dict[str, Any]]) -> Dict[str, Any]:
+    clean_targets = [t for t in (targets or []) if isinstance(t, dict)]
+    if not clean_targets:
+        return {"attempted": 0, "deleted": 0, "failedChats": 0, "skippedOffline": False}
+    if tg_mgr.stage != "authorized" or not tg_mgr.client:
+        try:
+            await tg_mgr.try_auto_restore_if_idle()
+        except Exception:
+            pass
+    if tg_mgr.stage != "authorized" or not tg_mgr.client:
+        return {"attempted": 0, "deleted": 0, "failedChats": 0, "skippedOffline": True}
+
+    try:
+        client = await tg_mgr.ensure_connected()
+    except Exception:
+        return {"attempted": 0, "deleted": 0, "failedChats": len(clean_targets), "skippedOffline": True}
+
+    attempted = 0
+    deleted = 0
+    failed_chats = 0
+
+    for item in clean_targets:
+        cid = str(item.get("targetChatId") or item.get("target_chat_id") or "").strip()
+        raw_ids = item.get("msgIds") or item.get("msg_ids") or []
+        msg_ids: List[int] = []
+        seen = set()
+        for rid in raw_ids:
+            try:
+                nid = int(str(rid).strip())
+            except Exception:
+                continue
+            if nid > 0 and nid not in seen:
+                seen.add(nid)
+                msg_ids.append(nid)
+        if not cid or not msg_ids:
+            continue
+
+        attempted += len(msg_ids)
+        try:
+            if cid == "me":
+                ent: Any = "me"
+            else:
+                ent = tg_mgr.entity_map.get(cid)
+                if ent is None or tg_mgr.is_min_entity(ent):
+                    ent = await tg_mgr.resolve_peer_entity(cid, client=client, force_refresh=True)
+            for idx in range(0, len(msg_ids), 100):
+                chunk = msg_ids[idx : idx + 100]
+                try:
+                    await asyncio.wait_for(client.delete_messages(ent, chunk, revoke=True), timeout=25.0)
+                    deleted += len(chunk)
+                except Exception:
+                    # Fallback individually in case part of the chunk was already removed
+                    for single_id in chunk:
+                        try:
+                            await asyncio.wait_for(client.delete_messages(ent, [single_id], revoke=True), timeout=12.0)
+                            deleted += 1
+                        except Exception:
+                            pass
+        except Exception:
+            failed_chats += 1
+
+    return {
+        "attempted": attempted,
+        "deleted": deleted,
+        "failedChats": failed_chats,
+        "skippedOffline": False,
+    }
 

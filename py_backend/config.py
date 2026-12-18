@@ -93,11 +93,13 @@ DEFAULT_AI_FILTER_PROMPT_PRESETS = [
     }
 ]
 DEFAULT_AI_FILTER_BATCH_SIZE = 5
+DEFAULT_AI_FILTER_PREFETCH_SIZE = 100
 DEFAULT_AI_FILTER_MAX_IMAGES = 100
 DEFAULT_AI_FILTER_TG_GROUP_TEMPLATE = "AI精选 · {preset}"
 DEFAULT_AI_FILTER_SETTINGS: Dict[str, Any] = {
     "ai_filter_enabled": False,
     "ai_filter_batch_size": DEFAULT_AI_FILTER_BATCH_SIZE,
+    "ai_filter_prefetch_size": DEFAULT_AI_FILTER_PREFETCH_SIZE,
     "ai_filter_prompt": DEFAULT_AI_FILTER_PROMPT,
     "ai_filter_prompt_presets": [
         {
@@ -323,6 +325,14 @@ def normalize_ai_filter_batch_size(raw_val: Any) -> int:
     except Exception:
         return DEFAULT_AI_FILTER_BATCH_SIZE
     return max(1, min(100, num)) if num > 0 else DEFAULT_AI_FILTER_BATCH_SIZE
+
+
+def normalize_ai_filter_prefetch_size(raw_val: Any) -> int:
+    try:
+        num = int(float(raw_val))
+    except Exception:
+        return DEFAULT_AI_FILTER_PREFETCH_SIZE
+    return max(1, min(500, num)) if num > 0 else DEFAULT_AI_FILTER_PREFETCH_SIZE
 
 
 def normalize_ai_filter_max_images(raw_val: Any) -> int:
@@ -599,6 +609,11 @@ def normalize_ai_filter_settings(
             if "ai_filter_batch_size" in src
             else normalize_ai_filter_batch_size(fb.get("ai_filter_batch_size"))
         ),
+        "ai_filter_prefetch_size": (
+            normalize_ai_filter_prefetch_size(src.get("ai_filter_prefetch_size"))
+            if "ai_filter_prefetch_size" in src
+            else normalize_ai_filter_prefetch_size(fb.get("ai_filter_prefetch_size"))
+        ),
         "ai_filter_prompt": prompt_val,
         "ai_filter_prompt_presets": presets,
         "ai_filter_active_preset_id": active_preset_id,
@@ -710,21 +725,31 @@ def mask_secret_key(raw_key: str) -> str:
 
 _FAKE_IP_V4_NET = ipaddress.ip_network("198.18.0.0/15")
 _FAKE_IP_V6_NET = ipaddress.ip_network("fc00::/18")
+_CGNAT_V4_NET = ipaddress.ip_network("100.64.0.0/10")
 
 
 def _is_blocked_api_ip(ip_obj: Any, allow_fake_ip: bool = False) -> bool:
+    if (
+        ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    ):
+        return True
+    if not IS_CLOUD_SANDBOX:
+        if ip_obj.is_loopback or ip_obj.is_private:
+            return False
+        if isinstance(ip_obj, ipaddress.IPv4Address) and (ip_obj in _CGNAT_V4_NET or ip_obj in _FAKE_IP_V4_NET):
+            return False
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in _FAKE_IP_V6_NET:
+            return False
+        return bool(ip_obj.is_reserved)
     if allow_fake_ip:
         if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _FAKE_IP_V4_NET:
-            return False
-        if not IS_CLOUD_SANDBOX and isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in _FAKE_IP_V6_NET:
             return False
     return (
         ip_obj.is_private
         or ip_obj.is_loopback
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
         or ip_obj.is_reserved
-        or ip_obj.is_unspecified
     )
 
 
@@ -732,11 +757,13 @@ def _is_disallowed_api_host(hostname: str) -> bool:
     host = (hostname or "").strip().lower().rstrip(".")
     if not host:
         return True
-    if host in {"localhost", "metadata.google.internal", "metadata"} or host.endswith(".localhost") or host.endswith(".local"):
+    if host in {"metadata.google.internal", "metadata", "169.254.169.254"}:
+        return True
+    if IS_CLOUD_SANDBOX and (host == "localhost" or host.endswith(".localhost") or host.endswith(".local")):
         return True
     try:
-        ip_obj = ipaddress.ip_address(host)
-        return _is_blocked_api_ip(ip_obj, allow_fake_ip=False)
+        ip_obj = ipaddress.ip_address(host.strip("[]"))
+        return _is_blocked_api_ip(ip_obj, allow_fake_ip=not IS_CLOUD_SANDBOX)
     except ValueError:
         pass
     try:
@@ -747,7 +774,7 @@ def _is_disallowed_api_host(hostname: str) -> bool:
             if _is_blocked_api_ip(ip_obj, allow_fake_ip=True):
                 return True
     except Exception:
-        # Allow domain resolution failures here (e.g. offline/proxy-only environments) as long as hostname itself isn't a blocked IP/local host.
+        # Allow domain resolution failures here (e.g. offline/proxy-only environments) as long as hostname itself isn't a blocked metadata IP/host.
         pass
     return False
 
@@ -1638,6 +1665,7 @@ proxy_sync_state: Dict[str, Any] = {
     "auto_synced": False,
     "last_sync_at": "",
     "detail": "",
+    "socks_proxy": "",
 }
 
 
@@ -1649,8 +1677,8 @@ def normalize_proxy_url(raw_proxy: str) -> str:
         raise ValueError("代理地址格式无效")
     normalized = val if "://" in val else f"http://{val}"
     parsed = urlparse(normalized)
-    if parsed.scheme.lower() not in {"http", "https", "socks5", "socks4"} or not parsed.hostname:
-        raise ValueError("代理仅支持 http / https / socks4 / socks5 协议，示例：http://127.0.0.1:7890")
+    if parsed.scheme.lower() not in {"http", "https", "socks5", "socks5h", "socks4", "socks4a"} or not parsed.hostname:
+        raise ValueError("代理仅支持 http / https / socks4 / socks4a / socks5 / socks5h 协议，示例：http://127.0.0.1:7890")
     return normalized
 
 
@@ -1661,25 +1689,28 @@ def parse_telethon_proxy(proxy_url: str):
         parsed = urlparse(normalize_proxy_url(proxy_url))
         scheme = parsed.scheme.lower()
         ptype = pysocks.HTTP
-        if scheme == "socks5":
+        if scheme in ("socks5", "socks5h"):
             ptype = pysocks.SOCKS5
-        elif scheme == "socks4":
+        elif scheme in ("socks4", "socks4a"):
             ptype = pysocks.SOCKS4
         host = parsed.hostname
         port = parsed.port or (1080 if "socks" in scheme else 8080)
         if not host:
             return None
+        rdns = True
         if parsed.username:
-            return (ptype, host, port, True, parsed.username, parsed.password or "")
+            return (ptype, host, port, rdns, parsed.username, parsed.password or "")
+        if scheme in ("socks5", "socks5h", "socks4", "socks4a"):
+            return (ptype, host, port, rdns)
         return (ptype, host, port)
     except Exception:
         return None
 
 
-def _parse_windows_proxy_server(raw_server: str) -> str:
+def _parse_windows_proxy_endpoints(raw_server: str) -> Tuple[str, str]:
     raw = (raw_server or "").strip()
     if not raw:
-        return ""
+        return "", ""
     if "=" in raw:
         parts: Dict[str, str] = {}
         for item in raw.split(";"):
@@ -1689,21 +1720,126 @@ def _parse_windows_proxy_server(raw_server: str) -> str:
                 val = v.strip()
                 if key and val:
                     parts[key] = val
-        chosen_key = ""
-        chosen_val = ""
-        for pref in ("https", "http", "socks", "socks5", "socks4"):
+
+        primary_proxy = ""
+        socks_proxy = ""
+        for pref in ("https", "http"):
             if pref in parts:
-                chosen_key = pref
-                chosen_val = parts[pref]
-                break
-        if not chosen_val and parts:
+                try:
+                    cand = parts[pref]
+                    primary_proxy = normalize_proxy_url(cand if "://" in cand else f"{pref}://{cand}")
+                    break
+                except Exception:
+                    pass
+        for pref in ("socks5h", "socks5", "socks", "socks4a", "socks4"):
+            if pref in parts:
+                try:
+                    cand = parts[pref]
+                    scheme = "socks4a" if pref == "socks4a" else ("socks4" if pref == "socks4" else ("socks5h" if pref == "socks5h" else "socks5"))
+                    socks_proxy = normalize_proxy_url(cand if "://" in cand else f"{scheme}://{cand}")
+                    break
+                except Exception:
+                    pass
+        if not primary_proxy and socks_proxy:
+            primary_proxy = socks_proxy
+        if not primary_proxy and parts:
             chosen_key, chosen_val = next(iter(parts.items()))
-        if chosen_val:
             if "://" not in chosen_val and chosen_key.startswith("socks"):
-                scheme = "socks4" if chosen_key == "socks4" else "socks5"
+                scheme = "socks4" if chosen_key.startswith("socks4") else "socks5"
                 chosen_val = f"{scheme}://{chosen_val}"
-            return normalize_proxy_url(chosen_val)
-    return normalize_proxy_url(raw)
+            primary_proxy = normalize_proxy_url(chosen_val)
+        return primary_proxy, socks_proxy
+    norm = normalize_proxy_url(raw)
+    low = norm.lower()
+    return norm, (norm if low.startswith("socks") else "")
+
+
+def _parse_windows_proxy_server(raw_server: str) -> str:
+    primary, _ = _parse_windows_proxy_endpoints(raw_server)
+    return primary
+
+
+_PAIRED_PORT_OFFSETS: Dict[Tuple[str, int], Tuple[str, int]] = {
+    ("http", 10809): ("socks5", 10808),
+    ("socks5", 10808): ("http", 10809),
+    ("http", 7890): ("socks5", 7891),
+    ("socks5", 7891): ("http", 7890),
+    ("http", 2081): ("socks5", 2080),
+    ("socks5", 2080): ("http", 2081),
+    ("http", 7897): ("socks5", 7897),
+    ("socks5", 7897): ("http", 7897),
+}
+
+
+def get_paired_proxy_candidates(proxy_url: str, include_socks5h: bool = True) -> List[str]:
+    clean = ""
+    try:
+        clean = normalize_proxy_url(proxy_url) if proxy_url else ""
+    except Exception:
+        return []
+    if not clean:
+        return []
+
+    out: List[str] = []
+
+    def _add(u: str) -> None:
+        val = (u or "").strip()
+        if val and val not in out:
+            out.append(val)
+
+    _add(clean)
+    try:
+        parsed = urlparse(clean)
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").strip()
+        port = parsed.port or (1080 if "socks" in scheme else (443 if scheme == "https" else 80))
+        auth_prefix = ""
+        if parsed.username:
+            auth_prefix = parsed.username
+            if parsed.password:
+                auth_prefix += f":{parsed.password}"
+            auth_prefix += "@"
+        host_fmt = f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+        if include_socks5h and scheme == "socks5":
+            _add(f"socks5h://{auth_prefix}{host_fmt}:{port}")
+
+        paired_win_socks = str(proxy_sync_state.get("socks_proxy") or "").strip()
+        if paired_win_socks:
+            _add(paired_win_socks)
+            if include_socks5h and paired_win_socks.lower().startswith("socks5://"):
+                _add("socks5h://" + paired_win_socks[len("socks5://"):])
+
+        if not IS_CLOUD_SANDBOX and host.lower().strip("[]") in ("127.0.0.1", "localhost", "::1"):
+            base_scheme = "socks5" if scheme.startswith("socks5") else ("http" if scheme in ("http", "https") else scheme)
+            mapped = _PAIRED_PORT_OFFSETS.get((base_scheme, int(port)))
+            if mapped:
+                m_scheme, m_port = mapped
+                _add(f"{m_scheme}://{auth_prefix}{host_fmt}:{m_port}")
+                if include_socks5h and m_scheme == "socks5":
+                    _add(f"socks5h://{auth_prefix}{host_fmt}:{m_port}")
+            if scheme in ("http", "https"):
+                _add(f"socks5://{auth_prefix}{host_fmt}:{port}")
+                if include_socks5h:
+                    _add(f"socks5h://{auth_prefix}{host_fmt}:{port}")
+            elif scheme.startswith("socks"):
+                _add(f"http://{auth_prefix}{host_fmt}:{port}")
+    except Exception:
+        pass
+    return out
+
+
+def build_proxy_route_candidates(
+    proxy_url: str,
+    prefer_proxy: bool = True,
+    include_socks5h: bool = True,
+) -> List[str]:
+    paired = get_paired_proxy_candidates(proxy_url, include_socks5h=include_socks5h) if proxy_url else []
+    if not paired:
+        return [""]
+    if prefer_proxy:
+        return [*paired, ""]
+    return ["", *paired]
 
 
 _LOCAL_PROXY_PROBE_CANDIDATES = (
@@ -1719,8 +1855,15 @@ _LOCAL_PROXY_PROBE_CACHE: Dict[str, Any] = {"ts": 0.0, "proxy": ""}
 
 
 def _is_local_port_listening(host: str, port: int, timeout_sec: float = 0.2) -> bool:
+    clean_host = (host or "").strip().strip("[]")
+    if clean_host.lower() == "localhost":
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=timeout_sec):
+                return True
+        except Exception:
+            pass
     try:
-        with socket.create_connection((host, port), timeout=timeout_sec):
+        with socket.create_connection((clean_host, port), timeout=timeout_sec):
             return True
     except Exception:
         return False
@@ -1780,29 +1923,41 @@ def read_windows_system_proxy(force_local_probe: bool = False) -> Dict[str, Any]
                 except FileNotFoundError:
                     server_val = ""
             if int(enabled_val) == 1 and str(server_val).strip():
-                norm = _parse_windows_proxy_server(str(server_val))
+                norm, socks_ep = _parse_windows_proxy_endpoints(str(server_val))
                 if norm:
-                    return {"enabled": True, "proxy": norm, "detail": f"已读取 Windows 系统代理: {norm}"}
-            local_proxy = _probe_active_local_proxy(str(user_settings.get("proxy") or ""), force=force_local_probe)
-            if local_proxy:
-                return {
-                    "enabled": True,
-                    "proxy": local_proxy,
-                    "detail": f"Windows 系统代理未开启，已探测到本机运行中的代理端口: {local_proxy}",
-                }
-            return {"enabled": False, "proxy": "", "detail": "Windows 系统代理当前未开启"}
+                    return {
+                        "enabled": True,
+                        "proxy": norm,
+                        "socks_proxy": socks_ep,
+                        "detail": f"已读取 Windows 系统代理: {norm}" + (f" (SOCKS: {socks_ep})" if socks_ep and socks_ep != norm else ""),
+                    }
+            if force_local_probe:
+                local_proxy = _probe_active_local_proxy(str(user_settings.get("proxy") or ""), force=True)
+                if local_proxy:
+                    return {
+                        "enabled": True,
+                        "proxy": local_proxy,
+                        "socks_proxy": local_proxy if local_proxy.lower().startswith("socks") else "",
+                        "detail": f"Windows 系统代理未开启，已探测到本机运行中的代理端口: {local_proxy}",
+                    }
+            return {"enabled": False, "proxy": "", "socks_proxy": "", "detail": "Windows 系统代理当前未开启"}
         except Exception as exc:
-            return {"enabled": False, "proxy": "", "detail": f"读取系统代理失败: {exc}"}
+            return {"enabled": False, "proxy": "", "socks_proxy": "", "detail": f"读取系统代理失败: {exc}"}
 
     for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
         env_val = os.environ.get(env_key, "").strip()
         if env_val:
             try:
                 norm = normalize_proxy_url(env_val)
-                return {"enabled": True, "proxy": norm, "detail": f"已读取环境变量代理: {norm}"}
+                return {
+                    "enabled": True,
+                    "proxy": norm,
+                    "socks_proxy": norm if norm.lower().startswith("socks") else "",
+                    "detail": f"已读取环境变量代理: {norm}",
+                }
             except Exception:
                 pass
-    return {"enabled": False, "proxy": "", "detail": "未检测到开启的系统代理，请手动填写（如 http://127.0.0.1:7890）"}
+    return {"enabled": False, "proxy": "", "socks_proxy": "", "detail": "未检测到开启的系统代理，请手动填写（如 http://127.0.0.1:7890）"}
 
 
 def auto_sync_system_proxy(force_enable_auto: bool = False) -> Dict[str, Any]:
@@ -1811,6 +1966,7 @@ def auto_sync_system_proxy(force_enable_auto: bool = False) -> Dict[str, Any]:
 
     if user_settings.get("proxy_mode", "auto") == "manual":
         proxy_sync_state["auto_synced"] = False
+        proxy_sync_state["socks_proxy"] = ""
         proxy_sync_state["detail"] = "当前使用手动设置的代理地址"
         return {
             "enabled": False,
@@ -1819,15 +1975,18 @@ def auto_sync_system_proxy(force_enable_auto: bool = False) -> Dict[str, Any]:
             "detail": proxy_sync_state["detail"],
         }
 
-    detected = read_windows_system_proxy(force_local_probe=force_enable_auto)
+    # Never probe leftover localhost ports automatically when ProxyEnable == 0 so TUN mode recovers Direct cleanly.
+    detected = read_windows_system_proxy(force_local_probe=False)
     if detected.get("enabled") and detected.get("proxy"):
         new_proxy = str(detected["proxy"]).strip()
+        new_socks = str(detected.get("socks_proxy") or "").strip()
         changed = (user_settings.get("proxy", "") != new_proxy) or (user_settings.get("proxy_mode") != "auto")
         user_settings["proxy"] = new_proxy
         user_settings["proxy_mode"] = "auto"
         if changed or force_enable_auto:
             save_user_settings(user_settings)
         proxy_sync_state["auto_synced"] = True
+        proxy_sync_state["socks_proxy"] = new_socks
         if changed or not proxy_sync_state["last_sync_at"]:
             proxy_sync_state["last_sync_at"] = now_hms()
         proxy_sync_state["detail"] = str(detected.get("detail") or f"已自动读取系统代理: {new_proxy}")
@@ -1839,12 +1998,13 @@ def auto_sync_system_proxy(force_enable_auto: bool = False) -> Dict[str, Any]:
         }
 
     changed = False
-    if sys.platform == "win32" and detected.get("detail") == "Windows 系统代理当前未开启" and user_settings.get("proxy"):
+    if sys.platform == "win32" and not detected.get("enabled") and user_settings.get("proxy"):
         user_settings["proxy"] = ""
         changed = True
     if force_enable_auto or changed:
         save_user_settings(user_settings)
     proxy_sync_state["auto_synced"] = False
+    proxy_sync_state["socks_proxy"] = ""
     proxy_sync_state["detail"] = str(detected.get("detail") or "系统代理当前未开启")
     return {
         "enabled": False,
